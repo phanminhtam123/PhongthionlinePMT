@@ -16,7 +16,6 @@ interface StudentExamViewProps {
   portableExam?: PortableExamPayload | null;
   user: User | null;
   onSignIn: () => Promise<void>;
-  onEnterCode: (code: string) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -28,12 +27,10 @@ export function StudentExamView({
   portableExam = null,
   user,
   onSignIn,
-  onEnterCode,
   onNotify,
 }: StudentExamViewProps) {
   const [stage, setStage] = useState<Stage>('loading');
   const [onlineExam, setOnlineExam] = useState<PublishedExam | null>(null);
-  const [manualCode, setManualCode] = useState(examCode);
   const [studentName, setStudentName] = useState(user?.displayName || '');
   const [studentClass, setStudentClass] = useState('');
   const [answers, setAnswers] = useState<string[]>([]);
@@ -75,6 +72,25 @@ export function StudentExamView({
       }
       setStudentClass(portableExam.cls || '');
       setAnswers(portableExam.qs.map(() => ''));
+      try {
+        const key = `math_exam_portable_done_${window.location.hash.slice(0, 64)}`;
+        const savedDone = sessionStorage.getItem(key);
+        if (savedDone) {
+          const parsed = JSON.parse(savedDone);
+          if (parsed && Array.isArray(parsed.answers)) {
+            setSubmittedRecord({
+              studentName: String(parsed.studentName || 'Học sinh'),
+              studentClass: String(parsed.studentClass || ''),
+              answers: parsed.answers,
+              syncedToTeacher: false,
+            });
+            setStage('submitted');
+            return;
+          }
+        }
+      } catch {
+        // ignore storage restrictions
+      }
       setStage('entry');
       return;
     }
@@ -155,12 +171,21 @@ export function StudentExamView({
         // ignore storage restrictions
       }
 
-      setSubmittedRecord({
+      const record = {
         studentName: studentName.trim() || 'Học sinh',
         studentClass: studentClass.trim(),
         answers: currentAns,
         syncedToTeacher: synced,
-      });
+      };
+      if (mode === 'portable') {
+        try {
+          const key = `math_exam_portable_done_${window.location.hash.slice(0, 64)}`;
+          sessionStorage.setItem(key, JSON.stringify(record));
+        } catch {
+          // ignore storage restrictions
+        }
+      }
+      setSubmittedRecord(record);
       setStage('submitted');
       if (autoTimeUp) {
         onNotify('Đã hết thời gian làm bài. Hệ thống đã tự động nộp bài.');
@@ -224,36 +249,13 @@ export function StudentExamView({
 
   if (stage === 'not_found' || !activeExam) {
     return (
-      <div className="max-w-md mx-auto bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-6 space-y-4">
-        <h2 className="text-lg font-bold">Vào phòng thi bằng mã đề</h2>
+      <div className="max-w-md mx-auto bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-6 space-y-3 text-center">
+        <h2 className="text-lg font-bold text-[#17231e] dark:text-[#e6eee9]">
+          Không tìm thấy đề thi
+        </h2>
         <p className="text-sm text-[#546960] dark:text-[#98aea3]">
-          {examCode
-            ? `Không tìm thấy đề thi với mã "${examCode}". Hãy kiểm tra lại đường dẫn hoặc nhập mã đề khác.`
-            : 'Nhập mã đề giáo viên cung cấp để mở bài thi.'}
+          Đường dẫn đề thi không hợp lệ hoặc đã bị giáo viên gỡ bỏ. Em hãy kiểm tra lại đúng link thi mà giáo viên đã gửi.
         </p>
-        <div className="flex gap-2">
-          <input
-            type="text"
-            value={manualCode}
-            onChange={(e) => setManualCode(e.target.value)}
-            placeholder="Ví dụ: ab12cd"
-            className="flex-1 px-3.5 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-[#fafcfb] dark:bg-[#121a17] font-mono text-sm"
-          />
-          <button
-            type="button"
-            onClick={() => {
-              const cleaned = manualCode.trim().toLowerCase();
-              if (!/^[a-z0-9_-]{4,32}$/.test(cleaned)) {
-                onNotify('Mã đề gồm 4–32 ký tự chữ thường và số.');
-                return;
-              }
-              onEnterCode(cleaned);
-            }}
-            className="px-4 py-2 rounded-lg bg-[#14503c] text-white text-sm font-semibold hover:bg-[#0f3f2f] transition-colors whitespace-nowrap"
-          >
-            Vào thi
-          </button>
-        </div>
       </div>
     );
   }
@@ -472,7 +474,7 @@ export function StudentExamView({
           </p>
         )}
 
-        {(mode === 'portable' || isOwnerPreview) && (
+        {isOwnerPreview && (
           <div className="pt-2">
             <button
               type="button"
@@ -483,7 +485,7 @@ export function StudentExamView({
               }}
               className="px-4 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-sm font-semibold hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors"
             >
-              Làm lại bài thi
+              Làm thử lại (chế độ giáo viên)
             </button>
           </div>
         )}

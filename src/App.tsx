@@ -76,6 +76,7 @@ function createInitialDraft(): ExamDraft {
 
 export default function App() {
   const [route, setRoute] = useState<RouteState>(() => parseCurrentRoute());
+  const [openedFromTeacher, setOpenedFromTeacher] = useState(false);
   const [tab, setTab] = useState<TeacherTab>(0);
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
@@ -287,14 +288,16 @@ export default function App() {
   const navigateToTeacher = () => {
     const cleanUrl = `${window.location.pathname}`;
     window.history.pushState({}, '', cleanUrl);
+    setOpenedFromTeacher(false);
     setRoute({ view: 'teacher' });
   };
 
-  const navigateToExamUrl = (targetUrl: string) => {
+  const navigateToExamUrl = (targetUrl: string, fromTeacher = false) => {
     try {
       const parsed = new URL(targetUrl, window.location.origin);
       const nextRelative = `${window.location.pathname}${parsed.search}${parsed.hash}`;
       window.history.pushState({}, '', nextRelative);
+      setOpenedFromTeacher(fromTeacher);
       setRoute(parseCurrentRoute());
       window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch {
@@ -345,21 +348,31 @@ export default function App() {
     { id: 4, label: 'Thống kê' },
   ];
 
+  const isStudentRoute = route.view !== 'teacher';
+  const showTeacherBackButton = isStudentRoute && openedFromTeacher;
+  const showAuthControl = route.view !== 'student_portable';
+
   return (
     <div className="min-h-screen flex flex-col bg-[#f3f6f4] dark:bg-[#101714] text-[#17231e] dark:text-[#e6eee9]">
       {/* Strict 3-zone Top Bar Contract */}
       <header className="bg-[#14503c] text-white border-b-4 border-[#f2c14e]">
         <div className="max-w-6xl mx-auto px-5 h-16 flex items-center justify-between gap-8">
-          {/* Zone 1: Single-element Brand Wordmark */}
-          <button
-            type="button"
-            onClick={navigateToTeacher}
-            className="text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            Phòng thi Toán online
-          </button>
+          {/* Zone 1: Single-element Brand Wordmark (non-navigable in strict student exam mode) */}
+          {!isStudentRoute || showTeacherBackButton ? (
+            <button
+              type="button"
+              onClick={navigateToTeacher}
+              className="text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Phòng thi Toán online
+            </button>
+          ) : (
+            <span className="text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0 select-none">
+              Phòng thi Toán online
+            </span>
+          )}
 
-          {/* Zone 2: 5 clean single-line navigation links */}
+          {/* Zone 2: Navigation (Teacher studio only; hidden from students) */}
           <nav className="hidden md:flex items-center gap-6" aria-label="Điều hướng chính">
             {route.view === 'teacher' ? (
               teacherNavItems.map((item) => (
@@ -376,74 +389,78 @@ export default function App() {
                   {item.label}
                 </button>
               ))
-            ) : (
+            ) : showTeacherBackButton ? (
               <button
                 type="button"
                 onClick={navigateToTeacher}
                 className="py-1.5 text-sm font-semibold text-white/90 hover:text-[#f2c14e] whitespace-nowrap shrink-0 transition-colors"
               >
-                Về trang giáo viên
+                Quay lại trang giáo viên
               </button>
-            )}
+            ) : null}
           </nav>
 
           {/* Zone 3: 1 Primary Action */}
           <div className="shrink-0">
-            {user ? (
-              <button
-                type="button"
-                onClick={handleSignOut}
-                title={user.email || 'Đăng xuất'}
-                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-white/12 hover:bg-white/20 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
-              >
-                <span className="max-w-[120px] truncate hidden sm:inline">
-                  {user.displayName || 'Giáo viên'}
-                </span>
-                <LogOut className="w-3.5 h-3.5" />
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={handleSignIn}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#f2c14e] text-[#17231e] hover:bg-[#e7b540] text-xs font-bold transition-colors whitespace-nowrap shrink-0"
-              >
-                <LogIn className="w-3.5 h-3.5" />
-                <span>Đăng nhập</span>
-              </button>
-            )}
+            {showAuthControl ? (
+              user ? (
+                <button
+                  type="button"
+                  onClick={handleSignOut}
+                  title={user.email || 'Đăng xuất'}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-white/12 hover:bg-white/20 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                >
+                  <span className="max-w-[120px] truncate hidden sm:inline">
+                    {user.displayName || (isStudentRoute ? 'Học sinh' : 'Giáo viên')}
+                  </span>
+                  <LogOut className="w-3.5 h-3.5" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleSignIn}
+                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#f2c14e] text-[#17231e] hover:bg-[#e7b540] text-xs font-bold transition-colors whitespace-nowrap shrink-0"
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  <span>Đăng nhập</span>
+                </button>
+              )
+            ) : null}
           </div>
         </div>
 
-        {/* Mobile navigation row */}
-        <nav
-          className="md:hidden border-t border-white/15 px-4 py-2 flex items-center gap-4 overflow-x-auto"
-          aria-label="Điều hướng di động"
-        >
-          {route.view === 'teacher' ? (
-            teacherNavItems.map((item) => (
+        {/* Mobile navigation row (Teacher studio or teacher preview only; completely hidden for students) */}
+        {(route.view === 'teacher' || showTeacherBackButton) && (
+          <nav
+            className="md:hidden border-t border-white/15 px-4 py-2 flex items-center gap-4 overflow-x-auto"
+            aria-label="Điều hướng di động"
+          >
+            {route.view === 'teacher' ? (
+              teacherNavItems.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setTab(item.id)}
+                  className={`text-xs font-semibold whitespace-nowrap shrink-0 pb-1 border-b-2 ${
+                    tab === item.id
+                      ? 'text-[#f2c14e] border-[#f2c14e]'
+                      : 'text-white/80 border-transparent'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))
+            ) : (
               <button
-                key={item.id}
                 type="button"
-                onClick={() => setTab(item.id)}
-                className={`text-xs font-semibold whitespace-nowrap shrink-0 pb-1 border-b-2 ${
-                  tab === item.id
-                    ? 'text-[#f2c14e] border-[#f2c14e]'
-                    : 'text-white/80 border-transparent'
-                }`}
+                onClick={navigateToTeacher}
+                className="text-xs font-semibold text-[#f2c14e] whitespace-nowrap shrink-0"
               >
-                {item.label}
+                Quay lại trang giáo viên
               </button>
-            ))
-          ) : (
-            <button
-              type="button"
-              onClick={navigateToTeacher}
-              className="text-xs font-semibold text-[#f2c14e] whitespace-nowrap shrink-0"
-            >
-              Về trang giáo viên
-            </button>
-          )}
-        </nav>
+            )}
+          </nav>
+        )}
       </header>
 
       {/* Main Content */}
@@ -536,7 +553,7 @@ export default function App() {
               setTab(1);
             }}
             onDeleteCloudExam={handleDeleteCloudExam}
-            onOpenExamInApp={navigateToExamUrl}
+            onOpenExamInApp={(url) => navigateToExamUrl(url, true)}
             onGoToAudit={(examToLoad) => {
               if (examToLoad) {
                 setDraft({
@@ -572,9 +589,6 @@ export default function App() {
             examCode={route.examCode}
             user={user}
             onSignIn={handleSignIn}
-            onEnterCode={(code) =>
-              navigateToExamUrl(`${window.location.origin}${window.location.pathname}?de=${code}`)
-            }
             onNotify={notify}
           />
         )}
@@ -585,9 +599,6 @@ export default function App() {
             portableExam={route.portableExam}
             user={user}
             onSignIn={handleSignIn}
-            onEnterCode={(code) =>
-              navigateToExamUrl(`${window.location.origin}${window.location.pathname}?de=${code}`)
-            }
             onNotify={notify}
           />
         )}
@@ -596,7 +607,11 @@ export default function App() {
       {/* Quiet Footer with Theme Switch */}
       <footer className="border-t border-[#dde6e1] dark:border-[#24322b] py-4 px-5">
         <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-4 text-xs text-[#546960] dark:text-[#98aea3]">
-          <span>Phòng thi Toán online · Nhận diện chính xác, kiểm duyệt chi tiết và xuất link web</span>
+          <span>
+            {isStudentRoute
+              ? 'Phòng thi Toán online · Khu vực làm bài trực tuyến'
+              : 'Phòng thi Toán online · Nhận diện chính xác, kiểm duyệt chi tiết và xuất link web'}
+          </span>
           <button
             type="button"
             onClick={() => setDarkMode((v) => !v)}

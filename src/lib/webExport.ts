@@ -305,7 +305,7 @@ function startExam(name,cls){
         return '<div class="card"><b>Câu '+(i+1)+'</b> — <span class="'+(ok?'ok':'bad')+'">'+(ok?'Đúng hoàn toàn':'Chưa đạt trọn điểm')+'</span><div style="margin-top:6px;font-size:14px">Bài làm: <b>'+(ans[i]||'Chưa trả lời')+'</b> · Đáp án đúng: <b>'+(EXAM.ans[i]||'–')+'</b></div></div>';
       }).join('');
     }
-    app.innerHTML='<div class="card"><h2 style="margin-top:0">Đã hoàn thành bài thi</h2><p>Học sinh: <b>'+name+'</b>'+(cls?' · Lớp <b>'+cls+'</b>':'')+'</p>'+(EXAM.show?'<p style="font-size:22px">Điểm của em: <b>'+sc+'/10</b></p>':'<p>Bài làm đã ghi nhận. Hãy gửi kết quả cho giáo viên nếu được yêu cầu.</p>')+'<button onclick="location.reload()">Làm lại</button></div>'+rev;
+    app.innerHTML='<div class="card"><h2 style="margin-top:0">Đã hoàn thành bài thi</h2><p>Học sinh: <b>'+name+'</b>'+(cls?' · Lớp <b>'+cls+'</b>':'')+'</p>'+(EXAM.show?'<p style="font-size:22px">Điểm của em: <b>'+sc+'/10</b></p>':'<p>Bài làm đã ghi nhận. Giáo viên sẽ công bố điểm sau khi tổng hợp.</p>')+'</div>'+rev;
     typeset();
   };
   document.getElementById('sub').onclick=function(){if(confirmClick)return finish();confirmClick=true;this.textContent='Bấm lần nữa để xác nhận nộp bài'};
