@@ -1,0 +1,223 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default deny all unmatched paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidExamCode(code) {
+      return code is string && code.size() >= 4 && code.size() <= 32 && code.matches('^[a-z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isExamOwner(examCode) {
+      return isVerifiedUser()
+        && exists(/databases/$(database)/documents/exams/$(examCode))
+        && get(/databases/$(database)/documents/exams/$(examCode)).data.ownerId == request.auth.uid;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidExamKey(data) {
+      return data.keys().hasAll([
+          'code', 'ownerId', 'name', 'school', 'cls',
+          'minutes', 'show', 'src', 'questionCount',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'code', 'ownerId', 'name', 'school', 'cls',
+          'minutes', 'show', 'src', 'questionCount',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidExamCode(data.code)
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.school is string && data.school.size() <= 120
+        && data.cls is string && data.cls.size() <= 60
+        && data.minutes is number && data.minutes >= 1 && data.minutes <= 300
+        && data.show is bool
+        && data.src is string && data.src.size() >= 1 && data.src.size() <= 200000
+        && data.questionCount is number && data.questionCount >= 1 && data.questionCount <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublishedExam(data) {
+      return data.keys().hasAll([
+          'code', 'ownerId', 'name', 'school', 'cls',
+          'minutes', 'show', 'qs', 'ans',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'code', 'ownerId', 'name', 'school', 'cls',
+          'minutes', 'show', 'qs', 'ans',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidExamCode(data.code)
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.school is string && data.school.size() <= 120
+        && data.cls is string && data.cls.size() <= 60
+        && data.minutes is number && data.minutes >= 1 && data.minutes <= 300
+        && data.show is bool
+        && data.qs is list && data.qs.size() >= 1 && data.qs.size() <= 120
+        && data.qs[0] is map
+        && data.ans is list && data.ans.size() <= 120
+        && (data.show == true || data.ans.size() == 0)
+        && (data.ans.size() == 0 || data.ans[0] is string)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSubmission(data) {
+      return data.keys().hasAll([
+          'examCode', 'studentUid', 'studentName', 'studentClass',
+          'answers', 'status', 'submittedAt'
+        ])
+        && data.keys().hasOnly([
+          'examCode', 'studentUid', 'studentName', 'studentClass',
+          'answers', 'status', 'submittedAt'
+        ])
+        && isValidExamCode(data.examCode)
+        && isValidId(data.studentUid)
+        && data.studentUid == request.auth.uid
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 100
+        && data.studentClass is string && data.studentClass.size() <= 60
+        && data.answers is list && data.answers.size() <= 120
+        && (data.answers.size() == 0 || data.answers[0] is string)
+        && data.status is string && data.status == 'submitted'
+        && data.submittedAt is timestamp;
+    }
+
+    // --- Collection: /keys/{examCode} (Private Teacher Exam Keys & Sources) ---
+    match /keys/{examCode} {
+      allow get: if isVerifiedUser()
+        && isValidExamCode(examCode)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isVerifiedUser()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidExamCode(examCode)
+        && isValidExamKey(incoming())
+        && incoming().code == examCode
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidExamCode(examCode)
+        && isValidExamKey(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().code == existing().code
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'school', 'cls', 'minutes', 'show', 'src', 'questionCount', 'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser()
+        && isValidExamCode(examCode)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // --- Collection: /exams/{examCode} (Published Student Exams) ---
+    match /exams/{examCode} {
+      // Students with an exact web link (?de=<examCode>) can load the exam directly.
+      allow get: if isValidExamCode(examCode);
+
+      // Listing exams is strictly restricted to the verified owner.
+      allow list: if isVerifiedUser()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidExamCode(examCode)
+        && isValidPublishedExam(incoming())
+        && incoming().code == examCode
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidExamCode(examCode)
+        && isValidPublishedExam(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().code == existing().code
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'school', 'cls', 'minutes', 'show', 'qs', 'ans', 'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser()
+        && isValidExamCode(examCode)
+        && existing().ownerId == request.auth.uid;
+
+      // --- Subcollection: /exams/{examCode}/submissions/{studentUid} ---
+      match /submissions/{studentUid} {
+        allow get: if isVerifiedUser()
+          && isValidExamCode(examCode)
+          && isValidId(studentUid)
+          && (request.auth.uid == studentUid || isExamOwner(examCode));
+
+        allow list: if isVerifiedUser()
+          && isValidExamCode(examCode)
+          && isExamOwner(examCode);
+
+        allow create: if isVerifiedUser()
+          && isValidExamCode(examCode)
+          && isValidId(studentUid)
+          && studentUid == request.auth.uid
+          && isValidSubmission(incoming())
+          && incoming().examCode == examCode
+          && incoming().submittedAt == request.time
+          && exists(/databases/$(database)/documents/exams/$(examCode));
+
+        // Terminal state locking: students cannot modify submitted exams;
+        // only the exam owner may overwrite their own preview/test submission.
+        allow update: if isVerifiedUser()
+          && isValidExamCode(examCode)
+          && isValidId(studentUid)
+          && isValidSubmission(incoming())
+          && studentUid == request.auth.uid
+          && existing().studentUid == request.auth.uid
+          && incoming().studentUid == existing().studentUid
+          && incoming().examCode == existing().examCode
+          && incoming().submittedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'studentName', 'studentClass', 'answers', 'submittedAt'
+          ])
+          && isExamOwner(examCode);
+
+        allow delete: if isVerifiedUser()
+          && isValidExamCode(examCode)
+          && isValidId(studentUid)
+          && isExamOwner(examCode);
+      }
+    }
+  }
+}

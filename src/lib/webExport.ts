@@ -1,0 +1,621 @@
+import LZString from 'lz-string';
+import mammoth from 'mammoth';
+import type {
+  ExamDraft,
+  FileImportSummary,
+  ParsedQuestion,
+  PortableExamPayload,
+} from '../types/exam';
+import {
+  CHOICE_LETTERS,
+  escapeHtml,
+  extractLatexMetadata,
+  parsePlainTextExam,
+  renderRichMathHtml,
+} from './mathParser';
+
+export function getBaseWebUrl(): string {
+  if (typeof window === 'undefined') return '';
+  return `${window.location.origin}${window.location.pathname}`.replace(/\/+$/, '');
+}
+
+/** Short cloud-synced web link (?de=<code>) — collects submissions into teacher's Statistics dashboard */
+export function buildOnlineExamUrl(code: string, customBase?: string): string {
+  const base = (customBase || getBaseWebUrl()).replace(/\/+$/, '');
+  return `${base}/?de=${encodeURIComponent(code.trim().toLowerCase())}`;
+}
+
+/** Self-contained portable web link (#web=<lz-compressed>) — opens anywhere without database lookup or login */
+export function encodePortableExamUrl(
+  draft: Pick<ExamDraft, 'code' | 'name' | 'school' | 'cls' | 'minutes' | 'show'>,
+  parsedQs: ParsedQuestion[],
+  includeAnswers: boolean,
+  customBase?: string,
+): { url: string; charCount: number; qrCompatible: boolean } {
+  const payload: PortableExamPayload = {
+    v: 1,
+    code: draft.code || 'web',
+    name: draft.name || 'Đề kiểm tra Toán',
+    school: draft.school || '',
+    cls: draft.cls || '',
+    minutes: Math.max(1, Math.min(300, Number(draft.minutes) || 15)),
+    show: includeAnswers,
+    qs: parsedQs.map(({ type, t, o }) => ({ type, t, o })),
+    ans: includeAnswers ? parsedQs.map((q) => q.a) : [],
+  };
+
+  const compressed = LZString.compressToEncodedURIComponent(JSON.stringify(payload));
+  const base = (customBase || getBaseWebUrl()).replace(/\/+$/, '');
+  const url = `${base}/#web=${compressed}`;
+  return {
+    url,
+    charCount: url.length,
+    qrCompatible: url.length <= 2400,
+  };
+}
+
+export function decodePortableExamFromHash(hash: string): PortableExamPayload | null {
+  const match = hash.match(/^#web=([A-Za-z0-9+$\-_%]+)$/);
+  if (!match) return null;
+  try {
+    const json = LZString.decompressFromEncodedURIComponent(match[1]);
+    if (!json) return null;
+    const data = JSON.parse(json) as Partial<PortableExamPayload>;
+    if (data.v !== 1 || !Array.isArray(data.qs) || data.qs.length === 0) {
+      return null;
+    }
+    return {
+      v: 1,
+      code: String(data.code || 'web'),
+      name: String(data.name || 'Đề kiểm tra Toán'),
+      school: String(data.school || ''),
+      cls: String(data.cls || ''),
+      minutes: Math.max(1, Math.min(300, Number(data.minutes) || 15)),
+      show: Boolean(data.show),
+      qs: data.qs.slice(0, 120).map((q) => ({
+        type: q.type === 'tf' || q.type === 'sa' || q.type === 'tl' ? q.type : 'mc',
+        t: String(q.t ?? ''),
+        o: Array.isArray(q.o) ? q.o.slice(0, 4).map(String) : [],
+      })),
+      ans: Array.isArray(data.ans) ? data.ans.slice(0, 120).map(String) : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function buildShareMessage(
+  examName: string,
+  cls: string,
+  minutes: number,
+  url: string,
+  code?: string,
+): string {
+  const lines = [
+    `Đề thi Toán online: ${examName}${cls ? ` - Lớp ${cls}` : ''}`,
+    `Thời gian làm bài: ${minutes} phút`,
+    ...(code ? [`Mã đề: ${code}`] : []),
+    `Link vào làm bài: ${url}`,
+  ];
+  return lines.join('\n');
+}
+
+export function buildIframeSnippet(url: string, title: string): string {
+  const safeTitle = title.replace(/"/g, '&quot;');
+  return `<iframe src="${url}" title="${safeTitle}" width="100%" height="780" style="border:1px solid #cdd9d2;border-radius:10px;" loading="lazy"></iframe>`;
+}
+
+export function triggerFileDownload(filename: string, content: string, mimeType: string): void {
+  const blob = new Blob([content], { type: mimeType });
+  const objectUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objectUrl;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+}
+
+export function slugifyFilename(name: string): string {
+  return (
+    name
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd')
+      .replace(/Đ/g, 'D')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 50) || 'de-thi-toan'
+  );
+}
+
+/** Exports a complete standalone single-file HTML web page that teachers can host anywhere or send directly */
+export function generateStandaloneExamHtml(
+  draft: Pick<ExamDraft, 'code' | 'name' | 'school' | 'cls' | 'minutes' | 'show'>,
+  parsedQs: ParsedQuestion[],
+  includeAnswers: boolean,
+): string {
+  const renderedQuestions = parsedQs.map((q) => ({
+    type: q.type,
+    tHtml: renderRichMathHtml(q.t),
+    oHtml: q.o.map((opt) => renderRichMathHtml(opt)),
+  }));
+
+  const examData = {
+    name: draft.name || 'Đề kiểm tra Toán',
+    school: draft.school || '',
+    cls: draft.cls || '',
+    minutes: Math.max(1, Math.min(300, Number(draft.minutes) || 15)),
+    show: includeAnswers,
+    qs: renderedQuestions,
+    ans: includeAnswers ? parsedQs.map((q) => q.a) : [],
+  };
+
+  // Safely escape </script> inside JSON embedded in HTML
+  const safeJson = JSON.stringify(examData).replace(/</g, '\\u003c');
+
+  return `<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>${escapeHtml(examData.name)} — Phòng thi Toán online</title>
+<link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;600;700&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#f3f6f4;--card:#fff;--ink:#17231e;--muted:#52665d;--line:#cdd9d2;--board:#14503c;--chalk:#f2c14e;--accent:#14503c;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#101714;--card:#18221e;--ink:#e6eee9;--muted:#9cb2a6;--line:#34463d;--accent:#8fd3b6;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 'Be Vietnam Pro',system-ui,sans-serif}
+header{background:var(--board);color:#fff;padding:16px 20px;border-bottom:4px solid var(--chalk)}
+header .wrap{max-width:960px;margin:auto;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+header h1{margin:0;font-size:20px}
+header .meta{font-size:13px;opacity:.9}
+main{max-width:960px;margin:auto;padding:24px 20px 64px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px 20px;margin-bottom:14px;overflow-x:auto}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px;margin:14px 0}
+label.fld{display:block;font-weight:600;font-size:14px}
+input[type=text]{display:block;width:100%;margin-top:6px;padding:10px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);font:inherit}
+button{font:inherit;font-weight:600;padding:10px 18px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
+button.go{background:var(--board);color:#fff;border-color:var(--board)}
+.timer{position:sticky;top:0;z-index:10;background:var(--bg);padding:12px 0;margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);font-family:'IBM Plex Mono',monospace;font-weight:600}
+.opt{display:flex;gap:10px;align-items:flex-start;margin:8px 0;cursor:pointer}
+.opt input{position:absolute;opacity:0}
+.opt i{flex:none;width:28px;height:28px;border:2px solid var(--accent);border-radius:50%;display:grid;place-items:center;font-style:normal;font-weight:700;font-size:13px}
+.opt input:checked+i{background:var(--accent);color:var(--card)}
+.tf-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:8px 0;border-top:1px solid var(--line);flex-wrap:wrap}
+.tf-btns{display:flex;gap:10px}
+.math-fig{display:block;max-width:100%;height:auto;margin:10px auto;stroke:currentColor;stroke-width:2.2;fill:none}
+.math-fig text{fill:currentColor;stroke:none;font-size:13px;font-weight:600}
+.math-bbt{position:relative;margin:10px auto;font-weight:600;white-space:nowrap}
+.math-bbt .math-fig{margin:0;max-width:none}
+.math-bbt span{position:absolute;transform:translate(-50%,-50%)}
+.math-tikz{position:relative;margin:10px auto;font-size:13px;font-weight:500;white-space:nowrap}
+.math-tikz .math-fig{margin:0;max-width:none}
+.math-tikz-lbl{position:absolute;line-height:1.1;pointer-events:none}
+img.math-fig{stroke:none;background:#fff;border-radius:6px;padding:4px}
+.math-tb{width:auto;margin:10px auto;border-collapse:collapse}
+.math-tb td{padding:6px 14px}
+.math-tb.bd td{border:1.5px solid currentColor}
+.ok{color:#0f766e;font-weight:600}.bad{color:#b91c1c;font-weight:600}
+</style>
+<script>window.MathJax={tex:{inlineMath:[['$','$'],['\\\\(','\\\\)']],macros:{heva:['\\\\left\\\\{\\\\begin{aligned}#1\\\\end{aligned}\\\\right.',1],hoac:['\\\\left[\\\\begin{aligned}#1\\\\end{aligned}\\\\right.',1],vv:['\\\\overrightarrow{#1}',1]}},startup:{typeset:false}};</script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/mathjax/3.2.2/es5/tex-svg.js"></script>
+</head>
+<body>
+<header><div class="wrap"><h1>${escapeHtml(examData.name)}</h1><div class="meta">${escapeHtml([examData.school, examData.cls, `${examData.minutes} phút`, `${examData.qs.length} câu`].filter(Boolean).join(' · '))}</div></div></header>
+<main id="app"></main>
+<script>
+const EXAM=${safeJson};
+const L=${JSON.stringify(CHOICE_LETTERS)};
+const app=document.getElementById('app');
+const typeset=()=>window.MathJax?.typesetPromise?.([app]).catch(()=>{});
+const norm=s=>String(s||'').replace(/\\s/g,'').replace('.',',').toLowerCase();
+function part(q,key,a=''){
+  if(q.type==='mc')return[a===key&&key?.25:0,.25];
+  if(q.type==='sa')return[norm(a)===norm(key)&&key?.5:0,.5];
+  if(q.type==='tf'){const n=[0,1,2,3].filter(k=>a[k]&&a[k]===key[k]).length;return[[0,.1,.25,.5,1][n],1]}
+  return[0,0];
+}
+function score(ans){
+  let g=0,m=0;
+  EXAM.qs.forEach((q,i)=>{const[x,y]=part(q,EXAM.ans[i]||'',ans[i]||'');g+=x;m+=y});
+  return m?Math.round(g/m*1000)/100:0;
+}
+function renderStart(){
+  app.innerHTML='<div class="card"><h2 style="margin-top:0">Thông tin học sinh</h2><div class="grid"><label class="fld">Họ và tên<input id="sn" type="text" placeholder="Nhập họ và tên"></label><label class="fld">Lớp<input id="sc" type="text" value="'+EXAM.cls.replace(/"/g,'&quot;')+'"></label></div><button class="go" id="goBtn">Bắt đầu làm bài</button></div>';
+  document.getElementById('goBtn').onclick=()=>{
+    const name=document.getElementById('sn').value.trim();
+    const cls=document.getElementById('sc').value.trim();
+    if(!name){alert('Em hãy nhập họ và tên.');return}
+    startExam(name,cls);
+  };
+}
+function startExam(name,cls){
+  const end=Date.now()+EXAM.minutes*60000;
+  const qsHtml=EXAM.qs.map((q,i)=>{
+    let body='<div class="card"><b>Câu '+(i+1)+'.</b> <div style="white-space:pre-line;margin-top:4px">'+q.tHtml+'</div>';
+    if(q.type==='mc'){
+      body+=q.oHtml.map((o,k)=>'<label class="opt"><input type="radio" name="q'+i+'" value="'+L[k]+'"><i>'+L[k]+'</i><span>'+o+'</span></label>').join('');
+    }else if(q.type==='tf'){
+      body+=q.oHtml.map((o,k)=>'<div class="tf-row"><span>'+'abcd'[k]+') '+o+'</span><div class="tf-btns"><label class="opt"><input type="radio" name="q'+i+'_'+k+'" value="D"><i>Đ</i></label><label class="opt"><input type="radio" name="q'+i+'_'+k+'" value="S"><i>S</i></label></div></div>').join('');
+    }else if(q.type==='sa'){
+      body+='<input type="text" name="q'+i+'" placeholder="Nhập đáp án câu '+(i+1)+'">';
+    }
+    return body+'</div>';
+  }).join('');
+  app.innerHTML='<div class="timer"><span>'+name+(cls?' · '+cls:'')+'</span><span id="clk"></span></div>'+qsHtml+'<button class="go" id="sub">Nộp bài</button>';
+  typeset();
+  let confirmClick=false;
+  const finish=()=>{
+    clearInterval(iv);
+    const getVal=nm=>app.querySelector('[name="'+nm+'"]:checked')?.value||'-';
+    const ans=EXAM.qs.map((q,i)=>q.type==='tf'?[0,1,2,3].map(k=>getVal('q'+i+'_'+k)).join(''):q.type==='sa'?(app.querySelector('[name="q'+i+'"]')?.value||''):q.type==='mc'?getVal('q'+i):'');
+    const sc=EXAM.show?score(ans):null;
+    let rev='';
+    if(EXAM.show){
+      rev=EXAM.qs.map((q,i)=>{
+        const[g,m]=part(q,EXAM.ans[i]||'',ans[i]||'');
+        const ok=m>0&&g===m;
+        return '<div class="card"><b>Câu '+(i+1)+'</b> — <span class="'+(ok?'ok':'bad')+'">'+(ok?'Đúng hoàn toàn':'Chưa đạt trọn điểm')+'</span><div style="margin-top:6px;font-size:14px">Bài làm: <b>'+(ans[i]||'Chưa trả lời')+'</b> · Đáp án đúng: <b>'+(EXAM.ans[i]||'–')+'</b></div></div>';
+      }).join('');
+    }
+    app.innerHTML='<div class="card"><h2 style="margin-top:0">Đã hoàn thành bài thi</h2><p>Học sinh: <b>'+name+'</b>'+(cls?' · Lớp <b>'+cls+'</b>':'')+'</p>'+(EXAM.show?'<p style="font-size:22px">Điểm của em: <b>'+sc+'/10</b></p>':'<p>Bài làm đã ghi nhận. Hãy gửi kết quả cho giáo viên nếu được yêu cầu.</p>')+'<button onclick="location.reload()">Làm lại</button></div>'+rev;
+    typeset();
+  };
+  document.getElementById('sub').onclick=function(){if(confirmClick)return finish();confirmClick=true;this.textContent='Bấm lần nữa để xác nhận nộp bài'};
+  const tick=()=>{
+    const s=Math.max(0,Math.round((end-Date.now())/1000));
+    const el=document.getElementById('clk');
+    if(el)el.textContent='Còn '+Math.floor(s/60)+':'+String(s%60).padStart(2,'0');
+    if(!s)finish();
+  };
+  const iv=setInterval(tick,1000);
+  tick();
+}
+window.addEventListener('DOMContentLoaded',renderStart);
+</script>
+</body>
+</html>`;
+}
+
+function convertDocxHtmlToStructuredText(html: string): {
+  text: string;
+  imageCount: number;
+  tableCount: number;
+} {
+  const parser = new DOMParser();
+  const dom = parser.parseFromString(html, 'text/html');
+  let imageCount = 0;
+  let tableCount = 0;
+
+  const fullDocText = (dom.body.textContent || '').replace(/\u00A0/g, ' ');
+  const docHasExplicitQuestionHeaders = /(?:^|\s)(?:Câu|Bài|Question|Problem)\s*\d+/i.test(fullDocText);
+  let currentDocSection: 'mc' | 'tf' | 'sa' | 'auto' = 'auto';
+
+  const updateSectionFromText = (txt: string) => {
+    const m = txt.match(/^\s*(?:PHẦN|Phần)\s+(I{1,3}|[1-3])\b(.*)$/);
+    if (!m) return;
+    const tag = m[1].toUpperCase();
+    const desc = m[2].toLowerCase();
+    if (desc.includes('đúng') || desc.includes('sai') || tag === 'II' || tag === '2') {
+      currentDocSection = 'tf';
+    } else if (desc.includes('ngắn') || desc.includes('điền') || tag === 'III' || tag === '3') {
+      currentDocSection = 'sa';
+    } else if (tag === 'I' || tag === '1') {
+      currentDocSection = 'mc';
+    }
+  };
+
+  const serializeNode = (node: Node, listDepth = 0): string => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      return node.textContent ?? '';
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return '';
+    const el = node as HTMLElement;
+    const tag = el.tagName.toLowerCase();
+
+    if (tag === 'br') return '\n';
+
+    if (tag === 'img') {
+      const src = el.getAttribute('src') || '';
+      if (src.startsWith('data:image/')) {
+        imageCount++;
+        return `\n\\hinh{${src}}\n`;
+      }
+      return '';
+    }
+
+    if (tag === 'sup') {
+      const inner = Array.from(el.childNodes)
+        .map((c) => serializeNode(c, listDepth))
+        .join('')
+        .trim();
+      return inner ? `^{${inner}}` : '';
+    }
+    if (tag === 'sub') {
+      const inner = Array.from(el.childNodes)
+        .map((c) => serializeNode(c, listDepth))
+        .join('')
+        .trim();
+      return inner ? `_{${inner}}` : '';
+    }
+
+    // Handle Word automatic numbered lists (<ol>) cleanly for BOTH question lists AND 4-option lists!
+    if (tag === 'ol') {
+      const directItems = Array.from(el.children).filter((c) => c.tagName.toLowerCase() === 'li');
+      const startAttr = Number(el.getAttribute('start')) || 1;
+      const listType = (el.getAttribute('type') || '').trim();
+
+      return (
+        directItems
+          .map((li, idx) => {
+            const content = Array.from(li.childNodes)
+              .map((c) => serializeNode(c, listDepth + 1))
+              .join('')
+              .trim();
+            if (!content) return '';
+            // If item already explicitly starts with Câu/Bài/A./a), keep verbatim
+            if (/^(?:Câu|Bài|Question|PHẦN|Phần|[A-D][.)]|[a-d][).])\s*/i.test(content)) {
+              return `${content}\n`;
+            }
+
+            const isFourItemList = directItems.length === 4;
+            const isOptionList =
+              listType === 'A' ||
+              listType === 'a' ||
+              (isFourItemList && (listDepth > 0 || docHasExplicitQuestionHeaders));
+
+            if (isOptionList) {
+              if (listType === 'a' || (listType !== 'A' && currentDocSection === 'tf')) {
+                const letter = 'abcd'[idx] || String(startAttr + idx);
+                return `${letter}) ${content}\n`;
+              }
+              const letter = CHOICE_LETTERS[idx] || String(startAttr + idx);
+              return `${letter}. ${content}\n`;
+            }
+
+            // Top-level numbered list when document has NO explicit "Câu N." headings => treat as "Câu N."
+            if (listDepth === 0 && !docHasExplicitQuestionHeaders) {
+              return `Câu ${startAttr + idx}. ${content}\n`;
+            }
+            return `${startAttr + idx}. ${content}\n`;
+          })
+          .join('') + '\n'
+      );
+    }
+
+    if (tag === 'table') {
+      const rawText = (el.textContent || '').replace(/\u00A0/g, ' ');
+      const rows = Array.from(el.querySelectorAll(':scope > tbody > tr, :scope > thead > tr, :scope > tr')).map((tr) =>
+        Array.from(tr.querySelectorAll(':scope > th, :scope > td')).map((td) =>
+          Array.from(td.childNodes)
+            .map((c) => serializeNode(c, listDepth))
+            .join('')
+            .replace(/\u00A0/g, ' ')
+            .trim(),
+        ),
+      );
+
+      // Layout table containing exam questions ("Câu 1.", "Câu 2.") -> flatten cleanly so ZERO questions are hidden!
+      if (/(?:Câu|Bài)\s*\d+\s*[.:)]/i.test(rawText)) {
+        return '\n' + rows.map((r) => r.filter(Boolean).join('\n')).join('\n') + '\n';
+      }
+
+      // Option-layout table (borderless 2x2 or 1x4 table holding A. B. C. D. or a) b) c) d)) -> flatten cells!
+      const hasMcOptions =
+        /\bA\s*[.)]/.test(rawText) && /\bB\s*[.)]/.test(rawText) && (/\bC\s*[.)]/.test(rawText) || /\bD\s*[.)]/.test(rawText));
+      const hasTfOptions =
+        /(?:^|\s)a\s*[).]/.test(rawText) && /(?:^|\s)b\s*[).]/.test(rawText) && /(?:^|\s)c\s*[).]/.test(rawText);
+      if (hasMcOptions || hasTfOptions) {
+        return '\n' + rows.map((r) => r.filter(Boolean).join('\n')).join('\n') + '\n';
+      }
+
+      // Answer-key table (rows of question numbers & A/B/C/D answers) -> flatten as tab-separated pairs
+      const looksLikeKeyTable =
+        rows.length >= 2 &&
+        rows.every((r) => r.every((cell) => cell.length <= 24)) &&
+        /\b[1-9]\d?\b/.test(rawText) &&
+        /\b[A-D]\b/.test(rawText);
+      if (looksLikeKeyTable) {
+        // Handle vertical 2-row blocks: [1, 2, 3, ...] followed by [A, B, C, ...]
+        const pairs: string[] = [];
+        for (let r = 0; r < rows.length - 1; r++) {
+          const top = rows[r];
+          const bot = rows[r + 1];
+          const topIsNums = top.filter((c) => /^\d{1,3}$/.test(c)).length >= 2;
+          const botIsAns = bot.filter((c) => /^([A-D]|[ĐDSđds]{4}|-?\d+(?:[.,]\d+)?)$/i.test(c)).length >= 2;
+          if (topIsNums && botIsAns) {
+            for (let c = 0; c < Math.min(top.length, bot.length); c++) {
+              if (/^\d{1,3}$/.test(top[c]) && bot[c]) {
+                pairs.push(`${top[c]}: ${bot[c]}`);
+              }
+            }
+            r++;
+          }
+        }
+        if (pairs.length >= 2) {
+          return '\n' + pairs.join('  ') + '\n';
+        }
+        return '\n' + rows.map((r) => r.join('  ')).join('\n') + '\n';
+      }
+
+      // Genuine math/statistics data table -> convert to LaTeX tabular
+      tableCount++;
+      const colCount = Math.max(1, ...rows.map((r) => r.length));
+      const spec = '|' + Array(colCount).fill('c').join('|') + '|';
+      const body = rows
+        .map((r) => `\\hline\n${r.map((cell) => cell.replace(/\s+/g, ' ')).join(' & ')} \\\\`)
+        .join('\n');
+      return `\n\\begin{tabular}{${spec}}\n${body}\n\\hline\n\\end{tabular}\n`;
+    }
+
+    const inner = Array.from(el.childNodes)
+      .map((c) => serializeNode(c, listDepth))
+      .join('');
+
+    // Vietnamese teachers frequently underline an option label (e.g. <u>A.</u> or <u>A</u>) to mark the answer key
+    if (tag === 'u') {
+      const trimmed = inner.trim();
+      if (/^[A-D][.)]?$/i.test(trimmed)) {
+        return `[[TRUE]]${inner}`;
+      }
+      return inner;
+    }
+
+    if (tag === 'p' || tag === 'div' || tag === 'li' || /^h[1-6]$/.test(tag)) {
+      updateSectionFromText(inner.replace(/\u00A0/g, ' '));
+      return `${inner}\n`;
+    }
+
+    return inner;
+  };
+
+  const text = Array.from(dom.body.childNodes)
+    .map((c) => serializeNode(c, 0))
+    .join('')
+    .replace(/\u00A0/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  return { text, imageCount, tableCount };
+}
+
+type PdfJsLibLike = {
+  GlobalWorkerOptions?: { workerSrc: string };
+  getDocument: (src: { data: ArrayBuffer }) => {
+    promise: Promise<{
+      numPages: number;
+      getPage: (p: number) => Promise<{
+        getTextContent: () => Promise<{
+          items: Array<{ str?: string; hasEOL?: boolean; width?: number; transform?: number[] }>;
+        }>;
+      }>;
+    }>;
+  };
+};
+
+async function waitForPdfJs(timeoutMs = 3500): Promise<PdfJsLibLike | null> {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const lib = (window as unknown as { pdfjsLib?: PdfJsLibLike }).pdfjsLib;
+    if (lib) return lib;
+    await new Promise((r) => setTimeout(r, 120));
+  }
+  return null;
+}
+
+export async function extractUploadedExamFile(file: File): Promise<FileImportSummary> {
+  const lower = file.name.toLowerCase();
+  if (lower.endsWith('.doc')) {
+    throw new Error(
+      'Định dạng .doc cũ chưa được hỗ trợ trực tiếp. Hãy mở file trong Word và lưu lại dưới dạng .docx (Word Document) rồi tải lên lại.',
+    );
+  }
+
+  const fileType: FileImportSummary['fileType'] = lower.endsWith('.tex')
+    ? 'tex'
+    : lower.endsWith('.docx')
+      ? 'docx'
+      : lower.endsWith('.pdf')
+        ? 'pdf'
+        : 'txt';
+
+  let rawText = '';
+  let extractedImages = 0;
+  let extractedTables = 0;
+  const notes: string[] = [];
+
+  if (fileType === 'docx') {
+    const res = await mammoth.convertToHtml({ arrayBuffer: await file.arrayBuffer() });
+    const converted = convertDocxHtmlToStructuredText(res.value);
+    rawText = converted.text;
+    extractedImages = converted.imageCount;
+    extractedTables = converted.tableCount;
+    if (extractedImages > 0) {
+      notes.push(`Đã giữ nguyên ${extractedImages} hình ảnh nhúng từ file Word.`);
+    }
+    if (extractedTables > 0) {
+      notes.push(`Đã chuyển đổi ${extractedTables} bảng biểu sang định dạng bảng LaTeX.`);
+    }
+  } else if (fileType === 'pdf') {
+    const pdfjsLib = await waitForPdfJs();
+    if (!pdfjsLib) {
+      throw new Error('Trình đọc PDF chưa tải xong. Hãy đợi vài giây hoặc dùng tệp .docx / .tex.');
+    }
+    if (pdfjsLib.GlobalWorkerOptions) {
+      pdfjsLib.GlobalWorkerOptions.workerSrc =
+        'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    }
+    const doc = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+    for (let p = 1; p <= doc.numPages; p++) {
+      const page = await doc.getPage(p);
+      const content = await page.getTextContent();
+
+      // Group PDF text items into exact visual lines using Y coordinate (tolerance 3.5pt)
+      const visualLines: Array<{ y: number; items: Array<{ x: number; str: string; w: number }> }> = [];
+      for (const rawItem of content.items) {
+        const str = rawItem.str ?? '';
+        if (!str) continue;
+        const x = rawItem.transform?.[4] ?? 0;
+        const y = rawItem.transform?.[5] ?? 0;
+        const w = rawItem.width ?? 0;
+        let lineGroup = visualLines.find((l) => Math.abs(l.y - y) <= 3.5);
+        if (!lineGroup) {
+          lineGroup = { y, items: [] };
+          visualLines.push(lineGroup);
+        }
+        lineGroup.items.push({ x, str, w });
+      }
+
+      // Sort lines top-to-bottom (higher Y first in PDF coordinates) and items left-to-right
+      visualLines.sort((a, b) => b.y - a.y);
+      const pageLines = visualLines.map((line) => {
+        line.items.sort((a, b) => a.x - b.x);
+        let built = '';
+        for (let i = 0; i < line.items.length; i++) {
+          const cur = line.items[i];
+          if (i > 0) {
+            const prev = line.items[i - 1];
+            const gap = cur.x - (prev.x + prev.w);
+            if (gap > 14) {
+              built += '   ';
+            } else if (gap > 1.5 && !built.endsWith(' ') && !cur.str.startsWith(' ')) {
+              built += ' ';
+            }
+          }
+          built += cur.str;
+        }
+        return built.trim();
+      });
+
+      rawText += pageLines.filter(Boolean).join('\n') + '\n';
+    }
+
+    if (!rawText.trim()) {
+      throw new Error(
+        'Tệp PDF này là file ảnh scan (không có văn bản để trích xuất). Hãy dùng tệp Word (.docx), LaTeX (.tex) hoặc PDF có văn bản.',
+      );
+    }
+    notes.push('PDF có thể làm phẳng một số công thức phức tạp — hãy rà soát từng câu tại tab Kiểm duyệt đề.');
+  } else {
+    rawText = await file.text();
+  }
+
+  const parsed = parsePlainTextExam(rawText);
+  const detectedMeta = extractLatexMetadata(rawText);
+  return {
+    fileName: file.name,
+    fileType,
+    latex: parsed.latex,
+    questionCount: parsed.questionCount,
+    detectedAnswerCount: parsed.detectedAnswerCount,
+    extractedImages,
+    extractedTables,
+    notes: [...notes, ...parsed.notes],
+    detectedMeta: Object.keys(detectedMeta).length > 0 ? detectedMeta : undefined,
+  };
+}
+
+

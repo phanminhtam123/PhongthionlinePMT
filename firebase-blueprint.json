@@ -1,0 +1,206 @@
+{
+  "entities": {
+    "ExamKey": {
+      "title": "ExamKey",
+      "description": "Private teacher copy of a math exam containing full LaTeX source and answer keys.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "pattern": "^[a-z0-9_-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "school": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "cls": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 60
+        },
+        "minutes": {
+          "type": "number"
+        },
+        "show": {
+          "type": "boolean"
+        },
+        "src": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200000
+        },
+        "questionCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "code",
+        "ownerId",
+        "name",
+        "school",
+        "cls",
+        "minutes",
+        "show",
+        "src",
+        "questionCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PublishedExam": {
+      "title": "PublishedExam",
+      "description": "Published student-facing math exam accessible by exact exam code web link.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "pattern": "^[a-z0-9_-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "school": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "cls": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 60
+        },
+        "minutes": {
+          "type": "number"
+        },
+        "show": {
+          "type": "boolean"
+        },
+        "qs": {
+          "type": "array",
+          "description": "Parsed question objects without answers (max 120)."
+        },
+        "ans": {
+          "type": "array",
+          "description": "Answer key strings; empty when show is false, populated when show is true (max 120)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "code",
+        "ownerId",
+        "name",
+        "school",
+        "cls",
+        "minutes",
+        "show",
+        "qs",
+        "ans",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Submission": {
+      "title": "Submission",
+      "description": "Student exam submission stored under the corresponding published exam.",
+      "type": "object",
+      "properties": {
+        "examCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "pattern": "^[a-z0-9_-]+$"
+        },
+        "studentUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "studentName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "studentClass": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 60
+        },
+        "answers": {
+          "type": "array",
+          "description": "Student answers array matching question indices (max 120)."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["submitted"]
+        },
+        "submittedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "examCode",
+        "studentUid",
+        "studentName",
+        "studentClass",
+        "answers",
+        "status",
+        "submittedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/keys/{examCode}": {
+      "schema": { "$ref": "#/entities/ExamKey" },
+      "description": "Private teacher exam sources and answer keys, strictly scoped to ownerId."
+    },
+    "/exams/{examCode}": {
+      "schema": { "$ref": "#/entities/PublishedExam" },
+      "description": "Published exams readable by exact examCode via web link, writable only by ownerId."
+    },
+    "/exams/{examCode}/submissions/{studentUid}": {
+      "schema": { "$ref": "#/entities/Submission" },
+      "description": "Student submissions for an exam, readable by the submitting student or the exam owner."
+    }
+  }
+}

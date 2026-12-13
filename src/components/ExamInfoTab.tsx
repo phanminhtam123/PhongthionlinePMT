@@ -1,0 +1,511 @@
+import { useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ClipboardPaste,
+  FileUp,
+  Link2,
+  PencilLine,
+  RotateCcw,
+  ShieldCheck,
+} from 'lucide-react';
+import {
+  FIELD_LIMITS,
+  type ExamAuditReport,
+  type ExamDraft,
+  type FileImportSummary,
+} from '../types/exam';
+import { extractUploadedExamFile } from '../lib/webExport';
+import {
+  DEFAULT_EXAM_SRC,
+  extractCleanLatexQuestionBlocks,
+  extractLatexMetadata,
+  hasLatexQuestionEnvironments,
+  parseLatexExam,
+  parsePlainTextExam,
+} from '../lib/mathParser';
+
+interface ExamInfoTabProps {
+  draft: ExamDraft;
+  audit: ExamAuditReport;
+  lastImport: FileImportSummary | null;
+  saving: boolean;
+  onUpdateDraft: (patch: Partial<ExamDraft>) => void;
+  onImportComplete: (summary: FileImportSummary) => void;
+  onResetDraft: () => void;
+  onSaveAndExport: () => Promise<void>;
+  onGoToEditor: () => void;
+  onGoToAudit: () => void;
+  onNotify: (msg: string) => void;
+}
+
+export function ExamInfoTab({
+  draft,
+  audit,
+  lastImport,
+  saving,
+  onUpdateDraft,
+  onImportComplete,
+  onResetDraft,
+  onSaveAndExport,
+  onGoToEditor,
+  onGoToAudit,
+  onNotify,
+}: ExamInfoTabProps) {
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [showPasteBox, setShowPasteBox] = useState(false);
+  const [pasteText, setPasteText] = useState('');
+
+  const questions = audit.questions;
+  const mcCount = questions.filter((q) => q.type === 'mc').length;
+  const tfCount = questions.filter((q) => q.type === 'tf').length;
+  const saCount = questions.filter((q) => q.type === 'sa').length;
+  const tlCount = questions.filter((q) => q.type === 'tl').length;
+  const isDefaultSample = !lastImport && draft.src.trim() === DEFAULT_EXAM_SRC.trim();
+
+  const handleFile = async (file: File) => {
+    setUploading(true);
+    setUploadError(null);
+    try {
+      const summary = await extractUploadedExamFile(file);
+      if (summary.questionCount === 0) {
+        const msg = `Không nhận diện được câu hỏi nào từ tệp "${file.name}". Hãy kiểm tra định dạng (mỗi câu bắt đầu bằng "Câu 1.", "Bài 1." hoặc \\begin{ex}) hoặc thử dán trực tiếp nội dung văn bản vào khung bên dưới.`;
+        setUploadError(msg);
+        onNotify(msg);
+        return;
+      }
+      onImportComplete(summary);
+      onNotify(
+        `Đã đọc ${summary.fileName}: nhận diện ${summary.questionCount} câu hỏi (${summary.detectedAnswerCount} câu có sẵn đáp án). Hãy rà soát chi tiết trước khi xuất.`,
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Không đọc được tệp. Hãy dùng .tex, .docx hoặc .pdf.';
+      setUploadError(msg);
+      onNotify(msg);
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleParsePasted = () => {
+    const cleaned = pasteText.trim();
+    if (!cleaned) {
+      setUploadError('Vui lòng dán nội dung đề thi vào khung trước khi bấm nhận diện.');
+      return;
+    }
+    setUploadError(null);
+
+    let summary: FileImportSummary;
+    const detectedMeta = extractLatexMetadata(cleaned);
+    const metaOpt = Object.keys(detectedMeta).length > 0 ? detectedMeta : undefined;
+    if (hasLatexQuestionEnvironments(cleaned)) {
+      const { cleanedLatex, hadSurplus } = extractCleanLatexQuestionBlocks(cleaned);
+      const parsed = parseLatexExam(cleanedLatex);
+      summary = {
+        fileName: 'Nội dung dán trực tiếp (LaTeX)',
+        fileType: 'tex',
+        latex: cleanedLatex,
+        questionCount: parsed.length,
+        detectedAnswerCount: parsed.filter((q) => Boolean(q.a)).length,
+        extractedImages: 0,
+        extractedTables: 0,
+        notes: [
+          hadSurplus
+            ? `Đã tự động bỏ hết phần thừa ngoài ex/bt/vd — giữ lại chính xác ${parsed.length} câu hỏi.`
+            : `Nhận diện chính xác ${parsed.length} câu hỏi trong môi trường ex/bt/vd.`,
+        ],
+        detectedMeta: metaOpt,
+      };
+    } else {
+      const parsed = parsePlainTextExam(cleaned);
+      summary = {
+        fileName: 'Nội dung dán trực tiếp',
+        fileType: 'txt',
+        latex: parsed.latex,
+        questionCount: parsed.questionCount,
+        detectedAnswerCount: parsed.detectedAnswerCount,
+        extractedImages: 0,
+        extractedTables: 0,
+        notes: parsed.notes,
+        detectedMeta: metaOpt,
+      };
+    }
+
+    if (summary.questionCount === 0) {
+      setUploadError(
+        'Chưa nhận diện được câu hỏi nào từ đoạn văn bản vừa dán. Hãy đảm bảo mỗi câu có đánh số (ví dụ: Câu 1., Câu 2., Bài 1., hoặc 1., 2., ...).',
+      );
+      return;
+    }
+
+    onImportComplete(summary);
+    setPasteText('');
+    setShowPasteBox(false);
+    onNotify(
+      `Đã nhận diện ${summary.questionCount} câu hỏi (${summary.detectedAnswerCount} câu có sẵn đáp án). Hãy kiểm duyệt chi tiết.`,
+    );
+  };
+
+  const handleLoadSampleExam = async () => {
+    setUploading(true);
+    setUploadError(null);
+    try {
+      const res = await fetch('/assets/aistudio/De_Cum1_Bangoc_ab74443d.txt');
+      if (!res.ok) throw new Error('Không tải được tệp đề mẫu.');
+      const raw = await res.text();
+      const parsed = parsePlainTextExam(raw);
+      const detectedMeta = extractLatexMetadata(raw);
+      const summary: FileImportSummary = {
+        fileName: 'De_Cum1_Bangoc.tex (Đề mẫu 22 câu)',
+        fileType: 'tex',
+        latex: parsed.latex,
+        questionCount: parsed.questionCount,
+        detectedAnswerCount: parsed.detectedAnswerCount,
+        extractedImages: 0,
+        extractedTables: 0,
+        notes: parsed.notes,
+        detectedMeta: Object.keys(detectedMeta).length > 0 ? detectedMeta : undefined,
+      };
+      onImportComplete(summary);
+      onNotify(
+        `Đã nhận dạng đề mẫu: ${summary.questionCount} câu hỏi (${summary.detectedAnswerCount} câu có sẵn đáp án), đã lọc sạch phần thừa ngoài ex/bt/vd.`,
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Không tải được đề mẫu.';
+      setUploadError(msg);
+      onNotify(msg);
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
+      {/* Main Form */}
+      <section className="lg:col-span-2 bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-6 space-y-6">
+        <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-[#e5ede8] dark:border-[#26352e] pb-4">
+          <h2 className="text-xl font-bold text-[#17231e] dark:text-[#e6eee9]">
+            Thiết lập thông tin kỳ thi
+          </h2>
+          {draft.code && (
+            <span className="text-xs font-mono text-[#14503c] dark:text-[#8fd3b6]">
+              Đang sửa mã đề: {draft.code}
+            </span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label className="block text-sm font-semibold mb-1.5" htmlFor="exam-name">
+              Tên kỳ thi
+            </label>
+            <input
+              id="exam-name"
+              type="text"
+              maxLength={FIELD_LIMITS.NAME_MAX}
+              value={draft.name}
+              onChange={(e) => onUpdateDraft({ name: e.target.value })}
+              placeholder="Ví dụ: Kiểm tra 15 phút Giải tích 12"
+              className="w-full px-3.5 py-2.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-[#fafcfb] dark:bg-[#121a17] text-sm focus:outline-none focus:ring-2 focus:ring-[#14503c] dark:focus:ring-[#8fd3b6]"
+            />
+          </div>
+
+          <div>
+            <label className="block text-sm font-semibold mb-1.5" htmlFor="exam-minutes">
+              Thời gian làm bài (phút)
+            </label>
+            <input
+              id="exam-minutes"
+              type="number"
+              min={FIELD_LIMITS.MINUTES_MIN}
+              max={FIELD_LIMITS.MINUTES_MAX}
+              value={draft.minutes}
+              onChange={(e) =>
+                onUpdateDraft({
+                  minutes: Math.max(1, Math.min(300, Number(e.target.value) || 15)),
+                })
+              }
+              className="w-full px-3.5 py-2.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-[#fafcfb] dark:bg-[#121a17] text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#14503c] dark:focus:ring-[#8fd3b6]"
+            />
+          </div>
+
+          <div>
+            <label className="block text-sm font-semibold mb-1.5" htmlFor="exam-school">
+              Trường
+            </label>
+            <input
+              id="exam-school"
+              type="text"
+              maxLength={FIELD_LIMITS.SCHOOL_MAX}
+              value={draft.school}
+              onChange={(e) => onUpdateDraft({ school: e.target.value })}
+              placeholder="Ví dụ: THPT Chi Lăng"
+              className="w-full px-3.5 py-2.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-[#fafcfb] dark:bg-[#121a17] text-sm focus:outline-none focus:ring-2 focus:ring-[#14503c] dark:focus:ring-[#8fd3b6]"
+            />
+          </div>
+
+          <div>
+            <label className="block text-sm font-semibold mb-1.5" htmlFor="exam-cls">
+              Lớp
+            </label>
+            <input
+              id="exam-cls"
+              type="text"
+              maxLength={FIELD_LIMITS.CLS_MAX}
+              value={draft.cls}
+              onChange={(e) => onUpdateDraft({ cls: e.target.value })}
+              placeholder="Ví dụ: 12A1"
+              className="w-full px-3.5 py-2.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-[#fafcfb] dark:bg-[#121a17] text-sm focus:outline-none focus:ring-2 focus:ring-[#14503c] dark:focus:ring-[#8fd3b6]"
+            />
+          </div>
+        </div>
+
+        {/* File Import & Direct Paste */}
+        <div className="rounded-xl border border-dashed border-[#a6bdb1] dark:border-[#3a5247] bg-[#f8faf9] dark:bg-[#131c18] p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <p className="text-sm font-semibold text-[#17231e] dark:text-[#e6eee9]">
+                Tải đề có sẵn lên (LaTeX .tex, Word .docx, PDF .pdf) hoặc dán trực tiếp
+              </p>
+              <p className="text-xs text-[#546960] dark:text-[#98aea3]">
+                Nhận diện chính xác Phần I (A.B.C.D.), Phần II (a)b)c)d)), Phần III (Trả lời ngắn), danh sách đánh số tự động Word, bảng đáp án cuối tệp, ảnh &amp; bảng nhúng.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={uploading}
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg border border-[#14503c] dark:border-[#8fd3b6] text-[#14503c] dark:text-[#8fd3b6] text-sm font-semibold hover:bg-[#edf6f1] dark:hover:bg-[#163026] transition-colors whitespace-nowrap"
+              >
+                <FileUp className="w-4 h-4" />
+                <span>{uploading ? 'Đang đọc tệp...' : 'Chọn tệp đề thi'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowPasteBox((v) => !v);
+                  setUploadError(null);
+                }}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-sm font-semibold text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap"
+              >
+                <ClipboardPaste className="w-4 h-4 text-[#14503c] dark:text-[#8fd3b6]" />
+                <span>{showPasteBox ? 'Ẩn khung dán' : 'Dán đề trực tiếp'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={uploading}
+                onClick={handleLoadSampleExam}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-sm font-semibold text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap"
+              >
+                <span>Nạp đề mẫu (22 câu)</span>
+              </button>
+            </div>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".tex,.docx,.pdf,.txt,.doc"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) handleFile(f);
+                e.target.value = '';
+              }}
+            />
+          </div>
+
+          {showPasteBox && (
+            <div className="pt-3 border-t border-[#dde6e1] dark:border-[#2a3a33] space-y-2.5">
+              <label
+                htmlFor="quick-paste-exam"
+                className="block text-xs font-semibold text-[#17231e] dark:text-[#e6eee9]"
+              >
+                Dán toàn bộ nội dung đề thi từ Word, PDF hoặc văn bản (kèm bảng đáp án cuối đề nếu có):
+              </label>
+              <textarea
+                id="quick-paste-exam"
+                rows={7}
+                value={pasteText}
+                onChange={(e) => setPasteText(e.target.value)}
+                placeholder={`Ví dụ:\nPHẦN I. Câu trắc nghiệm nhiều phương án lựa chọn\nCâu 1. Cho hàm số ...\nA. ...  B. ...  C. ...  D. ...\nCâu 2. ...\n...\nBẢNG ĐÁP ÁN\n1A 2C ...`}
+                className="w-full p-3 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-white dark:bg-[#121a17] text-xs font-mono leading-relaxed focus:outline-none focus:ring-2 focus:ring-[#14503c] dark:focus:ring-[#8fd3b6]"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs text-[#546960] dark:text-[#98aea3] tabular-nums">
+                  {pasteText.trim()
+                    ? `${pasteText.split('\n').length} dòng · ${pasteText.length.toLocaleString('vi-VN')} ký tự`
+                    : 'Hỗ trợ Câu 1., Bài 1., đánh số 1. 2. 3., hoặc mã LaTeX \\begin{ex}'}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleParsePasted}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#14503c] text-white text-xs font-semibold hover:bg-[#0f3f2f] transition-colors"
+                >
+                  <span>Nhận diện câu hỏi ngay</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {uploadError && (
+            <div className="rounded-lg border border-[#f04438]/40 bg-[#fef3f2] dark:bg-[#2b1414] px-3.5 py-2.5 text-xs text-[#912018] dark:text-[#fda29b] flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p className="font-semibold">Chưa thay thế nội dung đề hiện tại</p>
+                <p>{uploadError}</p>
+              </div>
+            </div>
+          )}
+
+          {lastImport && (
+            <div className="pt-3 border-t border-[#dde6e1] dark:border-[#2a3a33] text-xs space-y-1.5">
+              <div className="font-semibold text-[#14503c] dark:text-[#8fd3b6] tabular-nums">
+                Tệp vừa nhập: {lastImport.fileName} · {lastImport.questionCount} câu ·{' '}
+                {lastImport.detectedAnswerCount} câu có đáp án
+                {lastImport.extractedImages > 0 ? ` · ${lastImport.extractedImages} ảnh` : ''}
+                {lastImport.extractedTables > 0 ? ` · ${lastImport.extractedTables} bảng` : ''}
+              </div>
+              {lastImport.notes.map((n, i) => (
+                <p key={i} className="text-[#546960] dark:text-[#98aea3]">
+                  • {n}
+                </p>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <label className="flex items-start gap-3 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={draft.show}
+            onChange={(e) => onUpdateDraft({ show: e.target.checked })}
+            className="mt-0.5 w-4 h-4 accent-[#14503c] rounded"
+          />
+          <span className="text-sm text-[#17231e] dark:text-[#e6eee9]">
+            Cho học sinh xem điểm và đáp án ngay sau khi nộp bài{' '}
+            <span className="text-[#546960] dark:text-[#98aea3]">
+              (đáp án sẽ được gửi kèm đề tới trình duyệt học sinh)
+            </span>
+          </span>
+        </label>
+
+        <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-[#e5ede8] dark:border-[#26352e]">
+          <button
+            type="button"
+            onClick={onGoToAudit}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#14503c] text-white text-sm font-semibold hover:bg-[#0f3f2f] transition-colors"
+          >
+            <ShieldCheck className="w-4 h-4" />
+            <span>Kiểm duyệt &amp; rà soát đề</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={saving}
+            onClick={onSaveAndExport}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-[#14503c] dark:border-[#8fd3b6] text-[#14503c] dark:text-[#8fd3b6] text-sm font-semibold hover:bg-[#edf6f1] dark:hover:bg-[#163026] disabled:opacity-60 transition-colors"
+          >
+            <Link2 className="w-4 h-4" />
+            <span>{saving ? 'Đang lưu...' : 'Lưu & Xuất link web'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onGoToEditor}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-sm font-semibold hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors"
+          >
+            <PencilLine className="w-4 h-4" />
+            <span>Soạn nội dung đề</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onResetDraft}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg text-sm font-medium text-[#546960] dark:text-[#98aea3] hover:text-[#17231e] dark:hover:text-[#e6eee9] transition-colors"
+          >
+            <RotateCcw className="w-4 h-4" />
+            <span>Tạo đề mới</span>
+          </button>
+        </div>
+      </section>
+
+      {/* Sidebar Summary */}
+      <aside className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-6 space-y-5">
+        <div className="space-y-1">
+          <h3 className="text-base font-bold text-[#17231e] dark:text-[#e6eee9]">
+            Cấu trúc &amp; tình trạng kiểm duyệt
+          </h3>
+          <p className="text-xs text-[#546960] dark:text-[#98aea3]">
+            Tự động chấm theo thang điểm chuẩn Toán THPT (0,25đ · 1,0đ · 0,5đ quy đổi thang 10).
+          </p>
+          {isDefaultSample && (
+            <p className="text-xs text-[#b54708] dark:text-[#fec84b] pt-1">
+              Đang hiển thị đề mẫu sẵn có (4 câu). Hãy chọn tệp đề thi hoặc bấm &ldquo;Dán đề trực tiếp&rdquo; để nạp đề của bạn.
+            </p>
+          )}
+        </div>
+
+        <dl className="divide-y divide-[#e5ede8] dark:divide-[#26352e] text-sm">
+          <div className="py-2.5 flex justify-between">
+            <dt className="text-[#546960] dark:text-[#98aea3]">Tổng số câu hỏi</dt>
+            <dd className="font-mono font-semibold tabular-nums">{questions.length}</dd>
+          </div>
+          <div className="py-2.5 flex justify-between">
+            <dt className="text-[#546960] dark:text-[#98aea3]">Trắc nghiệm 4 lựa chọn</dt>
+            <dd className="font-mono tabular-nums">{mcCount}</dd>
+          </div>
+          <div className="py-2.5 flex justify-between">
+            <dt className="text-[#546960] dark:text-[#98aea3]">Trắc nghiệm Đúng / Sai</dt>
+            <dd className="font-mono tabular-nums">{tfCount}</dd>
+          </div>
+          <div className="py-2.5 flex justify-between">
+            <dt className="text-[#546960] dark:text-[#98aea3]">Trả lời ngắn</dt>
+            <dd className="font-mono tabular-nums">{saCount}</dd>
+          </div>
+          {tlCount > 0 && (
+            <div className="py-2.5 flex justify-between">
+              <dt className="text-[#546960] dark:text-[#98aea3]">Tự luận</dt>
+              <dd className="font-mono tabular-nums">{tlCount}</dd>
+            </div>
+          )}
+          <div className="py-2.5 flex justify-between">
+            <dt className="text-[#546960] dark:text-[#98aea3]">Lỗi nghiêm trọng</dt>
+            <dd
+              className={`font-mono font-semibold tabular-nums ${
+                audit.errors.length > 0
+                  ? 'text-[#b42318] dark:text-[#fda29b]'
+                  : 'text-[#0f6b4b] dark:text-[#7ee0b8]'
+              }`}
+            >
+              {audit.errors.length}
+            </dd>
+          </div>
+          <div className="py-2.5 flex justify-between">
+            <dt className="text-[#546960] dark:text-[#98aea3]">Cảnh báo rà soát</dt>
+            <dd
+              className={`font-mono font-semibold tabular-nums ${
+                audit.warnings.length > 0
+                  ? 'text-[#b54708] dark:text-[#fec84b]'
+                  : 'text-[#0f6b4b] dark:text-[#7ee0b8]'
+              }`}
+            >
+              {audit.warnings.length}
+            </dd>
+          </div>
+        </dl>
+
+        <button
+          type="button"
+          onClick={onGoToAudit}
+          className="w-full py-2.5 px-4 rounded-lg border border-[#14503c] dark:border-[#8fd3b6] text-[#14503c] dark:text-[#8fd3b6] text-sm font-semibold hover:bg-[#edf6f1] dark:hover:bg-[#163026] transition-colors"
+        >
+          Mở kiểm duyệt chi tiết từng câu
+        </button>
+      </aside>
+    </div>
+  );
+}

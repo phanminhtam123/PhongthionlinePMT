@@ -1,0 +1,6 @@
+{
+  "name": "Phòng thi Toán online",
+  "description": "Ứng dụng tạo đề thi trắc nghiệm Toán trực tuyến từ LaTeX, Word, PDF với MathJax, bảng biến thiên, đồ thị, xuất link dạng web, mã QR, file HTML độc lập và thống kê điểm.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

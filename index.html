@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Phòng thi Toán online</title>
+    <meta name="description" content="Ứng dụng tạo đề thi trắc nghiệm Toán trực tuyến từ LaTeX, Word, PDF với MathJax, bảng biến thiên, đồ thị, xuất link dạng web, mã QR, file HTML độc lập và thống kê điểm." />
+    <meta property="og:title" content="Phòng thi Toán online" />
+    <meta property="og:description" content="Tạo đề thi Toán trực tuyến, xuất link dạng web kèm mã QR và xem thống kê điểm tự động." />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:ital,wght@0,400;0,500;0,600;0,700;1,400&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+    <script>
+      window.MathJax = {
+        tex: {
+          inlineMath: [['$', '$'], ['\\(', '\\)']],
+          displayMath: [['$$', '$$'], ['\\[', '\\]']],
+          macros: {
+            heva: ['\\left\\{\\begin{aligned}#1\\end{aligned}\\right.', 1],
+            hoac: ['\\left[\\begin{aligned}#1\\end{aligned}\\right.', 1],
+            vv: ['\\overrightarrow{#1}', 1]
+          }
+        },
+        svg: { fontCache: 'none' },
+        startup: { typeset: false }
+      };
+    </script>
+    <script defer src="https://cdnjs.cloudflare.com/ajax/libs/mathjax/3.2.2/es5/tex-svg.js"></script>
+    <script defer src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

@@ -1,0 +1,151 @@
+import type { Timestamp } from 'firebase/firestore';
+
+export type QuestionType = 'mc' | 'tf' | 'sa' | 'tl';
+
+export interface ParsedQuestion {
+  type: QuestionType;
+  /** Question text / prompt (may include LaTeX, \dothi, \bieudo, \hinh, tikzpicture, tabular) */
+  t: string;
+  /** Option strings (4 items for mc/tf, empty for sa/tl) */
+  o: string[];
+  /** Answer key ('A'..'D' for mc, 'DDSD' for tf, string for sa, '' for tl) */
+  a: string;
+  /** Exact source provenance for 1-to-1 verification */
+  rawBlock?: string;
+  startLine?: number;
+  endLine?: number;
+  envName?: string;
+  /** Exact indices (0-based) where \True appeared in options */
+  trueIndices?: number[];
+  /** Raw option group count extracted from source before normalization */
+  rawOptionCount?: number;
+  /** Any non-empty text appearing after \choice/\choiceTF/\shortans inside the question */
+  trailingText?: string;
+}
+
+export interface StudentQuestion {
+  type: QuestionType;
+  t: string;
+  o: string[];
+}
+
+export interface ExamDraft {
+  code: string;
+  name: string;
+  school: string;
+  cls: string;
+  minutes: number;
+  show: boolean;
+  src: string;
+}
+
+export interface ExamKeyRecord extends ExamDraft {
+  ownerId: string;
+  questionCount: number;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface PublishedExam {
+  code: string;
+  ownerId: string;
+  name: string;
+  school: string;
+  cls: string;
+  minutes: number;
+  show: boolean;
+  qs: StudentQuestion[];
+  ans: string[];
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface SubmissionRecord {
+  id?: string;
+  examCode: string;
+  studentUid: string;
+  studentName: string;
+  studentClass: string;
+  answers: string[];
+  status: 'submitted';
+  submittedAt?: Timestamp | null;
+}
+
+/** Portable payload encoded directly inside a standalone web link (#web=...) */
+export interface PortableExamPayload {
+  v: 1;
+  code: string;
+  name: string;
+  school: string;
+  cls: string;
+  minutes: number;
+  show: boolean;
+  qs: StudentQuestion[];
+  ans: string[];
+}
+
+export type AuditSeverity = 'error' | 'warning';
+
+export interface AuditIssue {
+  id: string;
+  severity: AuditSeverity;
+  /** 0-based question index, or null for document-level / outside-question issues */
+  questionIndex: number | null;
+  line: number;
+  endLine?: number;
+  title: string;
+  detail: string;
+}
+
+export interface UnparsedSegment {
+  startLine: number;
+  endLine: number;
+  content: string;
+}
+
+export interface ExamAuditReport {
+  questions: ParsedQuestion[];
+  issues: AuditIssue[];
+  errors: AuditIssue[];
+  warnings: AuditIssue[];
+  unparsedSegments: UnparsedSegment[];
+  canExport: boolean;
+  /** Map from 0-based question index to its issues */
+  issuesByQuestion: Record<number, AuditIssue[]>;
+}
+
+export interface FileImportSummary {
+  fileName: string;
+  fileType: 'tex' | 'docx' | 'pdf' | 'txt';
+  latex: string;
+  questionCount: number;
+  detectedAnswerCount: number;
+  extractedImages: number;
+  extractedTables: number;
+  notes: string[];
+  detectedMeta?: {
+    name?: string;
+    school?: string;
+    cls?: string;
+    minutes?: number;
+  };
+}
+
+/** Validation constants synchronized verbatim with firebase-blueprint.json and firestore.rules */
+export const FIELD_LIMITS = {
+  CODE_MIN: 4,
+  CODE_MAX: 32,
+  CODE_PATTERN: /^[a-z0-9_-]+$/,
+  NAME_MIN: 1,
+  NAME_MAX: 120,
+  SCHOOL_MAX: 120,
+  CLS_MAX: 60,
+  MINUTES_MIN: 1,
+  MINUTES_MAX: 300,
+  SRC_MIN: 1,
+  SRC_MAX: 200000,
+  MAX_QUESTIONS: 120,
+  STUDENT_NAME_MIN: 1,
+  STUDENT_NAME_MAX: 100,
+  STUDENT_CLASS_MAX: 60,
+} as const;

@@ -1,0 +1,129 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-sans: 'Be Vietnam Pro', system-ui, -apple-system, sans-serif;
+    --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+    --board: #14503c;
+    --board-hover: #0f3f2f;
+    --chalk: #f2c14e;
+    --accent: #14503c;
+  }
+
+  .dark {
+    --accent: #8fd3b6;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #f3f6f4;
+    color: #17231e;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .dark body,
+  html.dark body {
+    background-color: #101714;
+    color: #e6eee9;
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+/* Math figures, BBT (Bảng biến thiên), graphs, charts, and LaTeX tables */
+.math-fig {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 10px auto;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  fill: none;
+}
+
+.math-fig text {
+  fill: currentColor;
+  stroke: none;
+  font-size: 13px;
+  font-weight: 600;
+  font-family: var(--font-sans);
+}
+
+.math-bbt {
+  position: relative;
+  margin: 10px auto;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.math-bbt .math-fig {
+  margin: 0;
+  max-width: none;
+}
+
+.math-bbt span {
+  position: absolute;
+  transform: translate(-50%, -50%);
+}
+
+.math-tikz {
+  position: relative;
+  margin: 10px auto;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.math-tikz .math-fig {
+  margin: 0;
+  max-width: none;
+}
+
+.math-tikz-lbl {
+  position: absolute;
+  line-height: 1.1;
+  pointer-events: none;
+}
+
+img.math-fig {
+  stroke: none;
+  background: #ffffff;
+  border-radius: 6px;
+  padding: 4px;
+}
+
+.math-tb {
+  width: auto;
+  margin: 10px auto;
+  border-collapse: collapse;
+}
+
+.math-tb td {
+  padding: 6px 14px;
+}
+
+.math-tb.bd td {
+  border: 1.5px solid currentColor;
+}
+
+mjx-container {
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-width: 100%;
+  vertical-align: middle;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
