@@ -14,14 +14,58 @@ import {
   renderRichMathHtml,
 } from './mathParser';
 
+const PUBLIC_BASE_URL_KEY = 'math_exam_public_base_url';
+
+export function isPrivateDevUrl(url: string): boolean {
+  return /^https?:\/\/ais-dev-/i.test(url.trim());
+}
+
+export function normalizeShareableBaseUrl(url: string): string {
+  return url
+    .trim()
+    .replace(/^https:\/\/ais-dev-/i, 'https://ais-pre-')
+    .replace(/\/+$/, '');
+}
+
+export function getSavedCustomBaseUrl(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const saved = localStorage.getItem(PUBLIC_BASE_URL_KEY) || '';
+    if (saved && !isPrivateDevUrl(saved)) {
+      return saved.replace(/\/+$/, '');
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return '';
+}
+
+export function saveCustomBaseUrl(url: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const trimmed = url.trim().replace(/\/+$/, '');
+    if (!trimmed || isPrivateDevUrl(trimmed)) {
+      localStorage.removeItem(PUBLIC_BASE_URL_KEY);
+    } else {
+      localStorage.setItem(PUBLIC_BASE_URL_KEY, trimmed);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function getBaseWebUrl(): string {
   if (typeof window === 'undefined') return '';
-  return `${window.location.origin}${window.location.pathname}`.replace(/\/+$/, '');
+  const custom = getSavedCustomBaseUrl();
+  if (custom) return custom;
+  const raw = `${window.location.origin}${window.location.pathname}`.replace(/\/+$/, '');
+  // Never export the private AI Studio developer URL (ais-dev-...) which returns 403 for students/other devices.
+  return normalizeShareableBaseUrl(raw);
 }
 
 /** Short cloud-synced web link (?de=<code>) — collects submissions into teacher's Statistics dashboard */
 export function buildOnlineExamUrl(code: string, customBase?: string): string {
-  const base = (customBase || getBaseWebUrl()).replace(/\/+$/, '');
+  const base = normalizeShareableBaseUrl(customBase || getBaseWebUrl());
   return `${base}/?de=${encodeURIComponent(code.trim().toLowerCase())}`;
 }
 
@@ -45,7 +89,7 @@ export function encodePortableExamUrl(
   };
 
   const compressed = LZString.compressToEncodedURIComponent(JSON.stringify(payload));
-  const base = (customBase || getBaseWebUrl()).replace(/\/+$/, '');
+  const base = normalizeShareableBaseUrl(customBase || getBaseWebUrl());
   const url = `${base}/#web=${compressed}`;
   return {
     url,

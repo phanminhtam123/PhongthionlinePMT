@@ -3,6 +3,7 @@ import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   onAuthStateChanged,
   type User,
@@ -107,8 +108,21 @@ export function subscribeAuth(cb: (user: User | null) => void) {
 }
 
 export async function loginWithGoogle(): Promise<User> {
-  const result = await signInWithPopup(auth, googleProvider);
-  return result.user;
+  try {
+    const result = await signInWithPopup(auth, googleProvider);
+    return result.user;
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    if (
+      typeof window !== 'undefined' &&
+      window.self === window.top &&
+      (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment')
+    ) {
+      await signInWithRedirect(auth, googleProvider);
+      return new Promise<never>(() => {});
+    }
+    throw err;
+  }
 }
 
 export async function logoutUser(): Promise<void> {

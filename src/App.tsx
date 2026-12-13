@@ -213,9 +213,17 @@ export default function App() {
       await loginWithGoogle();
       notify('Đã đăng nhập tài khoản Google.');
     } catch (err) {
+      const code = (err as { code?: string })?.code || '';
       const msg = err instanceof Error ? err.message : '';
-      if (!msg.includes('popup-closed-by-user')) {
-        notify('Không đăng nhập được. Vui lòng thử lại.');
+      if (code === 'auth/popup-closed-by-user' || msg.includes('popup-closed-by-user')) {
+        return;
+      }
+      if (code === 'auth/unauthorized-domain') {
+        notify('Tên miền hiện tại chưa được cấp quyền đăng nhập Firebase Auth.');
+      } else if (code === 'auth/popup-blocked') {
+        notify('Trình duyệt đã chặn cửa sổ đăng nhập. Hãy cho phép popup hoặc mở link bằng Chrome / Safari.');
+      } else {
+        notify('Không đăng nhập được (nếu đang mở trong Zalo/Messenger, hãy chọn "Mở bằng trình duyệt Chrome/Safari").');
       }
     }
   };

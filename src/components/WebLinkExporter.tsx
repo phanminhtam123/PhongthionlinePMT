@@ -28,6 +28,9 @@ import {
   encodePortableExamUrl,
   generateStandaloneExamHtml,
   getBaseWebUrl,
+  isPrivateDevUrl,
+  normalizeShareableBaseUrl,
+  saveCustomBaseUrl,
   slugifyFilename,
   triggerFileDownload,
 } from '../lib/webExport';
@@ -68,6 +71,9 @@ export function WebLinkExporter({
   const [selectedSource, setSelectedSource] = useState<string>(draft.code || '__draft__');
   const [exportTab, setExportTab] = useState<ExportTab>('online');
   const [baseUrl, setBaseUrl] = useState<string>(() => getBaseWebUrl());
+  const runningOnPrivateDev =
+    typeof window !== 'undefined' && isPrivateDevUrl(window.location.origin);
+  const enteredPrivateDev = isPrivateDevUrl(baseUrl);
   const [portableIncludeAns, setPortableIncludeAns] = useState<boolean>(true);
   const [htmlIncludeAns, setHtmlIncludeAns] = useState<boolean>(true);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
@@ -486,16 +492,40 @@ export function WebLinkExporter({
                     </button>
                   </div>
 
-                  <div className="pt-2 border-t border-[#e5ede8] dark:border-[#26352e]">
-                    <label className="block text-xs font-medium text-[#546960] dark:text-[#98aea3] mb-1">
-                      Tên miền gốc của đường dẫn web (có thể đổi sang link công khai khi phát hành)
-                    </label>
+                  <div className="pt-3 border-t border-[#e5ede8] dark:border-[#26352e] space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="block text-xs font-medium text-[#546960] dark:text-[#98aea3]">
+                        Tên miền gốc của đường dẫn web (dùng link chia sẻ <code className="font-mono">ais-pre-...</code> hoặc link công khai sau khi xuất bản)
+                      </label>
+                      {enteredPrivateDev && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const fixed = normalizeShareableBaseUrl(baseUrl);
+                            setBaseUrl(fixed);
+                            saveCustomBaseUrl(fixed);
+                          }}
+                          className="text-xs font-semibold text-[#14503c] dark:text-[#8fd3b6] underline underline-offset-2"
+                        >
+                          Đổi sang ais-pre ngay
+                        </button>
+                      )}
+                    </div>
                     <input
                       type="url"
                       value={baseUrl}
-                      onChange={(e) => setBaseUrl(e.target.value)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setBaseUrl(val);
+                        saveCustomBaseUrl(val);
+                      }}
                       className="w-full px-3 py-1.5 rounded-lg border border-[#dde6e1] dark:border-[#2a3a33] bg-transparent font-mono text-xs text-[#4a5d54] dark:text-[#a2b5ab]"
                     />
+                    {(runningOnPrivateDev || enteredPrivateDev) && (
+                      <p className="text-xs text-[#b54708] dark:text-[#fec84b] leading-relaxed">
+                        Lưu ý: Link dạng <code className="font-mono">ais-dev-...</code> chỉ mở được bằng tài khoản tạo ứng dụng (mở trên điện thoại hoặc tài khoản khác sẽ báo lỗi <strong>403</strong>). Hệ thống đã tự chuyển sang link chia sẻ <code className="font-mono">ais-pre-...</code>. Nếu muốn học sinh truy cập công khai vĩnh viễn không cần cấp quyền AI Studio, hãy xuất bản (Publish) ứng dụng rồi dán link công khai vào ô trên, hoặc dùng tab <strong>File Web HTML</strong> để gửi file làm bài trực tiếp.
+                      </p>
+                    )}
                   </div>
                 </div>
               )}
