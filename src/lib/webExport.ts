@@ -13,6 +13,13 @@ import {
   parsePlainTextExam,
   renderRichMathHtml,
 } from './mathParser';
+import {
+  applyAnswerKeysToExamLatex,
+  extractWordHeaderMetadata,
+  parseDocxAnswerKey,
+  parseDocxExam,
+} from './docxParser';
+import { formatExamToExTestLatex } from './exTestConverter';
 
 const PUBLIC_BASE_URL_KEY = 'math_exam_public_base_url';
 
@@ -242,6 +249,9 @@ img.math-fig{stroke:none;background:#fff;border-radius:6px;padding:4px}
 .math-tb{width:auto;margin:10px auto;border-collapse:collapse}
 .math-tb td{padding:6px 14px}
 .math-tb.bd td{border:1.5px solid currentColor}
+mjx-container[jax="SVG"]{display:inline-block;max-width:100%;vertical-align:middle}
+mjx-container[jax="SVG"]>svg{display:inline!important;vertical-align:middle}
+mjx-container[jax="SVG"][display="true"]{display:block;overflow-x:auto;margin:.6em 0;text-align:center}
 .ok{color:#0f766e;font-weight:600}.bad{color:#b91c1c;font-weight:600}
 </style>
 <script>window.MathJax={tex:{inlineMath:[['$','$'],['\\\\(','\\\\)']],macros:{heva:['\\\\left\\\\{\\\\begin{aligned}#1\\\\end{aligned}\\\\right.',1],hoac:['\\\\left[\\\\begin{aligned}#1\\\\end{aligned}\\\\right.',1],vv:['\\\\overrightarrow{#1}',1]}},startup:{typeset:false}};</script>
@@ -550,40 +560,150 @@ async function waitForPdfJs(timeoutMs = 3500): Promise<PdfJsLibLike | null> {
   return null;
 }
 
+async function arrayBufferToBase64(buf: ArrayBuffer): Promise<string> {
+  const bytes = new Uint8Array(buf);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+async function callServerConvertExTest(payload: {
+  mode: 'pdf' | 'image' | 'word_text';
+  mimeType?: string;
+  dataBase64?: string;
+  structuredText?: string;
+  fileName: string;
+}): Promise<
+  | {
+      available: true;
+      latex: string;
+      meta?: FileImportSummary['detectedMeta'];
+    }
+  | { available: false }
+> {
+  let response: Response;
+  try {
+    response = await fetch('/api/convert-extest', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    return { available: false };
+  }
+
+  // Static-only hosting (e.g. SPA host without Express API routes)
+  if (response.status === 404) {
+    return { available: false };
+  }
+
+  const data = (await response.json().catch(() => ({}))) as {
+    latex?: string;
+    meta?: FileImportSummary['detectedMeta'];
+    error?: string;
+  };
+
+  if (!response.ok) {
+    throw new Error(data.error || `Máy chủ nhận diện trả về lỗi ${response.status}.`);
+  }
+
+  if (!data.latex?.trim()) {
+    throw new Error('Không trích xuất được mã LaTeX ex_test từ tệp đã tải lên.');
+  }
+
+  return {
+    available: true,
+    latex: data.latex.trim(),
+    meta: data.meta,
+  };
+}
+
+function replaceInlineImagesWithPlaceholders(text: string): {
+  masked: string;
+  images: string[];
+} {
+  const images: string[] = [];
+  const masked = text.replace(/\\hinh\{data:image\/[^}]+\}/g, (match) => {
+    images.push(match);
+    return `[[IMG_${images.length}]]`;
+  });
+  return { masked, images };
+}
+
+function restoreImagePlaceholders(text: string, images: string[]): string {
+  return text.replace(/\[\[IMG_(\d+)\]\]/g, (full, idxStr: string) => {
+    const idx = Number(idxStr) - 1;
+    return idx >= 0 && idx < images.length ? images[idx] : full;
+  });
+}
+
 export async function extractUploadedExamFile(file: File): Promise<FileImportSummary> {
   const lower = file.name.toLowerCase();
   if (lower.endsWith('.doc')) {
     throw new Error(
-      'Định dạng .doc cũ chưa được hỗ trợ trực tiếp. Hãy mở file trong Word và lưu lại dưới dạng .docx (Word Document) rồi tải lên lại.',
+      'Định dạng .doc cũ chưa được hỗ trợ trực tiếp. Hãy mở file trong Word và lưu lại dưới dạng .docx (Word Document) hoặc xuất .pdf rồi tải lên lại.',
     );
   }
 
+  const isImage = /\.(png|jpe?g|webp)$/i.test(lower);
   const fileType: FileImportSummary['fileType'] = lower.endsWith('.tex')
     ? 'tex'
     : lower.endsWith('.docx')
       ? 'docx'
-      : lower.endsWith('.pdf')
+      : lower.endsWith('.pdf') || isImage
         ? 'pdf'
         : 'txt';
 
   let rawText = '';
   let extractedImages = 0;
   let extractedTables = 0;
+  let wordMeta: FileImportSummary['detectedMeta'] = undefined;
   const notes: string[] = [];
 
-  if (fileType === 'docx') {
-    const res = await mammoth.convertToHtml({ arrayBuffer: await file.arrayBuffer() });
-    const converted = convertDocxHtmlToStructuredText(res.value);
-    rawText = converted.text;
-    extractedImages = converted.imageCount;
-    extractedTables = converted.tableCount;
-    if (extractedImages > 0) {
-      notes.push(`Đã giữ nguyên ${extractedImages} hình ảnh nhúng từ file Word.`);
+  // Path A: PDF or Exam Image -> Multimodal Gemini 4 Hydrogen -> exact Vietnamese ex_test LaTeX
+  if (lower.endsWith('.pdf') || isImage) {
+    const arrayBuffer = await file.arrayBuffer();
+    const mimeType = lower.endsWith('.pdf')
+      ? 'application/pdf'
+      : file.type || (lower.endsWith('.png') ? 'image/png' : lower.endsWith('.webp') ? 'image/webp' : 'image/jpeg');
+    const dataBase64 = await arrayBufferToBase64(arrayBuffer);
+
+    const aiResult = await callServerConvertExTest({
+      mode: lower.endsWith('.pdf') ? 'pdf' : 'image',
+      mimeType,
+      dataBase64,
+      fileName: file.name,
+    });
+
+    if (aiResult.available) {
+      const formattedLatex = formatExamToExTestLatex(aiResult.latex);
+      const verified = parsePlainTextExam(formattedLatex);
+      return {
+        fileName: file.name,
+        fileType: 'pdf',
+        latex: formattedLatex,
+        questionCount: verified.questionCount,
+        detectedAnswerCount: verified.detectedAnswerCount,
+        extractedImages: 0,
+        extractedTables: (formattedLatex.match(/\\begin\{tabular\}/g) || []).length,
+        notes: [
+          `Nhận diện thị giác độ chính xác cao (${lower.endsWith('.pdf') ? 'PDF' : 'Ảnh đề'}) → LaTeX gói ex_test (${verified.questionCount} câu) → Đưa vào giao diện đề.`,
+        ],
+        convertedToExTest: true,
+        detectedMeta: aiResult.meta && Object.keys(aiResult.meta).length > 0 ? aiResult.meta : undefined,
+      };
     }
-    if (extractedTables > 0) {
-      notes.push(`Đã chuyển đổi ${extractedTables} bảng biểu sang định dạng bảng LaTeX.`);
+
+    // Fallback when hosted on static-only environment without backend API
+    if (isImage) {
+      throw new Error(
+        'Môi trường tĩnh hiện tại chưa có máy chủ nhận diện ảnh. Hãy chạy trên ứng dụng đầy đủ hoặc dùng tệp Word (.docx) / LaTeX (.tex).',
+      );
     }
-  } else if (fileType === 'pdf') {
+
     const pdfjsLib = await waitForPdfJs();
     if (!pdfjsLib) {
       throw new Error('Trình đọc PDF chưa tải xong. Hãy đợi vài giây hoặc dùng tệp .docx / .tex.');
@@ -592,12 +712,11 @@ export async function extractUploadedExamFile(file: File): Promise<FileImportSum
       pdfjsLib.GlobalWorkerOptions.workerSrc =
         'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
     }
-    const doc = await pdfjsLib.getDocument({ data: await file.arrayBuffer() }).promise;
+    const doc = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
     for (let p = 1; p <= doc.numPages; p++) {
       const page = await doc.getPage(p);
       const content = await page.getTextContent();
 
-      // Group PDF text items into exact visual lines using Y coordinate (tolerance 3.5pt)
       const visualLines: Array<{ y: number; items: Array<{ x: number; str: string; w: number }> }> = [];
       for (const rawItem of content.items) {
         const str = rawItem.str ?? '';
@@ -613,7 +732,6 @@ export async function extractUploadedExamFile(file: File): Promise<FileImportSum
         lineGroup.items.push({ x, str, w });
       }
 
-      // Sort lines top-to-bottom (higher Y first in PDF coordinates) and items left-to-right
       visualLines.sort((a, b) => b.y - a.y);
       const pageLines = visualLines.map((line) => {
         line.items.sort((a, b) => a.x - b.x);
@@ -639,27 +757,236 @@ export async function extractUploadedExamFile(file: File): Promise<FileImportSum
 
     if (!rawText.trim()) {
       throw new Error(
-        'Tệp PDF này là file ảnh scan (không có văn bản để trích xuất). Hãy dùng tệp Word (.docx), LaTeX (.tex) hoặc PDF có văn bản.',
+        'Tệp PDF này là file ảnh scan (không có lớp văn bản). Hãy chạy máy chủ nhận diện AI hoặc tải tệp .docx / .tex.',
       );
     }
-    notes.push('PDF có thể làm phẳng một số công thức phức tạp — hãy rà soát từng câu tại tab Kiểm duyệt đề.');
+    notes.push('Đang dùng chế độ đọc PDF cục bộ — hãy rà soát kỹ công thức tại tab Kiểm duyệt đề.');
+  } else if (fileType === 'docx') {
+    const arrayBuffer = await file.arrayBuffer();
+    try {
+      const docxRes = await parseDocxExam(arrayBuffer);
+      rawText = docxRes.text;
+      extractedImages = docxRes.imageCount;
+      extractedTables = docxRes.tableCount;
+      wordMeta = Object.keys(docxRes.detectedMeta).length > 0 ? docxRes.detectedMeta : undefined;
+      notes.push(...docxRes.notes);
+    } catch {
+      const res = await mammoth.convertToHtml({ arrayBuffer });
+      const converted = convertDocxHtmlToStructuredText(res.value);
+      rawText = converted.text;
+      extractedImages = converted.imageCount;
+      extractedTables = converted.tableCount;
+      if (extractedImages > 0) {
+        notes.push(`Đã giữ nguyên ${extractedImages} hình ảnh nhúng từ file Word.`);
+      }
+      if (extractedTables > 0) {
+        notes.push(`Đã chuyển đổi ${extractedTables} bảng biểu sang định dạng bảng LaTeX.`);
+      }
+    }
+
+    // Hybrid AI refinement for Word (.docx): polish ALL math formulas & options into exact ex_test while keeping embedded images 100% lossless!
+    const { masked, images } = replaceInlineImagesWithPlaceholders(rawText);
+    const aiWord = await callServerConvertExTest({
+      mode: 'word_text',
+      structuredText: masked,
+      fileName: file.name,
+    });
+
+    if (aiWord.available) {
+      const restored = restoreImagePlaceholders(aiWord.latex, images);
+      const formattedLatex = formatExamToExTestLatex(restored);
+      const verified = parsePlainTextExam(formattedLatex);
+      if (verified.questionCount > 0) {
+        const mergedWordMeta = { ...wordMeta, ...(aiWord.meta || {}) };
+        return {
+          fileName: file.name,
+          fileType: 'docx',
+          latex: formattedLatex,
+          questionCount: verified.questionCount,
+          detectedAnswerCount: verified.detectedAnswerCount,
+          extractedImages,
+          extractedTables: Math.max(
+            extractedTables,
+            (formattedLatex.match(/\\begin\{tabular\}/g) || []).length,
+          ),
+          notes: [
+            `Quy trình chuẩn: Word (.docx) → Chuẩn hóa công thức & cấu trúc LaTeX gói ex_test (${verified.questionCount} câu) → Đưa vào giao diện đề.`,
+            ...notes,
+          ],
+          convertedToExTest: true,
+          detectedMeta: Object.keys(mergedWordMeta).length > 0 ? mergedWordMeta : undefined,
+        };
+      }
+    }
   } else {
     rawText = await file.text();
   }
 
   const parsed = parsePlainTextExam(rawText);
-  const detectedMeta = extractLatexMetadata(rawText);
+  const texMeta = extractLatexMetadata(rawText);
+  const textHeaderMeta = extractWordHeaderMetadata(rawText);
+  const mergedMeta = { ...textHeaderMeta, ...wordMeta, ...texMeta };
+
+  // Convert Word / PDF / plain text exams into clean idiomatic Vietnamese `ex_test` LaTeX
+  const shouldFormatExTest =
+    parsed.questionCount > 0 && (fileType === 'docx' || fileType === 'pdf' || fileType === 'txt');
+  const finalLatex = shouldFormatExTest ? formatExamToExTestLatex(parsed.latex) : parsed.latex;
+
+  if (shouldFormatExTest) {
+    notes.unshift(
+      `Quy trình tự động: ${fileType === 'docx' ? 'Word (.docx)' : fileType === 'pdf' ? 'PDF (.pdf)' : 'Văn bản'} → LaTeX gói ex_test (${parsed.questionCount} câu) → Đưa vào giao diện đề.`,
+    );
+  }
+
   return {
     fileName: file.name,
     fileType,
-    latex: parsed.latex,
+    latex: finalLatex,
     questionCount: parsed.questionCount,
     detectedAnswerCount: parsed.detectedAnswerCount,
     extractedImages,
     extractedTables,
     notes: [...notes, ...parsed.notes],
-    detectedMeta: Object.keys(detectedMeta).length > 0 ? detectedMeta : undefined,
+    convertedToExTest: shouldFormatExTest,
+    detectedMeta: Object.keys(mergedMeta).length > 0 ? mergedMeta : undefined,
   };
 }
+
+export async function importWordAnswerKeyFile(
+  file: File,
+  currentLatex: string,
+): Promise<{
+  fileName: string;
+  latex: string;
+  appliedMc: number;
+  appliedTf: number;
+  appliedSa: number;
+  totalApplied: number;
+  totalParsedKeys: number;
+  notes: string[];
+}> {
+  const lower = file.name.toLowerCase();
+  if (lower.endsWith('.doc')) {
+    throw new Error(
+      'Định dạng .doc cũ chưa được hỗ trợ trực tiếp. Hãy mở file đáp án trong Word và lưu lại dưới dạng .docx hoặc .pdf rồi tải lên lại.',
+    );
+  }
+
+  const isDocx = lower.endsWith('.docx');
+  const isPdf = lower.endsWith('.pdf');
+  const isImg = /\.(png|jpe?g|webp)$/i.test(lower);
+
+  if (!isDocx && !isPdf && !isImg) {
+    throw new Error('Vui lòng chọn tệp đáp án định dạng Word (.docx), PDF (.pdf) hoặc ảnh (.png/.jpg).');
+  }
+
+  const arrayBuffer = await file.arrayBuffer();
+  let keys: Awaited<ReturnType<typeof parseDocxAnswerKey>> | null = null;
+
+  // 1. Try fast deterministic OOXML parser first for .docx
+  if (isDocx) {
+    try {
+      const parsedDocxKeys = await parseDocxAnswerKey(arrayBuffer);
+      if (parsedDocxKeys.totalKeys > 0) {
+        keys = parsedDocxKeys;
+      }
+    } catch {
+      // Fall through to server AI extractor
+    }
+  }
+
+  // 2. For PDF / Image (or fallback for complex Word answer key), use server-side Gemini multimodal extractor
+  if (!keys || keys.totalKeys === 0) {
+    const bodyPayload: Record<string, string> = { fileName: file.name };
+    if (isPdf || isImg) {
+      bodyPayload.mimeType = isPdf
+        ? 'application/pdf'
+        : file.type || (lower.endsWith('.png') ? 'image/png' : 'image/jpeg');
+      bodyPayload.dataBase64 = await arrayBufferToBase64(arrayBuffer);
+    } else {
+      const docxText = await parseDocxExam(arrayBuffer);
+      bodyPayload.structuredText = docxText.text;
+    }
+
+    const response = await fetch('/api/extract-answer-key', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(bodyPayload),
+    });
+
+    if (response.status === 404) {
+      throw new Error(
+        'Môi trường hiện tại không hỗ trợ đọc đáp án PDF/ảnh trực tiếp. Hãy dùng tệp đáp án Word (.docx).',
+      );
+    }
+
+    const data = (await response.json().catch(() => ({}))) as {
+      mc?: Array<{ q: number; ans: string }>;
+      tf?: Array<{ q: number; ans: string }>;
+      sa?: Array<{ q: number; ans: string }>;
+      error?: string;
+    };
+
+    if (!response.ok) {
+      throw new Error(data.error || 'Không trích xuất được bảng đáp án từ tệp này.');
+    }
+
+    const mc = new Map<number, string>();
+    const tf = new Map<number, string>();
+    const sa = new Map<number, string>();
+    const global = new Map<number, string>();
+
+    for (const item of data.mc || []) {
+      const a = String(item.ans || '').trim().toUpperCase();
+      if (item.q >= 1 && /^[A-D]$/.test(a)) {
+        mc.set(item.q, a);
+        global.set(item.q, a);
+      }
+    }
+    for (const item of data.tf || []) {
+      const a = String(item.ans || '').trim().toUpperCase().replace(/Đ/g, 'D');
+      if (item.q >= 1 && /^[DS]{4}$/.test(a)) {
+        tf.set(item.q, a);
+      }
+    }
+    for (const item of data.sa || []) {
+      const a = String(item.ans || '').trim();
+      if (item.q >= 1 && a) {
+        sa.set(item.q, a);
+      }
+    }
+
+    keys = {
+      mc,
+      tf,
+      sa,
+      global,
+      totalKeys: mc.size + tf.size + sa.size,
+      notes: [
+        `Đã đọc bảng đáp án từ "${file.name}" (${mc.size} câu Phần I · ${tf.size} câu Phần II · ${sa.size} câu Phần III).`,
+      ],
+    };
+  }
+
+  if (!keys || keys.totalKeys === 0) {
+    throw new Error(
+      `Không tìm thấy bảng đáp án hợp lệ trong "${file.name}". Hỗ trợ bảng tô màu Phần I, bảng Đúng/Sai Phần II, bảng ô số Phần III và bảng 2 hàng (Câu / Đáp án).`,
+    );
+  }
+
+  const applied = applyAnswerKeysToExamLatex(currentLatex, keys);
+  return {
+    fileName: file.name,
+    latex: applied.latex,
+    appliedMc: applied.appliedMc,
+    appliedTf: applied.appliedTf,
+    appliedSa: applied.appliedSa,
+    totalApplied: applied.totalApplied,
+    totalParsedKeys: keys.totalKeys,
+    notes: keys.notes,
+  };
+}
+
+
 
 

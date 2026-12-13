@@ -1,7 +1,9 @@
 import { useRef, useState } from 'react';
 import {
   AlertTriangle,
+  CheckCircle2,
   ClipboardPaste,
+  FileCheck2,
   FileUp,
   Link2,
   PencilLine,
@@ -14,7 +16,7 @@ import {
   type ExamDraft,
   type FileImportSummary,
 } from '../types/exam';
-import { extractUploadedExamFile } from '../lib/webExport';
+import { extractUploadedExamFile, importWordAnswerKeyFile } from '../lib/webExport';
 import {
   DEFAULT_EXAM_SRC,
   extractCleanLatexQuestionBlocks,
@@ -23,6 +25,7 @@ import {
   parseLatexExam,
   parsePlainTextExam,
 } from '../lib/mathParser';
+import { formatExamToExTestLatex } from '../lib/exTestConverter';
 
 interface ExamInfoTabProps {
   draft: ExamDraft;
@@ -52,8 +55,11 @@ export function ExamInfoTab({
   onNotify,
 }: ExamInfoTabProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const answerKeyInputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
+  const [mergingKey, setMergingKey] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [keyMergeReport, setKeyMergeReport] = useState<string | null>(null);
   const [showPasteBox, setShowPasteBox] = useState(false);
   const [pasteText, setPasteText] = useState('');
 
@@ -67,6 +73,7 @@ export function ExamInfoTab({
   const handleFile = async (file: File) => {
     setUploading(true);
     setUploadError(null);
+    setKeyMergeReport(null);
     try {
       const summary = await extractUploadedExamFile(file);
       if (summary.questionCount === 0) {
@@ -88,6 +95,36 @@ export function ExamInfoTab({
       onNotify(msg);
     } finally {
       setUploading(false);
+    }
+  };
+
+  const handleAnswerKeyFile = async (file: File) => {
+    setMergingKey(true);
+    setUploadError(null);
+    setKeyMergeReport(null);
+    try {
+      const res = await importWordAnswerKeyFile(file, draft.src);
+      if (res.totalApplied === 0) {
+        const msg = `Đã đọc ${res.totalParsedKeys} đáp án trong "${res.fileName}" nhưng chưa khớp được với câu hỏi nào trong đề hiện tại. Hãy tải tệp đề thi trước rồi ghép đáp án.`;
+        setUploadError(msg);
+        onNotify(msg);
+        return;
+      }
+      onUpdateDraft({ src: res.latex });
+      const parts = [
+        res.appliedMc > 0 ? `${res.appliedMc} câu Phần I` : '',
+        res.appliedTf > 0 ? `${res.appliedTf} câu Phần II` : '',
+        res.appliedSa > 0 ? `${res.appliedSa} câu Phần III` : '',
+      ].filter(Boolean);
+      const summaryLine = `Đã ghép tự động ${res.totalApplied} đáp án từ "${res.fileName}" (${parts.join(' · ')}).`;
+      setKeyMergeReport(summaryLine);
+      onNotify(summaryLine);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Không đọc được tệp đáp án Word (.docx).';
+      setUploadError(msg);
+      onNotify(msg);
+    } finally {
+      setMergingKey(false);
     }
   };
 
@@ -122,15 +159,23 @@ export function ExamInfoTab({
       };
     } else {
       const parsed = parsePlainTextExam(cleaned);
+      const exTestLatex =
+        parsed.questionCount > 0 ? formatExamToExTestLatex(parsed.latex) : parsed.latex;
       summary = {
         fileName: 'Nội dung dán trực tiếp',
         fileType: 'txt',
-        latex: parsed.latex,
+        latex: exTestLatex,
         questionCount: parsed.questionCount,
         detectedAnswerCount: parsed.detectedAnswerCount,
         extractedImages: 0,
         extractedTables: 0,
-        notes: parsed.notes,
+        notes: [
+          ...(parsed.questionCount > 0
+            ? [`Đã chuyển đổi sang mã LaTeX gói ex_test (${parsed.questionCount} câu) và đưa vào giao diện đề.`]
+            : []),
+          ...parsed.notes,
+        ],
+        convertedToExTest: parsed.questionCount > 0,
         detectedMeta: metaOpt,
       };
     }
@@ -269,21 +314,30 @@ export function ExamInfoTab({
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="space-y-1">
               <p className="text-sm font-semibold text-[#17231e] dark:text-[#e6eee9]">
-                Tải đề có sẵn lên (LaTeX .tex, Word .docx, PDF .pdf) hoặc dán trực tiếp
+                Nhận file Word (.docx) / PDF (.pdf) → LaTeX gói ex_test → Đưa vào giao diện đề
               </p>
               <p className="text-xs text-[#546960] dark:text-[#98aea3]">
-                Nhận diện chính xác Phần I (A.B.C.D.), Phần II (a)b)c)d)), Phần III (Trả lời ngắn), danh sách đánh số tự động Word, bảng đáp án cuối tệp, ảnh &amp; bảng nhúng.
+                Tự chuyển đổi Word Equation &amp; ký hiệu toán sang chuẩn <code className="font-mono">ex_test</code> (<code className="font-mono">\begin&#123;ex&#125;</code>, <code className="font-mono">\choice</code>, <code className="font-mono">\choiceTF</code>, <code className="font-mono">\shortans</code>), giữ nguyên ảnh/bảng số liệu và hỗ trợ ghép riêng file đáp án Word.
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
-                disabled={uploading}
+                disabled={uploading || mergingKey}
                 onClick={() => fileInputRef.current?.click()}
                 className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg border border-[#14503c] dark:border-[#8fd3b6] text-[#14503c] dark:text-[#8fd3b6] text-sm font-semibold hover:bg-[#edf6f1] dark:hover:bg-[#163026] transition-colors whitespace-nowrap"
               >
                 <FileUp className="w-4 h-4" />
-                <span>{uploading ? 'Đang đọc tệp...' : 'Chọn tệp đề thi'}</span>
+                <span>{uploading ? 'Đang nhận diện sang ex_test...' : 'Chọn tệp đề thi'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={uploading || mergingKey || questions.length === 0}
+                onClick={() => answerKeyInputRef.current?.click()}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#14503c]/60 dark:border-[#8fd3b6]/60 text-sm font-semibold text-[#14503c] dark:text-[#8fd3b6] hover:bg-[#edf6f1] dark:hover:bg-[#163026] disabled:opacity-50 transition-colors whitespace-nowrap"
+              >
+                <FileCheck2 className="w-4 h-4" />
+                <span>{mergingKey ? 'Đang đọc bảng đáp án...' : 'Ghép đáp án (.docx/.pdf)'}</span>
               </button>
               <button
                 type="button"
@@ -298,7 +352,7 @@ export function ExamInfoTab({
               </button>
               <button
                 type="button"
-                disabled={uploading}
+                disabled={uploading || mergingKey}
                 onClick={handleLoadSampleExam}
                 className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-sm font-semibold text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap"
               >
@@ -308,11 +362,22 @@ export function ExamInfoTab({
             <input
               ref={fileInputRef}
               type="file"
-              accept=".tex,.docx,.pdf,.txt,.doc"
+              accept=".tex,.docx,.pdf,.png,.jpg,.jpeg,.webp,.txt,.doc"
               className="hidden"
               onChange={(e) => {
                 const f = e.target.files?.[0];
                 if (f) handleFile(f);
+                e.target.value = '';
+              }}
+            />
+            <input
+              ref={answerKeyInputRef}
+              type="file"
+              accept=".docx,.pdf,.png,.jpg,.jpeg,.webp,.doc"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) handleAnswerKeyFile(f);
                 e.target.value = '';
               }}
             />
@@ -358,6 +423,13 @@ export function ExamInfoTab({
                 <p className="font-semibold">Chưa thay thế nội dung đề hiện tại</p>
                 <p>{uploadError}</p>
               </div>
+            </div>
+          )}
+
+          {keyMergeReport && (
+            <div className="rounded-lg border border-[#14503c]/40 bg-[#edf6f1] dark:bg-[#142b22] px-3.5 py-2.5 text-xs text-[#0f513b] dark:text-[#8fd3b6] flex items-start gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+              <p className="font-medium">{keyMergeReport}</p>
             </div>
           )}
 

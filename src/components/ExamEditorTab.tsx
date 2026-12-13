@@ -1,16 +1,37 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ImagePlus, Link2, Plus, Save, ShieldCheck, Wand2 } from 'lucide-react';
-import type { ExamAuditReport, ExamDraft } from '../types/exam';
+import {
+  ArrowRight,
+  Copy,
+  Download,
+  FileCheck2,
+  ImagePlus,
+  Link2,
+  Plus,
+  Save,
+  ShieldCheck,
+  Wand2,
+} from 'lucide-react';
+import type { ExamAuditReport, ExamDraft, FileImportSummary } from '../types/exam';
 import {
   extractCleanLatexQuestionBlocks,
   hasLatexQuestionEnvironments,
   parsePlainTextExam,
 } from '../lib/mathParser';
+import {
+  buildCompleteExTestDocument,
+  formatExamToExTestLatex,
+} from '../lib/exTestConverter';
+import {
+  importWordAnswerKeyFile,
+  slugifyFilename,
+  triggerFileDownload,
+} from '../lib/webExport';
 import { QuestionCard } from './QuestionCard';
 
 interface ExamEditorTabProps {
   draft: ExamDraft;
   audit: ExamAuditReport;
+  lastImport: FileImportSummary | null;
   focusLine: { line: number; seq: number } | null;
   saving: boolean;
   onChangeSrc: (src: string) => void;
@@ -84,6 +105,7 @@ async function compressImageToDataUrl(file: File): Promise<string> {
 export function ExamEditorTab({
   draft,
   audit,
+  lastImport,
   focusLine,
   saving,
   onChangeSrc,
@@ -94,7 +116,9 @@ export function ExamEditorTab({
 }: ExamEditorTabProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
+  const answerKeyInputRef = useRef<HTMLInputElement>(null);
   const [insertingImg, setInsertingImg] = useState(false);
+  const [mergingKey, setMergingKey] = useState(false);
   const questions = audit.questions;
 
   const hasEnvs = useMemo(() => hasLatexQuestionEnvironments(draft.src), [draft.src]);
@@ -112,10 +136,57 @@ export function ExamEditorTab({
       onNotify('Không tìm thấy câu hỏi nào để chuẩn hóa.');
       return;
     }
-    onChangeSrc(parsed.latex);
+    onChangeSrc(formatExamToExTestLatex(parsed.latex));
     onNotify(
-      `Đã chuẩn hóa ${parsed.questionCount} câu hỏi sang khung \\begin{ex}...\\end{ex} (${parsed.detectedAnswerCount} câu có sẵn đáp án).`,
+      `Đã chuyển ${parsed.questionCount} câu hỏi sang mã LaTeX chuẩn gói ex_test (${parsed.detectedAnswerCount} câu có sẵn đáp án).`,
     );
+  };
+
+  const handleDownloadExTestTex = () => {
+    if (questions.length === 0) {
+      onNotify('Chưa có câu hỏi nào để xuất tệp .tex.');
+      return;
+    }
+    const texDoc = buildCompleteExTestDocument(draft);
+    const filename = `${slugifyFilename(draft.name || 'de-thi-toan')}-extest.tex`;
+    triggerFileDownload(filename, texDoc, 'application/x-tex;charset=utf-8');
+    onNotify(`Đã tải tệp LaTeX chuẩn gói ex_test: ${filename}`);
+  };
+
+  const handleCopyExTestTex = async () => {
+    if (questions.length === 0) {
+      onNotify('Chưa có câu hỏi nào để sao chép.');
+      return;
+    }
+    const texDoc = buildCompleteExTestDocument(draft);
+    try {
+      await navigator.clipboard.writeText(texDoc);
+      onNotify('Đã sao chép toàn bộ mã LaTeX gói ex_test vào bộ nhớ tạm.');
+    } catch {
+      onNotify('Không sao chép tự động được — hãy bấm Tải .tex (ex_test).');
+    }
+  };
+
+  const handleMergeAnswerKey = async (file: File) => {
+    setMergingKey(true);
+    try {
+      const res = await importWordAnswerKeyFile(file, draft.src);
+      if (res.totalApplied === 0) {
+        onNotify(`Đã đọc ${res.totalParsedKeys} đáp án nhưng chưa khớp câu hỏi nào trong đề hiện tại.`);
+        return;
+      }
+      onChangeSrc(res.latex);
+      const parts = [
+        res.appliedMc > 0 ? `${res.appliedMc} câu Phần I` : '',
+        res.appliedTf > 0 ? `${res.appliedTf} câu Phần II` : '',
+        res.appliedSa > 0 ? `${res.appliedSa} câu Phần III` : '',
+      ].filter(Boolean);
+      onNotify(`Đã ghép ${res.totalApplied} đáp án từ "${res.fileName}" (${parts.join(' · ')}).`);
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Không đọc được tệp đáp án Word (.docx).');
+    } finally {
+      setMergingKey(false);
+    }
   };
 
   const handleStripTexSurplus = () => {
@@ -175,6 +246,40 @@ export function ExamEditorTab({
 
   return (
     <div className="space-y-4">
+      {/* 3-Step Pipeline Status Bar when converted from Word/PDF */}
+      {lastImport?.convertedToExTest && (
+        <div className="rounded-xl border border-[#14503c]/30 dark:border-[#8fd3b6]/30 bg-[#edf6f1] dark:bg-[#142b22] px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-[#14503c] dark:text-[#8fd3b6]">
+            <span>
+              1. {lastImport.fileType === 'docx' ? 'Word' : lastImport.fileType === 'pdf' ? 'PDF' : 'Văn bản'} ({lastImport.fileName})
+            </span>
+            <ArrowRight className="w-3.5 h-3.5 shrink-0 opacity-75" />
+            <span>2. LaTeX gói ex_test ({questions.length} câu)</span>
+            <ArrowRight className="w-3.5 h-3.5 shrink-0 opacity-75" />
+            <span>3. Đã đưa vào giao diện đề</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={mergingKey || questions.length === 0}
+              onClick={() => answerKeyInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#14503c] dark:border-[#8fd3b6] bg-white dark:bg-[#18221e] text-[#14503c] dark:text-[#8fd3b6] text-xs font-semibold hover:bg-[#f4faf7] dark:hover:bg-[#1a3329] transition-colors whitespace-nowrap"
+            >
+              <FileCheck2 className="w-3.5 h-3.5" />
+              <span>{mergingKey ? 'Đang ghép...' : 'Ghép đáp án (.docx/.pdf)'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadExTestTex}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#14503c] text-white text-xs font-semibold hover:bg-[#0f3f2f] transition-colors whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Tải .tex (ex_test)</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Toolbar */}
       <div className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
@@ -210,9 +315,38 @@ export function ExamEditorTab({
               e.target.value = '';
             }}
           />
+          <input
+            ref={answerKeyInputRef}
+            type="file"
+            accept=".docx,.pdf,.png,.jpg,.jpeg,.webp,.doc"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) handleMergeAnswerKey(f);
+              e.target.value = '';
+            }}
+          />
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleCopyExTestTex}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap"
+          >
+            <Copy className="w-3.5 h-3.5" />
+            <span>Chép mã ex_test</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleDownloadExTestTex}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Tải .tex</span>
+          </button>
+
           <button
             type="button"
             disabled={saving}
@@ -308,7 +442,7 @@ export function ExamEditorTab({
         <div className="space-y-2">
           <div className="flex items-center justify-between text-xs text-[#546960] dark:text-[#98aea3]">
             <label htmlFor="latex-editor" className="font-semibold">
-              Mã LaTeX đề thi
+              Mã LaTeX gói ex_test
             </label>
             <span className="font-mono tabular-nums">
               {draft.src.split('\n').length} dòng · {draft.src.length.toLocaleString('vi-VN')} ký tự
@@ -326,7 +460,7 @@ export function ExamEditorTab({
 
         <div className="space-y-2">
           <div className="flex items-center justify-between text-xs text-[#546960] dark:text-[#98aea3]">
-            <span className="font-semibold">Xem trước bản in &amp; MathJax</span>
+            <span className="font-semibold">Giao diện đề thi (MathJax)</span>
             <span className="tabular-nums">{questions.length} câu hỏi</span>
           </div>
           <div className="h-[68vh] min-h-[420px] overflow-y-auto pr-1 space-y-3">

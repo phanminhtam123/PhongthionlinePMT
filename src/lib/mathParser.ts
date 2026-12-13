@@ -146,14 +146,83 @@ function stripCommentsPreservingLines(src: string): string {
     .join('\n');
 }
 
+/**
+ * Joins soft single line-breaks inside continuous prose paragraphs into spaces
+ * while preserving figures (tikzpicture/tabular/\hinh/\dothi/\bieudo), explicit paragraph breaks (\n\n),
+ * bullet lists, and removing awkward spaces before punctuation (e.g. "$Oxyz$ ," -> "$Oxyz$,").
+ */
+function flowContinuousProse(text: string): string {
+  const parts = text.split(FIG_REGEX);
+  return parts
+    .map((part, idx) => {
+      if (idx % 2 === 1) {
+        return `\n${part.trim()}\n`;
+      }
+      // Protect math spans ($...$, $$...$$) so \\ inside \heva / \begin{aligned} is NEVER altered
+      const mathSpans: string[] = [];
+      const masked = part.replace(/(\$\$[\s\S]*?\$\$|\$(?:\\.|[^$\\])+\$)/g, (m) => {
+        mathSpans.push(m);
+        return `@@MATH_${mathSpans.length - 1}@@`;
+      });
+
+      const paragraphs = masked.split(/\n{2,}/);
+      const flowed = paragraphs
+        .map((para) => {
+          const subLines = para
+            .replace(/\\\\(?![a-zA-Z])/g, '\n')
+            .split('\n')
+            .map((l) => l.trim())
+            .filter(Boolean);
+
+          let joined = '';
+          for (const line of subLines) {
+            if (!joined) {
+              joined = line;
+            } else if (/^[•\-–]\s/.test(line)) {
+              joined += `\n${line}`;
+            } else {
+              joined += ` ${line}`;
+            }
+          }
+
+          // Clean stray spaces before punctuation (e.g. "@@MATH_0@@ , cho" -> "@@MATH_0@@, cho")
+          return joined
+            .replace(/[ \t]{2,}/g, ' ')
+            .replace(/([^\s.])\s+([,.;:?!])(?=\s|$)/g, '$1$2')
+            .trim();
+        })
+        .filter(Boolean)
+        .join('\n\n');
+
+      return flowed.replace(/@@MATH_(\d+)@@/g, (_, i: string) => mathSpans[Number(i)] ?? '');
+    })
+    .join('')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/**
+ * Removes redundant trailing punctuation (".", ";", ",") from exam options
+ * (e.g. "$(2; 3; 5)$." -> "$(2; 3; 5)$", "$(2; 3; 5).$" -> "$(2; 3; 5)$"),
+ * while safely preserving ellipses ("...") and question marks ("?").
+ */
+export function stripTrailingOptionPunctuation(opt: string): string {
+  let s = opt.trim();
+  // Remove trailing punctuation outside $ ... $ (preserve "..." ellipsis)
+  s = s.replace(/(?<!\.\.)\s*[.,;]+\s*$/, '').trim();
+  // Remove trailing single dot/comma/semicolon accidentally placed right before closing $ (e.g. "$(2;3;5).$")
+  s = s.replace(/([^.\s])[.,;]+\$$/, '$1$').trim();
+  return s;
+}
+
 function cleanLatexText(s: string): string {
   let out = s
     .replace(/\\(begin|end)\{(center|itemize|enumerate|flushleft|flushright)\}/g, '')
     .replace(/\\item\b\s*/g, '\n• ')
-    .replace(/\\(noindent|newline|par)\b/g, '\n')
-    .replace(/\\(medskip|smallskip|bigskip)\b/g, '\n');
+    .replace(/\\(noindent|newline|par)\b/g, '\n\n')
+    .replace(/\\(medskip|smallskip|bigskip)\b/g, '\n\n');
   out = unwrapBalancedCommands(out, ['textbf', 'textit', 'emph', 'underline', 'textsc']);
-  return out.replace(/\n{3,}/g, '\n\n').trim();
+  return flowContinuousProse(out);
 }
 
 const svgLine = (a: number, b: number, c: number, d: number, extra = '') =>
@@ -333,10 +402,16 @@ function renderFunctionGraph(expr: string, aRaw: string, bRaw: string): string {
 
   let pathD = '';
   let drawing = false;
+  let prevY = 0;
+  const maxJump = (hi - lo) * 0.45;
   for (const [x, y] of pts) {
     if (Number.isFinite(y) && y >= lo && y <= hi) {
+      if (drawing && Math.abs(y - prevY) > maxJump) {
+        drawing = false;
+      }
       pathD += `${drawing ? 'L' : 'M'}${X(x).toFixed(1)} ${Y(y).toFixed(1)}`;
       drawing = true;
+      prevY = y;
     } else {
       drawing = false;
     }
@@ -1097,14 +1172,14 @@ export function extractCleanLatexQuestionBlocks(rawTex: string): {
   let m: RegExpExecArray | null;
 
   while ((m = rx.exec(uncommented))) {
-    if (normalized.slice(lastEnd, m.index).trim().length > 0) {
+    if (uncommented.slice(lastEnd, m.index).trim().length > 0) {
       hadSurplus = true;
     }
     blocks.push(normalized.slice(m.index, m.index + m[0].length).trim());
     lastEnd = m.index + m[0].length;
   }
 
-  if (blocks.length > 0 && normalized.slice(lastEnd).trim().length > 0) {
+  if (blocks.length > 0 && uncommented.slice(lastEnd).trim().length > 0) {
     hadSurplus = true;
   }
 
@@ -1242,7 +1317,7 @@ function parseLatexExamFromBlocks(
     });
 
     const cleanedOptions = displayOptions.map((opt) =>
-      cleanLatexText(opt.replace(/\\True(?![a-zA-Z])\s*/g, '')),
+      stripTrailingOptionPunctuation(cleanLatexText(opt.replace(/\\True(?![a-zA-Z])\s*/g, ''))),
     );
 
     const answer =
@@ -1683,11 +1758,31 @@ export function parsePlainTextExam(rawText: string): {
   notes: string[];
   rawSpans: Array<{ rawBlock: string; startLine: number; endLine: number }>;
 } {
-  // Normalize NBSP, zero-width chars, Windows newlines
+  // Normalize Unicode NFC (fixes decomposed Vietnamese like "Phần"), NBSP, zero-width chars, Windows newlines
   const normalized = rawText
+    .normalize('NFC')
     .replace(/\u00A0/g, ' ')
     .replace(/[\u200B-\u200D\uFEFF]/g, '')
     .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .filter((line) => {
+      const t = line.trim();
+      if (!t) return true;
+      if (/^(?:Mã\s*đề\s*\w+\s*[-–]?\s*)?(?:Trang|Page)\s*\d+\s*(?:\/|of)\s*\d+\s*$/i.test(t)) {
+        return false;
+      }
+      if (/^[\-–—_=*\s]{2,}(?:HẾT|Hết|END)[\-–—_=*\s]{2,}$/.test(t) || /^[\-–—_=*]{5,}$/.test(t)) {
+        return false;
+      }
+      if (/^[-–—*\s]*HẾT[-–—*\s]*$/i.test(t)) {
+        return false;
+      }
+      if (/^\(?\s*(?:Thí\s+sinh|Học\s+sinh)\s+không\s+được\s+sử\s+dụng\s+tài\s+liệu/i.test(t)) {
+        return false;
+      }
+      return true;
+    })
+    .join('\n')
     .trim();
   const notes: string[] = [];
 

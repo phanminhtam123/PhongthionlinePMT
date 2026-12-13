@@ -484,7 +484,8 @@ export default function App() {
                 minutes: summary.detectedMeta?.minutes || prev.minutes,
               }));
               setVerifiedMap({});
-              setTab(2);
+              // Word / PDF / plain text -> LaTeX ex_test -> open Exam Editor & Live Exam UI (Tab 1) directly
+              setTab(summary.convertedToExTest ? 1 : 2);
             }}
             onResetDraft={() => {
               setDraft(createInitialDraft());
@@ -506,6 +507,7 @@ export default function App() {
           <ExamEditorTab
             draft={draft}
             audit={draftAudit}
+            lastImport={lastImport}
             focusLine={focusLine}
             saving={saving}
             onChangeSrc={(src) => setDraft((prev) => ({ ...prev, src }))}

@@ -123,6 +123,7 @@ export interface FileImportSummary {
   extractedImages: number;
   extractedTables: number;
   notes: string[];
+  convertedToExTest?: boolean;
   detectedMeta?: {
     name?: string;
     school?: string;

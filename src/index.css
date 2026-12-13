@@ -111,11 +111,27 @@ img.math-fig {
   border: 1.5px solid currentColor;
 }
 
-mjx-container {
-  overflow-x: auto;
-  overflow-y: hidden;
+mjx-container[jax="SVG"] {
+  display: inline-block;
   max-width: 100%;
   vertical-align: middle;
+}
+
+mjx-container[jax="SVG"] > svg {
+  display: inline !important;
+  vertical-align: middle;
+}
+
+mjx-container[jax="SVG"][display="true"] {
+  display: block;
+  overflow-x: auto;
+  overflow-y: hidden;
+  margin: 0.6em 0;
+  text-align: center;
+}
+
+mjx-container[jax="SVG"][display="true"] > svg {
+  display: inline-block !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
