@@ -1169,6 +1169,18 @@ function resolveTikzCoord(
 }
 
 function parseTikzColor(opts: string, fallback = 'currentColor'): string {
+  // Handle low-tint grays/blacks like gray!25, gray!20, black!15
+  const grayTint = /\b(?:gray|black)\s*!\s*(\d{1,3})\b/i.exec(opts);
+  if (grayTint) {
+    const pct = Math.max(5, Math.min(100, Number(grayTint[1])));
+    if (pct <= 40) return `rgba(148,163,184,${(0.22 + (pct / 40) * 0.36).toFixed(2)})`;
+    if (pct <= 70) return '#64748b';
+  }
+  // Handle darkened mixes like green!50!black, red!80!black, blue!70!black
+  if (/\bgreen\s*!\s*\d+\s*!\s*black\b/i.test(opts)) return '#15803d';
+  if (/\bred\s*!\s*\d+\s*!\s*black\b/i.test(opts)) return '#b91c1c';
+  if (/\bblue\s*!\s*\d+\s*!\s*black\b/i.test(opts)) return '#1d4ed8';
+
   const map: Record<string, string> = {
     blue: '#2563eb',
     red: '#dc2626',
@@ -1183,6 +1195,106 @@ function parseTikzColor(opts: string, fallback = 'currentColor'): string {
     if (new RegExp(`\\b${name}\\b`, 'i').test(opts)) return hex;
   }
   return fallback;
+}
+
+/**
+ * Safely renders LaTeX inline text-formatting commands (\textbf, \textit, \emph, \underline, \textcolor,
+ * font-size switches like \tiny/\small/\large, \bfseries/\itshape) outside math spans into clean HTML.
+ * Math spans ($...$, $$...$$, \(...\), \[...\]) are preserved verbatim for MathJax.
+ */
+function renderFormattedLatexTextToHtml(raw: string): string {
+  if (!raw) return '';
+  const mathRx = /(\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$(?:\\.|[^$\\])+\$)/g;
+  const parts = raw.split(mathRx);
+
+  const renderPlainChunk = (chunk: string): string => {
+    // Strip standalone LaTeX size/font/alignment declarations outside math
+    const s = chunk
+      .replace(
+        /\\(?:tiny|scriptsize|footnotesize|small|normalsize|large|Large|LARGE|huge|Huge|bfseries|mdseries|itshape|upshape|slshape|scshape|rmfamily|sffamily|ttfamily|centering|raggedright|raggedleft|bf|it|rm|sf|tt)(?![a-zA-Z])\s*/g,
+        '',
+      )
+      .replace(/\\color\s*\{[^{}]*\}\s*/g, '');
+
+    let out = '';
+    let i = 0;
+    while (i < s.length) {
+      if (s[i] === '\\') {
+        const rest = s.slice(i);
+        const cmdMatch =
+          /^\\(textbf|textit|emph|underline|textsc|textrm|textsf|texttt|text|textcolor)(?![a-zA-Z])/.exec(
+            rest,
+          );
+        if (cmdMatch) {
+          const cmd = cmdMatch[1];
+          const afterCmd = i + cmdMatch[0].length;
+          if (cmd === 'textcolor') {
+            const cGrp = readGroup(s, afterCmd);
+            const tGrp = cGrp && readGroup(s, cGrp[1]);
+            if (cGrp && tGrp) {
+              const col = parseTikzColor(cGrp[0], 'currentColor');
+              const innerHtml = renderFormattedLatexTextToHtml(tGrp[0]);
+              out +=
+                col !== 'currentColor'
+                  ? `<span style="color:${col}">${innerHtml}</span>`
+                  : innerHtml;
+              i = tGrp[1];
+              continue;
+            }
+          } else {
+            const grp = readGroup(s, afterCmd);
+            if (grp) {
+              const innerHtml = renderFormattedLatexTextToHtml(grp[0]);
+              if (cmd === 'textbf') out += `<strong>${innerHtml}</strong>`;
+              else if (cmd === 'textit' || cmd === 'emph') out += `<em>${innerHtml}</em>`;
+              else if (cmd === 'underline') out += `<u>${innerHtml}</u>`;
+              else out += innerHtml;
+              i = grp[1];
+              continue;
+            }
+          }
+        }
+      }
+      // Escape one character safely
+      const ch = s[i];
+      if (ch === '&') out += '&amp;';
+      else if (ch === '<') out += '&lt;';
+      else if (ch === '>') out += '&gt;';
+      else if (ch === '"') out += '&quot;';
+      else out += ch;
+      i++;
+    }
+    return out;
+  };
+
+  return parts
+    .map((part, idx) => (idx % 2 === 1 ? escapeHtml(part) : renderPlainChunk(part)))
+    .join('');
+}
+
+/** Extracts TikZ font-size / weight / style switches from a node label and renders clean HTML. */
+function formatTikzLabel(rawText: string, posOpts: string): {
+  html: string;
+  fontSizePx?: number;
+  fontWeight?: string;
+  fontStyle?: string;
+} {
+  const combined = `${posOpts} ${rawText}`;
+  let fontSizePx: number | undefined;
+  if (/\\tiny(?![a-zA-Z])/.test(combined)) fontSizePx = 10;
+  else if (/\\scriptsize(?![a-zA-Z])/.test(combined)) fontSizePx = 10.5;
+  else if (/\\footnotesize(?![a-zA-Z])/.test(combined)) fontSizePx = 11;
+  else if (/\\small(?![a-zA-Z])/.test(combined)) fontSizePx = 12;
+  else if (/\\normalsize(?![a-zA-Z])/.test(combined)) fontSizePx = 13;
+  else if (/\\large(?![a-zA-Z])/.test(combined)) fontSizePx = 14.5;
+  else if (/\\Large(?![a-zA-Z])/.test(combined)) fontSizePx = 16;
+  else if (/\\LARGE(?![a-zA-Z])/.test(combined)) fontSizePx = 17.5;
+  else if (/\\huge(?![a-zA-Z])/i.test(combined)) fontSizePx = 19;
+
+  const fontWeight = /\\(?:bfseries|bf)(?![a-zA-Z])/.test(combined) ? '700' : undefined;
+  const fontStyle = /\\(?:itshape|it)(?![a-zA-Z])/.test(combined) ? 'italic' : undefined;
+  const html = renderFormattedLatexTextToHtml(rawText).trim();
+  return { html, fontSizePx, fontWeight, fontStyle };
 }
 
 function buildSmoothSvgPath(pts: Array<[number, number]>): string {
@@ -1752,8 +1864,8 @@ function renderTikzPicture(raw: string): string {
         const dMin = domMatch ? Number(domMatch[1]) : clipBounds ? clipBounds.minX : -3;
         const dMax = domMatch ? Number(domMatch[2]) : clipBounds ? clipBounds.maxX : 3;
         const samples = Math.min(200, Math.max(40, samplesMatch ? Number(samplesMatch[1]) : 80));
-        const yFloor = clipBounds ? clipBounds.minY - 0.5 : -40;
-        const yCeil = clipBounds ? clipBounds.maxY + 0.5 : 40;
+        const yFloor = clipBounds ? clipBounds.minY : -40;
+        const yCeil = clipBounds ? clipBounds.maxY : 40;
 
         let curPts: Array<[number, number]> = [];
         const flushPlotRun = () => {
@@ -1774,17 +1886,43 @@ function renderTikzPicture(raw: string): string {
           curPts = [];
         };
 
+        let prevSampleX = NaN;
+        let prevSampleY = NaN;
         for (let i = 0; i <= samples; i++) {
           const x = dMin + ((dMax - dMin) * i) / samples;
           const y = evalSafeTikzExpr(expr, x);
-          if (Number.isFinite(y) && y >= yFloor && y <= yCeil) {
+          const inYRange = Number.isFinite(y) && y >= yFloor && y <= yCeil;
+          if (inYRange) {
             if (curPts.length > 0 && Math.abs(y - curPts[curPts.length - 1][1]) > 12) {
               flushPlotRun();
+            } else if (curPts.length === 0 && Number.isFinite(prevSampleY)) {
+              // Interpolate exact clip border entry so curve meets clip rectangle cleanly
+              if (Math.abs(y - prevSampleY) <= 12) {
+                const boundary = prevSampleY < yFloor ? yFloor : prevSampleY > yCeil ? yCeil : null;
+                if (boundary !== null && y !== prevSampleY) {
+                  const t = (boundary - prevSampleY) / (y - prevSampleY);
+                  if (t >= 0 && t <= 1) curPts.push([prevSampleX + t * (x - prevSampleX), boundary]);
+                }
+              }
             }
             curPts.push([x, y]);
           } else {
+            if (curPts.length > 0 && Number.isFinite(y)) {
+              const lastPt = curPts[curPts.length - 1];
+              const lx = lastPt[0];
+              const ly = lastPt[1];
+              if (Math.abs(y - ly) <= 12) {
+                const boundary = y < yFloor ? yFloor : y > yCeil ? yCeil : null;
+                if (boundary !== null && y !== ly) {
+                  const t = (boundary - ly) / (y - ly);
+                  if (t >= 0 && t <= 1) curPts.push([lx + t * (x - lx), boundary]);
+                }
+              }
+            }
             flushPlotRun();
           }
+          prevSampleX = x;
+          prevSampleY = y;
         }
         flushPlotRun();
         continue;
@@ -1796,6 +1934,7 @@ function renderTikzPicture(raw: string): string {
       let curSegments: TikzSegment[] = [];
       let pendingOp: 'none' | 'line' | 'vh' | 'hv' | 'to' | 'rect' | 'grid' = 'none';
       let pendingToOpts = '';
+      let pendingGridOpts = '';
       let prevPt: [number, number] | null = null;
       let lastPt: [number, number] | null = null;
       let k = 0;
@@ -1909,6 +2048,7 @@ function renderTikzPicture(raw: string): string {
         if (/^grid(?![a-zA-Z])/i.test(rest.slice(k))) {
           k += 'grid'.length;
           const gOpt = readBracketArg(rest, k);
+          pendingGridOpts = gOpt ? gOpt[0] : '';
           if (gOpt) k = gOpt[1];
           pendingOp = 'grid';
           continue;
@@ -2041,34 +2181,57 @@ function renderTikzPicture(raw: string): string {
           if (pendingOp === 'grid' && lastPt) {
             flushSubpath(false);
             if (!isPathOnly) {
-              const gx1 = Math.ceil(Math.min(lastPt[0], pt[0]));
-              const gx2 = Math.floor(Math.max(lastPt[0], pt[0]));
-              const gy1 = Math.ceil(Math.min(lastPt[1], pt[1]));
-              const gy2 = Math.floor(Math.max(lastPt[1], pt[1]));
+              const gridOpts = `${optStr},${pendingGridOpts}`;
+              const stepM = /\bstep\s*=\s*([^,\]]+)/i.exec(gridOpts);
+              const xStepM = /\bxstep\s*=\s*([^,\]]+)/i.exec(gridOpts);
+              const yStepM = /\bystep\s*=\s*([^,\]]+)/i.exec(gridOpts);
+              const baseStep = stepM ? evalSimpleNumber(stepM[1]) : 1;
+              const xStep = Math.max(
+                0.25,
+                xStepM ? evalSimpleNumber(xStepM[1]) || baseStep || 1 : baseStep || 1,
+              );
+              const yStep = Math.max(
+                0.25,
+                yStepM ? evalSimpleNumber(yStepM[1]) || baseStep || 1 : baseStep || 1,
+              );
+
+              const xMin = Math.min(lastPt[0], pt[0]);
+              const xMax = Math.max(lastPt[0], pt[0]);
+              const yMin = Math.min(lastPt[1], pt[1]);
+              const yMax = Math.max(lastPt[1], pt[1]);
               const gColor = parseTikzColor(optStr, '#cbd5e1');
-              for (let gx = gx1; gx <= gx2 && gx - gx1 <= 30; gx++) {
+              const gridDash: 'none' | 'dashed' | 'dotted' =
+                dashStyle !== 'none'
+                  ? dashStyle
+                  : /\b(?:gray|black)\s*!\s*\d+/i.test(optStr)
+                    ? 'none'
+                    : 'dotted';
+
+              const gxStart = Math.ceil(xMin / xStep - 1e-9) * xStep;
+              for (let gx = gxStart, count = 0; gx <= xMax + 1e-9 && count < 60; gx += xStep, count++) {
                 paths.push({
                   segments: [
-                    { kind: 'move', to: [gx, Math.min(lastPt[1], pt[1])] },
-                    { kind: 'line', to: [gx, Math.max(lastPt[1], pt[1])] },
+                    { kind: 'move', to: [gx, yMin] },
+                    { kind: 'line', to: [gx, yMax] },
                   ],
                   arrowEnd: false,
                   arrowStart: false,
-                  dashStyle: dashStyle === 'none' ? 'dotted' : dashStyle,
+                  dashStyle: gridDash,
                   smooth: false,
                   color: gColor,
                   width: 0.9,
                 });
               }
-              for (let gy = gy1; gy <= gy2 && gy - gy1 <= 30; gy++) {
+              const gyStart = Math.ceil(yMin / yStep - 1e-9) * yStep;
+              for (let gy = gyStart, count = 0; gy <= yMax + 1e-9 && count < 60; gy += yStep, count++) {
                 paths.push({
                   segments: [
-                    { kind: 'move', to: [Math.min(lastPt[0], pt[0]), gy] },
-                    { kind: 'line', to: [Math.max(lastPt[0], pt[0]), gy] },
+                    { kind: 'move', to: [xMin, gy] },
+                    { kind: 'line', to: [xMax, gy] },
                   ],
                   arrowEnd: false,
                   arrowStart: false,
-                  dashStyle: dashStyle === 'none' ? 'dotted' : dashStyle,
+                  dashStyle: gridDash,
                   smooth: false,
                   color: gColor,
                   width: 0.9,
@@ -2078,6 +2241,7 @@ function renderTikzPicture(raw: string): string {
             prevPt = lastPt;
             lastPt = pt;
             pendingOp = 'none';
+            pendingGridOpts = '';
             continue;
           }
 
@@ -2187,8 +2351,8 @@ function renderTikzPicture(raw: string): string {
   const spanY = Math.max(0.5, maxY - minY);
   const pad = 40;
   // Allow wider TikZ variation tables / matrices enough horizontal room so labels never collide
-  const targetInnerW = spanX / spanY > 2.0 ? Math.min(640, Math.max(420, spanX * 52)) : 340;
-  const targetInnerH = spanX / spanY > 2.0 ? 280 : 260;
+  const targetInnerW = spanX / spanY > 2.0 ? Math.min(640, Math.max(420, spanX * 52)) : 390;
+  const targetInnerH = spanX / spanY > 2.0 ? 280 : 295;
   const scale = Math.min(targetInnerW / spanX, targetInnerH / spanY, 64);
   const W = Math.round(spanX * scale + pad * 2);
   const H = Math.round(spanY * scale + pad * 2);
@@ -2301,9 +2465,13 @@ function renderTikzPicture(raw: string): string {
       const x = sx(l.x).toFixed(1);
       const y = sy(l.y).toFixed(1);
       const tf = tikzAnchorTransform(l.pos);
+      const fmt = formatTikzLabel(l.text, l.pos);
+      if (!fmt.html) return '';
       const colorStyle = l.color !== 'currentColor' ? `color:${l.color};` : '';
-      const content = escapeHtml(l.text);
-      return `<span class="math-tikz-lbl" style="left:${x}px;top:${y}px;transform:${tf};${colorStyle}">${content}</span>`;
+      const sizeStyle = fmt.fontSizePx ? `font-size:${fmt.fontSizePx}px;` : '';
+      const weightStyle = fmt.fontWeight ? `font-weight:${fmt.fontWeight};` : '';
+      const italicStyle = fmt.fontStyle ? `font-style:${fmt.fontStyle};` : '';
+      return `<span class="math-tikz-lbl" style="left:${x}px;top:${y}px;transform:${tf};${colorStyle}${sizeStyle}${weightStyle}${italicStyle}">${fmt.html}</span>`;
     })
     .join('');
 
@@ -2729,7 +2897,9 @@ export function renderRichMathHtml(source: string): string {
   return source
     .split(FIG_REGEX)
     .map((part, idx) =>
-      idx % 2 === 1 ? renderFigureStrict(part).html : escapeHtml(wrapBareLatexMathCommands(part)),
+      idx % 2 === 1
+        ? renderFigureStrict(part).html
+        : renderFormattedLatexTextToHtml(wrapBareLatexMathCommands(part)),
     )
     .join('');
 }
