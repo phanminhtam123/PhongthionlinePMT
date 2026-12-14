@@ -40,8 +40,9 @@ import { StatsTab } from './components/StatsTab';
 import { StudentExamView } from './components/StudentExamView';
 import { RolePortalView } from './components/RolePortalView';
 import { TeacherAccessManagerModal } from './components/TeacherAccessManagerModal';
+import { MyExamsTab } from './components/MyExamsTab';
 
-type TeacherTab = 0 | 1 | 2 | 3 | 4;
+type TeacherTab = 0 | 1 | 2 | 3 | 4 | 5;
 
 interface RouteState {
   view: 'teacher' | 'student_online' | 'student_portable';
@@ -104,7 +105,7 @@ function formatGoogleAuthError(err: unknown): string | null {
 export default function App() {
   const [route, setRoute] = useState<RouteState>(() => parseCurrentRoute());
   const [openedFromTeacher, setOpenedFromTeacher] = useState(false);
-  const [tab, setTab] = useState<TeacherTab>(0);
+  const [tab, setTab] = useState<TeacherTab>(5);
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
@@ -115,11 +116,14 @@ export default function App() {
   const [accessManagerOpen, setAccessManagerOpen] = useState(false);
 
   const handlingExplicitLoginRef = useRef(false);
+  const activeAccountUidRef = useRef<string | null>(null);
 
   const [draft, setDraft] = useState<ExamDraft>(() => createInitialDraft());
   const [lastImport, setLastImport] = useState<FileImportSummary | null>(null);
   const [verifiedMap, setVerifiedMap] = useState<Record<number, string>>({});
   const [focusLine, setFocusLine] = useState<{ line: number; seq: number } | null>(null);
+  const [pendingBatchFiles, setPendingBatchFiles] = useState<File[] | null>(null);
+  const [statsSelectedCode, setStatsSelectedCode] = useState<string>('');
   const [cloudExams, setCloudExams] = useState<ExamKeyRecord[]>([]);
   const [loadingExams, setLoadingExams] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -283,6 +287,21 @@ export default function App() {
     },
     [notify],
   );
+
+  // Strict per-account workspace isolation: wipe all working state whenever the signed-in account changes
+  useEffect(() => {
+    const nextUid = user?.uid ?? null;
+    if (activeAccountUidRef.current === nextUid) return;
+    activeAccountUidRef.current = nextUid;
+    setCloudExams([]);
+    setDraft(createInitialDraft());
+    setLastImport(null);
+    setVerifiedMap({});
+    setFocusLine(null);
+    setPendingBatchFiles(null);
+    setStatsSelectedCode('');
+    setTab(5);
+  }, [user?.uid]);
 
   useEffect(() => {
     if (authReady && user && isVerifiedTeacher) {
@@ -681,6 +700,7 @@ export default function App() {
   };
 
   const teacherNavItems: Array<{ id: TeacherTab; label: string }> = [
+    { id: 5, label: 'Kho đề của tôi' },
     { id: 0, label: 'Thông tin đề' },
     { id: 1, label: 'Nội dung đề' },
     { id: 2, label: 'Kiểm duyệt đề' },
@@ -725,7 +745,7 @@ export default function App() {
           )}
 
           {/* Zone 2: Navigation (Verified Teacher studio only; completely hidden from students) */}
-          <nav className="hidden md:flex items-center gap-6" aria-label="Điều hướng chính">
+          <nav className="hidden lg:flex items-center gap-5" aria-label="Điều hướng chính">
             {showTeacherStudio ? (
               teacherNavItems.map((item) => (
                 <button
@@ -796,10 +816,10 @@ export default function App() {
           </div>
         </div>
 
-        {/* Mobile navigation row (Verified Teacher studio or teacher preview only) */}
+        {/* Mobile & tablet navigation row (Verified Teacher studio or teacher preview only) */}
         {(showTeacherStudio || showTeacherBackButton) && (
           <nav
-            className="md:hidden border-t border-white/15 px-4 py-2 flex items-center gap-4 overflow-x-auto"
+            className="lg:hidden border-t border-white/15 px-4 py-2 flex items-center gap-4 overflow-x-auto"
             aria-label="Điều hướng di động"
           >
             {showTeacherStudio ? (
@@ -853,6 +873,76 @@ export default function App() {
           />
         )}
 
+        {showTeacherStudio && user && (
+          <div className={tab === 5 ? '' : 'hidden'}>
+            <MyExamsTab
+              key={user.uid}
+              user={user}
+              profile={userProfile}
+              cloudExams={cloudExams}
+              loadingExams={loadingExams}
+              defaultSchool={draft.school}
+              defaultCls={draft.cls}
+              defaultMinutes={draft.minutes}
+              defaultShow={draft.show}
+              pendingBatchFiles={pendingBatchFiles}
+              onConsumePendingBatchFiles={() => setPendingBatchFiles(null)}
+              onRefreshExams={() => refreshCloudExams(user.uid)}
+              onExamSavedToCloud={(saved) => {
+                setCloudExams((prev) => [saved, ...prev.filter((e) => e.code !== saved.code)]);
+              }}
+              onSelectExamForEdit={(ex) => {
+                setDraft({
+                  code: ex.code,
+                  name: ex.name,
+                  school: ex.school,
+                  cls: ex.cls,
+                  minutes: ex.minutes,
+                  show: ex.show,
+                  src: ex.src,
+                });
+                setLastImport(null);
+                setVerifiedMap({});
+                setTab(1);
+              }}
+              onGoToAuditExam={(ex) => {
+                setDraft({
+                  code: ex.code,
+                  name: ex.name,
+                  school: ex.school,
+                  cls: ex.cls,
+                  minutes: ex.minutes,
+                  show: ex.show,
+                  src: ex.src,
+                });
+                setLastImport(null);
+                setVerifiedMap({});
+                setTab(2);
+              }}
+              onLoadBatchItemForReview={(itemDraft, summary) => {
+                setDraft(itemDraft);
+                setLastImport(summary);
+                setVerifiedMap({});
+                setTab(2);
+                notify(`Đã mở "${itemDraft.name}" trong mục Kiểm duyệt đề để rà soát & quét lại câu lỗi.`);
+              }}
+              onGoToStatsForExam={(code) => {
+                setStatsSelectedCode(code);
+                setTab(4);
+              }}
+              onDeleteCloudExam={handleDeleteCloudExam}
+              onOpenExamInApp={(url) => navigateToExamUrl(url, true)}
+              onCreateNewExam={() => {
+                setDraft(createInitialDraft());
+                setLastImport(null);
+                setVerifiedMap({});
+                setTab(0);
+              }}
+              onNotify={notify}
+            />
+          </div>
+        )}
+
         {showTeacherStudio && tab === 0 && (
           <ExamInfoTab
             draft={draft}
@@ -884,6 +974,11 @@ export default function App() {
               } else {
                 setTab(summary.convertedToExTest ? 1 : 2);
               }
+            }}
+            onBatchUploadFiles={(files) => {
+              setPendingBatchFiles(files);
+              setTab(5);
+              notify(`Đã chuyển ${files.length} tệp vào hàng đợi tải lên nhiều đề cùng lúc.`);
             }}
             onResetDraft={() => {
               setDraft(createInitialDraft());
@@ -942,6 +1037,7 @@ export default function App() {
 
         {showTeacherStudio && tab === 3 && (
           <WebLinkExporter
+            key={user?.uid || 'anon'}
             user={user}
             draft={draft}
             draftQuestions={draftAudit.questions}
@@ -959,6 +1055,7 @@ export default function App() {
                 show: ex.show,
                 src: ex.src,
               });
+              setLastImport(null);
               setVerifiedMap({});
               setTab(1);
             }}
@@ -975,6 +1072,7 @@ export default function App() {
                   show: examToLoad.show,
                   src: examToLoad.src,
                 });
+                setLastImport(null);
                 setVerifiedMap({});
               }
               setTab(2);
@@ -988,8 +1086,10 @@ export default function App() {
 
         {showTeacherStudio && tab === 4 && (
           <StatsTab
+            key={user?.uid || 'anon'}
             user={user}
             cloudExams={cloudExams}
+            initialSelectedCode={statsSelectedCode}
             onSignIn={async () => {
               await handleLoginAsTeacher('');
             }}

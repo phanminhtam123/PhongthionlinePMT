@@ -507,7 +507,16 @@ export async function saveExamToCloud(
   let existsAlready = false;
   try {
     const existingSnap = await getDoc(keyRef);
-    existsAlready = existingSnap.exists();
+    if (existingSnap.exists()) {
+      const existingData = existingSnap.data() as Partial<ExamKeyRecord>;
+      if (existingData.ownerId && existingData.ownerId !== user.uid) {
+        // Never touch another account's exam code — allocate a fresh unique code
+        code = generateExamCode() + Math.floor(Math.random() * 90 + 10);
+        existsAlready = false;
+      } else {
+        existsAlready = true;
+      }
+    }
   } catch (error) {
     // If permission denied on get because someone else owns that random code, regenerate
     if (error instanceof Error && error.message.toLowerCase().includes('permission')) {
@@ -598,11 +607,17 @@ export async function saveExamToCloud(
 }
 
 export async function listTeacherExams(ownerId: string): Promise<ExamKeyRecord[]> {
+  const currentUser = auth.currentUser;
+  if (!currentUser || !ownerId || currentUser.uid !== ownerId) {
+    return [];
+  }
   const path = 'keys';
   try {
-    const q = query(collection(db, path), where('ownerId', '==', ownerId), limit(100));
+    const q = query(collection(db, path), where('ownerId', '==', ownerId), limit(200));
     const snap = await getDocs(q);
-    const items = snap.docs.map((d) => d.data() as ExamKeyRecord);
+    const items = snap.docs
+      .map((d) => d.data() as ExamKeyRecord)
+      .filter((item) => item.ownerId === ownerId);
     return items.sort((a, b) => {
       const ta = a.updatedAt?.toMillis?.() ?? 0;
       const tb = b.updatedAt?.toMillis?.() ?? 0;

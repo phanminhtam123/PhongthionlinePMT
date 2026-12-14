@@ -1,0 +1,1119 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  BarChart3,
+  Check,
+  CheckCircle2,
+  ExternalLink,
+  FolderLock,
+  Link2,
+  Loader2,
+  Pencil,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Search,
+  ShieldCheck,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import type { User } from 'firebase/auth';
+import {
+  FIELD_LIMITS,
+  type ExamAuditReport,
+  type ExamDraft,
+  type ExamKeyRecord,
+  type FileImportSummary,
+  type UserProfile,
+} from '../types/exam';
+import { auditExam } from '../lib/mathParser';
+import {
+  buildOnlineExamUrl,
+  extractUploadedExamFile,
+  getBaseWebUrl,
+} from '../lib/webExport';
+import { saveExamToCloud } from '../lib/firebase';
+
+export type BatchItemStatus =
+  | 'queued'
+  | 'parsing'
+  | 'ready'
+  | 'needs_review'
+  | 'saving'
+  | 'saved'
+  | 'error';
+
+export interface BatchExamItem {
+  id: string;
+  file: File;
+  fileName: string;
+  examName: string;
+  school: string;
+  cls: string;
+  minutes: number;
+  show: boolean;
+  status: BatchItemStatus;
+  progressLabel?: string;
+  summary?: FileImportSummary;
+  audit?: ExamAuditReport;
+  savedRecord?: ExamKeyRecord;
+  errorMessage?: string;
+}
+
+interface MyExamsTabProps {
+  user: User;
+  profile: UserProfile | null;
+  cloudExams: ExamKeyRecord[];
+  loadingExams: boolean;
+  defaultSchool: string;
+  defaultCls: string;
+  defaultMinutes: number;
+  defaultShow: boolean;
+  pendingBatchFiles: File[] | null;
+  onConsumePendingBatchFiles: () => void;
+  onRefreshExams: () => Promise<void>;
+  onExamSavedToCloud: (record: ExamKeyRecord) => void;
+  onSelectExamForEdit: (exam: ExamKeyRecord) => void;
+  onGoToAuditExam: (exam: ExamKeyRecord) => void;
+  onLoadBatchItemForReview: (draft: ExamDraft, summary: FileImportSummary) => void;
+  onGoToStatsForExam: (code: string) => void;
+  onDeleteCloudExam: (code: string) => Promise<void>;
+  onOpenExamInApp: (targetUrl: string) => void;
+  onCreateNewExam: () => void;
+  onNotify: (msg: string) => void;
+}
+
+function deriveExamNameFromFile(fileName: string, detectedName?: string): string {
+  const fromMeta = String(detectedName ?? '').trim();
+  if (fromMeta.length >= FIELD_LIMITS.NAME_MIN) {
+    return fromMeta.slice(0, FIELD_LIMITS.NAME_MAX);
+  }
+  const stem = fileName
+    .replace(/\.[^.]+$/, '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return (stem || 'Đề thi mới').slice(0, FIELD_LIMITS.NAME_MAX);
+}
+
+function makeBatchId(): string {
+  return `b_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function MyExamsTab({
+  user,
+  profile,
+  cloudExams,
+  loadingExams,
+  defaultSchool,
+  defaultCls,
+  defaultMinutes,
+  defaultShow,
+  pendingBatchFiles,
+  onConsumePendingBatchFiles,
+  onRefreshExams,
+  onExamSavedToCloud,
+  onSelectExamForEdit,
+  onGoToAuditExam,
+  onLoadBatchItemForReview,
+  onGoToStatsForExam,
+  onDeleteCloudExam,
+  onOpenExamInApp,
+  onCreateNewExam,
+  onNotify,
+}: MyExamsTabProps) {
+  const multiFileInputRef = useRef<HTMLInputElement>(null);
+  const processingRef = useRef(false);
+  const cancelRequestedRef = useRef(false);
+  const queueRef = useRef<BatchExamItem[]>([]);
+
+  const [batchSchool, setBatchSchool] = useState(defaultSchool);
+  const [batchCls, setBatchCls] = useState(defaultCls);
+  const [batchMinutes, setBatchMinutes] = useState(defaultMinutes || 45);
+  const [batchShow, setBatchShow] = useState(defaultShow);
+  const [autoSaveValid, setAutoSaveValid] = useState(true);
+  const [isDragging, setIsDragging] = useState(false);
+
+  const [queue, setQueue] = useState<BatchExamItem[]>([]);
+  const [isProcessingQueue, setIsProcessingQueue] = useState(false);
+  const [savingAllReady, setSavingAllReady] = useState(false);
+
+  const [searchTerm, setSearchTerm] = useState('');
+  const [classFilter, setClassFilter] = useState('__all__');
+  const [sortBy, setSortBy] = useState<'recent' | 'name' | 'questions'>('recent');
+  const [copiedCode, setCopiedCode] = useState('');
+  const [confirmDeleteCode, setConfirmDeleteCode] = useState<string | null>(null);
+
+  const baseUrl = useMemo(() => getBaseWebUrl(), []);
+
+  useEffect(() => {
+    queueRef.current = queue;
+  }, [queue]);
+
+  useEffect(() => {
+    return () => {
+      cancelRequestedRef.current = true;
+    };
+  }, []);
+
+  // Strict per-owner defense-in-depth filter
+  const ownExams = useMemo(
+    () => cloudExams.filter((ex) => ex.ownerId === user.uid),
+    [cloudExams, user.uid],
+  );
+
+  const uniqueClasses = useMemo(() => {
+    const set = new Set<string>();
+    ownExams.forEach((ex) => {
+      const c = ex.cls.trim();
+      if (c) set.add(c);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi'));
+  }, [ownExams]);
+
+  const filteredExams = useMemo(() => {
+    const q = searchTerm.trim().toLowerCase();
+    const list = ownExams.filter((ex) => {
+      if (classFilter !== '__all__' && ex.cls.trim() !== classFilter) return false;
+      if (!q) return true;
+      return (
+        ex.name.toLowerCase().includes(q) ||
+        ex.code.toLowerCase().includes(q) ||
+        ex.cls.toLowerCase().includes(q) ||
+        ex.school.toLowerCase().includes(q)
+      );
+    });
+    if (sortBy === 'name') {
+      return [...list].sort((a, b) => a.name.localeCompare(b.name, 'vi'));
+    }
+    if (sortBy === 'questions') {
+      return [...list].sort((a, b) => b.questionCount - a.questionCount);
+    }
+    return list;
+  }, [ownExams, searchTerm, classFilter, sortBy]);
+
+  const updateQueueItem = (id: string, patch: Partial<BatchExamItem>) => {
+    setQueue((prev) => prev.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+  };
+
+  const saveSingleBatchItem = async (item: BatchExamItem): Promise<ExamKeyRecord | null> => {
+    if (!item.summary || !item.audit || !item.audit.canExport) {
+      return null;
+    }
+    if (item.summary.latex.length > FIELD_LIMITS.SRC_MAX) {
+      updateQueueItem(item.id, {
+        status: 'error',
+        errorMessage: `Nội dung đề vượt quá giới hạn ${FIELD_LIMITS.SRC_MAX.toLocaleString('vi-VN')} ký tự (có thể do ảnh quá lớn).`,
+      });
+      return null;
+    }
+
+    updateQueueItem(item.id, { status: 'saving', progressLabel: 'Đang lưu lên kho đề riêng...' });
+    try {
+      const itemDraft: ExamDraft = {
+        code: '',
+        name: item.examName.trim() || deriveExamNameFromFile(item.fileName),
+        school: item.school.trim(),
+        cls: item.cls.trim(),
+        minutes: Math.max(
+          FIELD_LIMITS.MINUTES_MIN,
+          Math.min(FIELD_LIMITS.MINUTES_MAX, Number(item.minutes) || 45),
+        ),
+        show: item.show,
+        src: item.summary.latex,
+      };
+      const saved = await saveExamToCloud(itemDraft, item.audit.questions);
+      onExamSavedToCloud(saved);
+      updateQueueItem(item.id, {
+        status: 'saved',
+        savedRecord: saved,
+        progressLabel: undefined,
+        errorMessage: undefined,
+      });
+      return saved;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Không lưu được đề lên đám mây.';
+      updateQueueItem(item.id, {
+        status: 'error',
+        progressLabel: undefined,
+        errorMessage: msg,
+      });
+      return null;
+    }
+  };
+
+  const processQueuedItems = async (shouldAutoSave: boolean) => {
+    if (processingRef.current) return;
+    processingRef.current = true;
+    cancelRequestedRef.current = false;
+    setIsProcessingQueue(true);
+
+    let savedCount = 0;
+    let reviewCount = 0;
+    let readyCount = 0;
+    let errorCount = 0;
+
+    try {
+      while (!cancelRequestedRef.current) {
+        const nextItem = queueRef.current.find((item) => item.status === 'queued');
+        if (!nextItem) break;
+
+        updateQueueItem(nextItem.id, {
+          status: 'parsing',
+          progressLabel: 'Đang đọc tệp & nhận dạng câu hỏi...',
+          errorMessage: undefined,
+        });
+
+        try {
+          const summary = await extractUploadedExamFile(nextItem.file, (progress) => {
+            updateQueueItem(nextItem.id, {
+              progressLabel: `Bước ${progress.step}/4: ${progress.label}`,
+            });
+          });
+
+          if (summary.questionCount === 0) {
+            errorCount++;
+            updateQueueItem(nextItem.id, {
+              status: 'error',
+              progressLabel: undefined,
+              errorMessage:
+                'Không nhận diện được câu hỏi nào (mỗi câu cần bắt đầu bằng "Câu 1.", "Bài 1." hoặc \\begin{ex}).',
+            });
+            continue;
+          }
+
+          const resolvedName = deriveExamNameFromFile(nextItem.fileName, summary.detectedMeta?.name);
+          const resolvedSchool = summary.detectedMeta?.school || nextItem.school;
+          const resolvedCls = summary.detectedMeta?.cls || nextItem.cls;
+          const resolvedMinutes = summary.detectedMeta?.minutes || nextItem.minutes;
+
+          const itemDraft: ExamDraft = {
+            code: '',
+            name: resolvedName,
+            school: resolvedSchool,
+            cls: resolvedCls,
+            minutes: resolvedMinutes,
+            show: nextItem.show,
+            src: summary.latex,
+          };
+          const audit = auditExam(itemDraft);
+
+          const updatedItem: BatchExamItem = {
+            ...nextItem,
+            examName: resolvedName,
+            school: resolvedSchool,
+            cls: resolvedCls,
+            minutes: resolvedMinutes,
+            summary,
+            audit,
+            progressLabel: undefined,
+          };
+
+          if (!audit.canExport) {
+            reviewCount++;
+            updateQueueItem(nextItem.id, {
+              examName: resolvedName,
+              school: resolvedSchool,
+              cls: resolvedCls,
+              minutes: resolvedMinutes,
+              summary,
+              audit,
+              status: 'needs_review',
+              progressLabel: undefined,
+            });
+          } else if (shouldAutoSave) {
+            updateQueueItem(nextItem.id, {
+              examName: resolvedName,
+              school: resolvedSchool,
+              cls: resolvedCls,
+              minutes: resolvedMinutes,
+              summary,
+              audit,
+              status: 'saving',
+              progressLabel: 'Đang lưu vào kho đề riêng...',
+            });
+            const saved = await saveSingleBatchItem(updatedItem);
+            if (saved) {
+              savedCount++;
+            } else {
+              errorCount++;
+            }
+          } else {
+            readyCount++;
+            updateQueueItem(nextItem.id, {
+              examName: resolvedName,
+              school: resolvedSchool,
+              cls: resolvedCls,
+              minutes: resolvedMinutes,
+              summary,
+              audit,
+              status: 'ready',
+              progressLabel: undefined,
+            });
+          }
+        } catch (err) {
+          errorCount++;
+          const msg =
+            err instanceof Error
+              ? err.message
+              : 'Không đọc được tệp. Hãy dùng .tex, .docx hoặc .pdf.';
+          updateQueueItem(nextItem.id, {
+            status: 'error',
+            progressLabel: undefined,
+            errorMessage: msg,
+          });
+        }
+      }
+
+      if (cancelRequestedRef.current) {
+        onNotify('Đã dừng xử lý các tệp còn lại trong hàng đợi.');
+      } else if (savedCount + reviewCount + readyCount + errorCount > 0) {
+        const parts = [
+          savedCount > 0 ? `đã lưu ${savedCount} đề` : '',
+          readyCount > 0 ? `${readyCount} đề sẵn sàng lưu` : '',
+          reviewCount > 0 ? `${reviewCount} đề cần kiểm duyệt` : '',
+          errorCount > 0 ? `${errorCount} tệp lỗi` : '',
+        ].filter(Boolean);
+        onNotify(`Hoàn tất tải lên hàng loạt: ${parts.join(' · ')}.`);
+      }
+    } finally {
+      processingRef.current = false;
+      setIsProcessingQueue(false);
+    }
+  };
+
+  const enqueueFiles = (files: FileList | File[]) => {
+    const arr = Array.from(files).filter((f) => f && f.size > 0);
+    if (arr.length === 0) return;
+
+    const newItems: BatchExamItem[] = arr.map((file) => ({
+      id: makeBatchId(),
+      file,
+      fileName: file.name,
+      examName: deriveExamNameFromFile(file.name),
+      school: batchSchool.trim(),
+      cls: batchCls.trim(),
+      minutes: Math.max(1, Math.min(300, Number(batchMinutes) || 45)),
+      show: batchShow,
+      status: 'queued',
+    }));
+
+    const nextQueue = [...queueRef.current, ...newItems];
+    queueRef.current = nextQueue;
+    setQueue(nextQueue);
+    void processQueuedItems(autoSaveValid);
+  };
+
+  // Pick up files forwarded from Tab 0 (Thông tin đề) multi-file button
+  useEffect(() => {
+    if (pendingBatchFiles && pendingBatchFiles.length > 0) {
+      enqueueFiles(pendingBatchFiles);
+      onConsumePendingBatchFiles();
+    }
+  }, [pendingBatchFiles]);
+
+  const handleSaveAllReady = async () => {
+    const readyItems = queue.filter((i) => i.status === 'ready');
+    if (readyItems.length === 0 || savingAllReady) return;
+    setSavingAllReady(true);
+    let ok = 0;
+    try {
+      for (const item of readyItems) {
+        const saved = await saveSingleBatchItem(item);
+        if (saved) ok++;
+      }
+      if (ok > 0) {
+        onNotify(`Đã lưu ${ok}/${readyItems.length} đề thi vào kho riêng của bạn.`);
+      }
+    } finally {
+      setSavingAllReady(false);
+    }
+  };
+
+  const handleRetryItem = (id: string) => {
+    setQueue((prev) => {
+      const next = prev.map((item) =>
+        item.id === id ? { ...item, status: 'queued' as BatchItemStatus, errorMessage: undefined } : item,
+      );
+      queueRef.current = next;
+      return next;
+    });
+    void processQueuedItems(autoSaveValid);
+  };
+
+  const handleCopyLink = async (code: string) => {
+    const link = buildOnlineExamUrl(code, baseUrl);
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopiedCode(code);
+      onNotify(`Đã sao chép link web đề ${code}.`);
+      setTimeout(() => setCopiedCode((prev) => (prev === code ? '' : prev)), 2000);
+    } catch {
+      onNotify('Không sao chép tự động được.');
+    }
+  };
+
+  const queueStats = useMemo(() => {
+    const total = queue.length;
+    const saved = queue.filter((i) => i.status === 'saved').length;
+    const ready = queue.filter((i) => i.status === 'ready').length;
+    const review = queue.filter((i) => i.status === 'needs_review').length;
+    const error = queue.filter((i) => i.status === 'error').length;
+    const pending = queue.filter(
+      (i) => i.status === 'queued' || i.status === 'parsing' || i.status === 'saving',
+    ).length;
+    return { total, saved, ready, review, error, pending };
+  }, [queue]);
+
+  const roleText =
+    profile?.role === 'admin' ? 'Quản trị · Giáo viên' : 'Giáo viên đã xác thực';
+
+  return (
+    <div className="space-y-6">
+      {/* Private Account Workspace Header */}
+      <section className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="flex items-start gap-3.5 min-w-0">
+          <div className="w-10 h-10 rounded-lg bg-[#edf6f1] dark:bg-[#163026] text-[#14503c] dark:text-[#8fd3b6] flex items-center justify-center shrink-0">
+            <FolderLock className="w-5 h-5" />
+          </div>
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-lg font-bold text-[#17231e] dark:text-[#e6eee9]">
+                Kho đề thi riêng của tôi
+              </h2>
+              <span className="px-2 py-0.5 rounded bg-[#edf6f1] dark:bg-[#163026] text-[#14503c] dark:text-[#8fd3b6] text-[11px] font-bold">
+                {roleText}
+              </span>
+            </div>
+            <p className="text-xs text-[#546960] dark:text-[#98aea3]">
+              Tài khoản <strong className="text-[#17231e] dark:text-[#e6eee9]">{user.email}</strong> · Phân luồng quản lý riêng: bạn chỉ thấy, chỉnh sửa và xem thống kê các đề do chính tài khoản này tạo ra.
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={onCreateNewExam}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Soạn 1 đề mới</span>
+          </button>
+          <button
+            type="button"
+            disabled={loadingExams}
+            onClick={onRefreshExams}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold hover:border-[#14503c] dark:hover:border-[#8fd3b6] disabled:opacity-60 transition-colors whitespace-nowrap"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingExams ? 'animate-spin' : ''}`} />
+            <span>Làm mới ({ownExams.length})</span>
+          </button>
+        </div>
+      </section>
+
+      {/* Multi-Exam Batch Upload Section */}
+      <section className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="space-y-0.5">
+            <h3 className="text-base font-bold text-[#17231e] dark:text-[#e6eee9]">
+              Upload nhiều đề thi cùng lúc (.tex / .docx / .pdf)
+            </h3>
+            <p className="text-xs text-[#546960] dark:text-[#98aea3]">
+              Chọn hoặc kéo thả nhiều tệp đề cùng lúc. Hệ thống tự tách câu, kiểm duyệt từng đề và lưu trực tiếp vào kho riêng của tài khoản này.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => multiFileInputRef.current?.click()}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-lg bg-[#14503c] text-white text-sm font-semibold hover:bg-[#0f3f2f] transition-colors whitespace-nowrap shrink-0"
+          >
+            <Upload className="w-4 h-4" />
+            <span>Chọn nhiều tệp đề thi</span>
+          </button>
+          <input
+            ref={multiFileInputRef}
+            type="file"
+            multiple
+            accept=".tex,.docx,.pdf,.png,.jpg,.jpeg,.webp,.txt,.doc"
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files && e.target.files.length > 0) {
+                enqueueFiles(e.target.files);
+              }
+              e.target.value = '';
+            }}
+          />
+        </div>
+
+        {/* Default Metadata for Batch Upload */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label className="block text-xs font-semibold text-[#4a5d54] dark:text-[#a2b5ab] mb-1">
+              Trường mặc định (nếu tệp chưa ghi)
+            </label>
+            <input
+              type="text"
+              maxLength={FIELD_LIMITS.SCHOOL_MAX}
+              value={batchSchool}
+              onChange={(e) => setBatchSchool(e.target.value)}
+              placeholder="Ví dụ: THPT Chi Lăng"
+              className="w-full px-3 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-[#fafcfb] dark:bg-[#121a17] text-xs focus:outline-none focus:ring-2 focus:ring-[#14503c] dark:focus:ring-[#8fd3b6]"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-[#4a5d54] dark:text-[#a2b5ab] mb-1">
+              Lớp / Khối mặc định
+            </label>
+            <input
+              type="text"
+              maxLength={FIELD_LIMITS.CLS_MAX}
+              value={batchCls}
+              onChange={(e) => setBatchCls(e.target.value)}
+              placeholder="Ví dụ: 12A1"
+              className="w-full px-3 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-[#fafcfb] dark:bg-[#121a17] text-xs focus:outline-none focus:ring-2 focus:ring-[#14503c] dark:focus:ring-[#8fd3b6]"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-[#4a5d54] dark:text-[#a2b5ab] mb-1">
+              Thời gian mặc định (phút)
+            </label>
+            <input
+              type="number"
+              min={FIELD_LIMITS.MINUTES_MIN}
+              max={FIELD_LIMITS.MINUTES_MAX}
+              value={batchMinutes}
+              onChange={(e) =>
+                setBatchMinutes(Math.max(1, Math.min(300, Number(e.target.value) || 45)))
+              }
+              className="w-full px-3 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-[#fafcfb] dark:bg-[#121a17] text-xs font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#14503c] dark:focus:ring-[#8fd3b6]"
+            />
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs text-[#17231e] dark:text-[#e6eee9]">
+          <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={autoSaveValid}
+              onChange={(e) => setAutoSaveValid(e.target.checked)}
+              className="w-4 h-4 accent-[#14503c] rounded"
+            />
+            <span>Tự động lưu lên kho đề riêng ngay sau khi nhận dạng xong (với đề không có lỗi)</span>
+          </label>
+          <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={batchShow}
+              onChange={(e) => setBatchShow(e.target.checked)}
+              className="w-4 h-4 accent-[#14503c] rounded"
+            />
+            <span>Cho học sinh xem điểm và đáp án sau khi nộp</span>
+          </label>
+        </div>
+
+        {/* Drag & Drop Area */}
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setIsDragging(true);
+          }}
+          onDragLeave={() => setIsDragging(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setIsDragging(false);
+            if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+              enqueueFiles(e.dataTransfer.files);
+            }
+          }}
+          onClick={() => multiFileInputRef.current?.click()}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              multiFileInputRef.current?.click();
+            }
+          }}
+          className={`rounded-xl border-2 border-dashed p-6 text-center cursor-pointer transition-colors ${
+            isDragging
+              ? 'border-[#14503c] dark:border-[#8fd3b6] bg-[#edf6f1] dark:bg-[#163026]'
+              : 'border-[#a6bdb1] dark:border-[#3a5247] bg-[#f8faf9] dark:bg-[#131c18] hover:border-[#14503c] dark:hover:border-[#8fd3b6]'
+          }`}
+        >
+          <Upload className="w-6 h-6 mx-auto text-[#14503c] dark:text-[#8fd3b6] mb-2" />
+          <p className="text-sm font-semibold text-[#17231e] dark:text-[#e6eee9]">
+            Kéo thả nhiều tệp đề thi vào đây hoặc bấm để chọn
+          </p>
+          <p className="text-xs text-[#546960] dark:text-[#98aea3] mt-1">
+            Hỗ trợ đồng thời nhiều tệp .tex, .docx, .pdf, ảnh đề — tự xử lý tuần tự và cấp mã đề riêng từng tệp.
+          </p>
+        </div>
+
+        {/* Batch Upload Queue Table */}
+        {queue.length > 0 && (
+          <div className="space-y-3 pt-2 border-t border-[#e5ede8] dark:border-[#26352e]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-semibold text-[#17231e] dark:text-[#e6eee9] tabular-nums">
+                Hàng đợi tải lên: {queueStats.total} tệp
+                {queueStats.saved > 0 ? ` · Đã lưu ${queueStats.saved}` : ''}
+                {queueStats.ready > 0 ? ` · Sẵn sàng ${queueStats.ready}` : ''}
+                {queueStats.review > 0 ? ` · Cần kiểm duyệt ${queueStats.review}` : ''}
+                {queueStats.error > 0 ? ` · Lỗi ${queueStats.error}` : ''}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {queueStats.ready > 0 && (
+                  <button
+                    type="button"
+                    disabled={savingAllReady || isProcessingQueue}
+                    onClick={handleSaveAllReady}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#14503c] text-white text-xs font-semibold hover:bg-[#0f3f2f] disabled:opacity-60 transition-colors"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>
+                      {savingAllReady
+                        ? 'Đang lưu...'
+                        : `Lưu tất cả đề hợp lệ (${queueStats.ready})`}
+                    </span>
+                  </button>
+                )}
+                {isProcessingQueue && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      cancelRequestedRef.current = true;
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-[#f04438]/50 text-[#b42318] dark:text-[#fda29b] text-xs font-semibold hover:bg-[#fef3f2] dark:hover:bg-[#2b1414] transition-colors"
+                  >
+                    <span>Dừng hàng đợi</span>
+                  </button>
+                )}
+                {!isProcessingQueue && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      queueRef.current = [];
+                      setQueue([]);
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-[#546960] dark:text-[#98aea3] hover:text-[#17231e] dark:hover:text-[#e6eee9] transition-colors"
+                  >
+                    <span>Xóa hàng đợi</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              {queue.map((item) => {
+                const isBusy = item.status === 'parsing' || item.status === 'saving';
+                const canEditMeta = item.status === 'ready' || item.status === 'needs_review';
+                return (
+                  <div
+                    key={item.id}
+                    className={`rounded-xl border p-3.5 space-y-2.5 ${
+                      item.status === 'saved'
+                        ? 'border-[#14503c]/35 dark:border-[#8fd3b6]/35 bg-[#f4faf7] dark:bg-[#13261f]'
+                        : item.status === 'needs_review'
+                          ? 'border-amber-300 dark:border-amber-700/60 bg-amber-50/70 dark:bg-amber-950/25'
+                          : item.status === 'error'
+                            ? 'border-[#f04438]/40 bg-[#fef3f2] dark:bg-[#2b1414]'
+                            : 'border-[#cdd9d2] dark:border-[#34463d] bg-[#fafcfb] dark:bg-[#131c18]'
+                    }`}
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2.5">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {isBusy && (
+                            <Loader2 className="w-4 h-4 animate-spin text-[#14503c] dark:text-[#8fd3b6] shrink-0" />
+                          )}
+                          {item.status === 'saved' && (
+                            <CheckCircle2 className="w-4 h-4 text-[#14503c] dark:text-[#8fd3b6] shrink-0" />
+                          )}
+                          {item.status === 'needs_review' && (
+                            <AlertTriangle className="w-4 h-4 text-[#b54708] dark:text-[#fec84b] shrink-0" />
+                          )}
+                          {item.status === 'error' && (
+                            <AlertTriangle className="w-4 h-4 text-[#b42318] dark:text-[#fda29b] shrink-0" />
+                          )}
+                          <span className="text-sm font-bold text-[#17231e] dark:text-[#e6eee9] truncate">
+                            {item.examName}
+                          </span>
+                          <span className="text-[11px] font-mono text-[#546960] dark:text-[#98aea3] truncate">
+                            ({item.fileName})
+                          </span>
+                        </div>
+
+                        <div className="text-xs text-[#546960] dark:text-[#98aea3] tabular-nums">
+                          {item.status === 'queued' && 'Đang chờ đến lượt xử lý...'}
+                          {isBusy && (item.progressLabel || 'Đang xử lý...')}
+                          {item.status === 'saved' && item.savedRecord && (
+                            <span className="text-[#14503c] dark:text-[#8fd3b6] font-semibold">
+                              Đã lưu vào kho đề riêng · Mã đề: {item.savedRecord.code} ·{' '}
+                              {item.savedRecord.questionCount} câu · {item.savedRecord.minutes} phút
+                            </span>
+                          )}
+                          {item.status === 'ready' && item.audit && (
+                            <span>
+                              Nhận dạng xong: <strong>{item.audit.questions.length} câu</strong> · 0 lỗi
+                              {item.audit.warnings.length > 0
+                                ? ` · ${item.audit.warnings.length} cảnh báo`
+                                : ''}{' '}
+                              — sẵn sàng lưu.
+                            </span>
+                          )}
+                          {item.status === 'needs_review' && item.audit && (
+                            <span className="text-[#93370d] dark:text-[#fec84b] font-medium">
+                              Nhận dạng {item.audit.questions.length} câu · còn{' '}
+                              <strong>{item.audit.errors.length} lỗi nghiêm trọng</strong> (
+                              {item.audit.errors[0]?.title}). Bấm Kiểm duyệt để rà soát hoặc quét lại câu lỗi.
+                            </span>
+                          )}
+                          {item.status === 'error' && (
+                            <span className="text-[#912018] dark:text-[#fda29b]">
+                              {item.errorMessage || 'Không xử lý được tệp này.'}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        {item.status === 'saved' && item.savedRecord && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyLink(item.savedRecord!.code)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#14503c] text-white text-xs font-semibold hover:bg-[#0f3f2f] transition-colors"
+                            >
+                              {copiedCode === item.savedRecord.code ? (
+                                <Check className="w-3.5 h-3.5" />
+                              ) : (
+                                <Link2 className="w-3.5 h-3.5" />
+                              )}
+                              <span>Chép link</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onSelectExamForEdit(item.savedRecord!)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-white dark:bg-[#18221e] text-xs font-semibold hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                              <span>Mở sửa</span>
+                            </button>
+                          </>
+                        )}
+
+                        {item.status === 'ready' && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => void saveSingleBatchItem(item)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#14503c] text-white text-xs font-semibold hover:bg-[#0f3f2f] transition-colors"
+                            >
+                              <Save className="w-3.5 h-3.5" />
+                              <span>Lưu đề này</span>
+                            </button>
+                            {item.summary && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onLoadBatchItemForReview(
+                                    {
+                                      code: '',
+                                      name: item.examName,
+                                      school: item.school,
+                                      cls: item.cls,
+                                      minutes: item.minutes,
+                                      show: item.show,
+                                      src: item.summary!.latex,
+                                    },
+                                    item.summary!,
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-white dark:bg-[#18221e] text-xs font-semibold hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors"
+                              >
+                                <ShieldCheck className="w-3.5 h-3.5" />
+                                <span>Kiểm duyệt</span>
+                              </button>
+                            )}
+                          </>
+                        )}
+
+                        {item.status === 'needs_review' && item.summary && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onLoadBatchItemForReview(
+                                {
+                                  code: '',
+                                  name: item.examName,
+                                  school: item.school,
+                                  cls: item.cls,
+                                  minutes: item.minutes,
+                                  show: item.show,
+                                  src: item.summary!.latex,
+                                },
+                                item.summary!,
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-[#b54708] text-white text-xs font-semibold hover:bg-[#93370d] transition-colors"
+                          >
+                            <ShieldCheck className="w-3.5 h-3.5" />
+                            <span>Kiểm duyệt &amp; sửa lỗi</span>
+                          </button>
+                        )}
+
+                        {item.status === 'error' && (
+                          <button
+                            type="button"
+                            onClick={() => handleRetryItem(item.id)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-white dark:bg-[#18221e] text-xs font-semibold hover:border-[#14503c] transition-colors"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>Thử lại</span>
+                          </button>
+                        )}
+
+                        {!isBusy && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setQueue((prev) => prev.filter((qItem) => qItem.id !== item.id))
+                            }
+                            aria-label={`Bỏ ${item.fileName} khỏi hàng đợi`}
+                            className="p-1.5 rounded-lg text-[#546960] dark:text-[#98aea3] hover:bg-black/5 dark:hover:bg-white/10 transition-colors"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Inline metadata adjustment before saving */}
+                    {canEditMeta && (
+                      <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 pt-1">
+                        <input
+                          type="text"
+                          maxLength={FIELD_LIMITS.NAME_MAX}
+                          value={item.examName}
+                          onChange={(e) => updateQueueItem(item.id, { examName: e.target.value })}
+                          placeholder="Tên kỳ thi"
+                          className="sm:col-span-2 px-2.5 py-1.5 rounded-md border border-[#cdd9d2] dark:border-[#34463d] bg-white dark:bg-[#121a17] text-xs"
+                        />
+                        <input
+                          type="text"
+                          maxLength={FIELD_LIMITS.CLS_MAX}
+                          value={item.cls}
+                          onChange={(e) => updateQueueItem(item.id, { cls: e.target.value })}
+                          placeholder="Lớp"
+                          className="px-2.5 py-1.5 rounded-md border border-[#cdd9d2] dark:border-[#34463d] bg-white dark:bg-[#121a17] text-xs"
+                        />
+                        <input
+                          type="number"
+                          min={FIELD_LIMITS.MINUTES_MIN}
+                          max={FIELD_LIMITS.MINUTES_MAX}
+                          value={item.minutes}
+                          onChange={(e) =>
+                            updateQueueItem(item.id, {
+                              minutes: Math.max(1, Math.min(300, Number(e.target.value) || 45)),
+                            })
+                          }
+                          aria-label="Thời gian làm bài (phút)"
+                          className="px-2.5 py-1.5 rounded-md border border-[#cdd9d2] dark:border-[#34463d] bg-white dark:bg-[#121a17] text-xs font-mono tabular-nums"
+                        />
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* Own Cloud Exams List with Search & Filter */}
+      <section className="space-y-4">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex items-baseline gap-2.5">
+            <h3 className="text-lg font-bold text-[#17231e] dark:text-[#e6eee9]">
+              Danh sách đề thi của bạn
+            </h3>
+            <span className="text-xs font-mono text-[#546960] dark:text-[#98aea3] tabular-nums">
+              {filteredExams.length}/{ownExams.length} đề
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative flex-1 sm:flex-none sm:w-64">
+              <Search className="w-3.5 h-3.5 text-[#546960] dark:text-[#98aea3] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Tìm theo tên đề, lớp, mã đề..."
+                className="w-full pl-8 pr-3 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-white dark:bg-[#18221e] text-xs focus:outline-none focus:ring-2 focus:ring-[#14503c] dark:focus:ring-[#8fd3b6]"
+              />
+            </div>
+
+            {uniqueClasses.length > 0 && (
+              <select
+                aria-label="Lọc theo lớp"
+                value={classFilter}
+                onChange={(e) => setClassFilter(e.target.value)}
+                className="px-3 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-white dark:bg-[#18221e] text-xs font-medium"
+              >
+                <option value="__all__">Tất cả lớp</option>
+                {uniqueClasses.map((cls) => (
+                  <option key={cls} value={cls}>
+                    Lớp {cls}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <select
+              aria-label="Sắp xếp"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as 'recent' | 'name' | 'questions')}
+              className="px-3 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-white dark:bg-[#18221e] text-xs font-medium"
+            >
+              <option value="recent">Mới cập nhật</option>
+              <option value="name">Tên A – Z</option>
+              <option value="questions">Nhiều câu nhất</option>
+            </select>
+          </div>
+        </div>
+
+        {loadingExams ? (
+          <div className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-8 text-center text-sm text-[#546960] dark:text-[#98aea3]">
+            Đang tải kho đề riêng của tài khoản {user.email}...
+          </div>
+        ) : ownExams.length === 0 ? (
+          <div className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-8 text-center space-y-2">
+            <p className="text-sm font-semibold text-[#17231e] dark:text-[#e6eee9]">
+              Tài khoản này chưa có đề thi nào được lưu.
+            </p>
+            <p className="text-xs text-[#546960] dark:text-[#98aea3]">
+              Hãy kéo thả một hoặc nhiều tệp đề (.docx / .tex / .pdf) vào khung ở trên để tạo nhanh, hoặc bấm &ldquo;Soạn 1 đề mới&rdquo;.
+            </p>
+          </div>
+        ) : filteredExams.length === 0 ? (
+          <div className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-6 text-center text-sm text-[#546960] dark:text-[#98aea3]">
+            Không tìm thấy đề thi nào khớp với từ khóa &ldquo;{searchTerm}&rdquo;.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {filteredExams.map((item) => {
+              const link = buildOnlineExamUrl(item.code, baseUrl);
+              const updatedLabel = item.updatedAt?.toDate
+                ? item.updatedAt.toDate().toLocaleDateString('vi-VN')
+                : 'Vừa lưu';
+              return (
+                <article
+                  key={item.code}
+                  className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-5 space-y-3 hover:border-[#14503c]/60 dark:hover:border-[#8fd3b6]/60 transition-colors"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
+                      <h4 className="text-base font-bold text-[#17231e] dark:text-[#e6eee9] truncate">
+                        {item.name}
+                      </h4>
+                      <p className="text-xs text-[#546960] dark:text-[#98aea3] tabular-nums">
+                        {[
+                          item.school || '',
+                          item.cls ? `Lớp ${item.cls}` : '',
+                          `${item.minutes} phút`,
+                          `${item.questionCount} câu`,
+                          updatedLabel,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </p>
+                    </div>
+                    <span className="px-2 py-0.5 rounded bg-[#edf6f1] dark:bg-[#163026] text-[#14503c] dark:text-[#8fd3b6] font-mono text-xs font-bold shrink-0">
+                      {item.code}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => handleCopyLink(item.code)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#14503c] text-white text-xs font-semibold hover:bg-[#0f3f2f] transition-colors whitespace-nowrap"
+                    >
+                      {copiedCode === item.code ? (
+                        <Check className="w-3.5 h-3.5" />
+                      ) : (
+                        <Link2 className="w-3.5 h-3.5" />
+                      )}
+                      <span>{copiedCode === item.code ? 'Đã chép link' : 'Chép link web'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onOpenExamInApp(link)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Mở đề</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onSelectExamForEdit(item)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      <span>Sửa</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onGoToAuditExam(item)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      <span>Kiểm duyệt</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onGoToStatsForExam(item.code)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap"
+                    >
+                      <BarChart3 className="w-3.5 h-3.5" />
+                      <span>Thống kê</span>
+                    </button>
+
+                    {confirmDeleteCode === item.code ? (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await onDeleteCloudExam(item.code);
+                          setConfirmDeleteCode(null);
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#b42318] text-white text-xs font-semibold hover:bg-[#912018] transition-colors whitespace-nowrap"
+                      >
+                        <span>Xác nhận xóa</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteCode(item.code)}
+                        aria-label={`Xóa đề ${item.name}`}
+                        className="inline-flex items-center p-1.5 rounded-lg text-[#7a312c] dark:text-[#f09b95] hover:bg-[#fef2f2] dark:hover:bg-[#2c1918] transition-colors"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

@@ -10,6 +10,7 @@ import {
   PencilLine,
   RotateCcw,
   ShieldCheck,
+  Upload,
 } from 'lucide-react';
 import {
   FIELD_LIMITS,
@@ -40,6 +41,7 @@ interface ExamInfoTabProps {
   onSaveAndExport: () => Promise<void>;
   onGoToEditor: () => void;
   onGoToAudit: () => void;
+  onBatchUploadFiles?: (files: File[]) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -54,9 +56,11 @@ export function ExamInfoTab({
   onSaveAndExport,
   onGoToEditor,
   onGoToAudit,
+  onBatchUploadFiles,
   onNotify,
 }: ExamInfoTabProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const multiFileInputRef = useRef<HTMLInputElement>(null);
   const answerKeyInputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
   const [importProgress, setImportProgress] = useState<WordPipelineProgress | null>(null);
@@ -338,6 +342,17 @@ export function ExamInfoTab({
                 <FileUp className="w-4 h-4" />
                 <span>{uploading ? 'Đang nhận diện sang ex_test...' : 'Chọn tệp đề thi'}</span>
               </button>
+              {onBatchUploadFiles && (
+                <button
+                  type="button"
+                  disabled={uploading || mergingKey}
+                  onClick={() => multiFileInputRef.current?.click()}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#14503c] text-white text-sm font-semibold hover:bg-[#0f3f2f] disabled:opacity-50 transition-colors whitespace-nowrap"
+                >
+                  <Upload className="w-4 h-4" />
+                  <span>Upload nhiều đề</span>
+                </button>
+              )}
               <button
                 type="button"
                 disabled={uploading || mergingKey || questions.length === 0}
@@ -370,11 +385,30 @@ export function ExamInfoTab({
             <input
               ref={fileInputRef}
               type="file"
+              multiple
               accept=".tex,.docx,.pdf,.png,.jpg,.jpeg,.webp,.txt,.doc"
               className="hidden"
               onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) handleFile(f);
+                const files = e.target.files ? Array.from(e.target.files) : [];
+                if (files.length > 1 && onBatchUploadFiles) {
+                  onBatchUploadFiles(files);
+                } else if (files[0]) {
+                  handleFile(files[0]);
+                }
+                e.target.value = '';
+              }}
+            />
+            <input
+              ref={multiFileInputRef}
+              type="file"
+              multiple
+              accept=".tex,.docx,.pdf,.png,.jpg,.jpeg,.webp,.txt,.doc"
+              className="hidden"
+              onChange={(e) => {
+                const files = e.target.files ? Array.from(e.target.files) : [];
+                if (files.length > 0 && onBatchUploadFiles) {
+                  onBatchUploadFiles(files);
+                }
                 e.target.value = '';
               }}
             />

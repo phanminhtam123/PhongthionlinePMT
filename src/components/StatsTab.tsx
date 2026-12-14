@@ -9,27 +9,47 @@ import { triggerFileDownload } from '../lib/webExport';
 interface StatsTabProps {
   user: User | null;
   cloudExams: ExamKeyRecord[];
+  initialSelectedCode?: string;
   onSignIn: () => Promise<void>;
   onNotify: (msg: string) => void;
 }
 
-export function StatsTab({ user, cloudExams, onSignIn, onNotify }: StatsTabProps) {
-  const [selectedCode, setSelectedCode] = useState<string>(cloudExams[0]?.code || '');
+export function StatsTab({
+  user,
+  cloudExams,
+  initialSelectedCode,
+  onSignIn,
+  onNotify,
+}: StatsTabProps) {
+  const ownExams = useMemo(
+    () => (user ? cloudExams.filter((e) => e.ownerId === user.uid) : []),
+    [cloudExams, user],
+  );
+  const [selectedCode, setSelectedCode] = useState<string>(
+    initialSelectedCode || ownExams[0]?.code || '',
+  );
   const [submissions, setSubmissions] = useState<SubmissionRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [confirmDeleteUid, setConfirmDeleteUid] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!selectedCode && cloudExams[0]?.code) {
-      setSelectedCode(cloudExams[0].code);
-    } else if (selectedCode && cloudExams.length > 0 && !cloudExams.some((e) => e.code === selectedCode)) {
-      setSelectedCode(cloudExams[0].code);
+    if (initialSelectedCode && ownExams.some((e) => e.code === initialSelectedCode)) {
+      setSelectedCode(initialSelectedCode);
     }
-  }, [cloudExams, selectedCode]);
+  }, [initialSelectedCode, ownExams]);
+
+  useEffect(() => {
+    if (ownExams.length === 0) {
+      setSelectedCode('');
+      setSubmissions([]);
+    } else if (!selectedCode || !ownExams.some((e) => e.code === selectedCode)) {
+      setSelectedCode(ownExams[0].code);
+    }
+  }, [ownExams, selectedCode]);
 
   const activeExam = useMemo(
-    () => cloudExams.find((e) => e.code === selectedCode) || cloudExams[0] || null,
-    [cloudExams, selectedCode],
+    () => ownExams.find((e) => e.code === selectedCode) || ownExams[0] || null,
+    [ownExams, selectedCode],
   );
 
   const loadSubs = async (code: string) => {
@@ -145,7 +165,7 @@ export function StatsTab({ user, cloudExams, onSignIn, onNotify }: StatsTabProps
             onChange={(e) => setSelectedCode(e.target.value)}
             className="px-3.5 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-[#fafcfb] dark:bg-[#121a17] text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#14503c] dark:focus:ring-[#8fd3b6]"
           >
-            {cloudExams.map((ex) => (
+            {ownExams.map((ex) => (
               <option key={ex.code} value={ex.code}>
                 {ex.name} ({ex.code})
               </option>

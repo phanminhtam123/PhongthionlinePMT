@@ -81,20 +81,27 @@ export function WebLinkExporter({
   const [savingCloud, setSavingCloud] = useState(false);
   const [confirmDeleteCode, setConfirmDeleteCode] = useState<string | null>(null);
 
-  // Sync selectedSource when draft gets a newly saved code
+  const ownExams = useMemo(
+    () => (user ? cloudExams.filter((e) => e.ownerId === user.uid) : []),
+    [cloudExams, user],
+  );
+
+  // Sync selectedSource when draft gets a newly saved code or when account changes
   useEffect(() => {
-    if (draft.code && cloudExams.some((e) => e.code === draft.code)) {
+    if (draft.code && ownExams.some((e) => e.code === draft.code)) {
       setSelectedSource(draft.code);
+    } else if (selectedSource !== '__draft__' && !ownExams.some((e) => e.code === selectedSource)) {
+      setSelectedSource('__draft__');
     }
-  }, [draft.code, cloudExams]);
+  }, [draft.code, ownExams, selectedSource]);
 
   const activeExam: ExamDraft = useMemo(() => {
     if (selectedSource !== '__draft__') {
-      const found = cloudExams.find((e) => e.code === selectedSource);
+      const found = ownExams.find((e) => e.code === selectedSource);
       if (found) return found;
     }
     return draft;
-  }, [selectedSource, cloudExams, draft]);
+  }, [selectedSource, ownExams, draft]);
 
   const activeAudit = useMemo(() => auditExam(activeExam), [activeExam]);
   const activeQuestions: ParsedQuestion[] = activeAudit.questions;
@@ -107,7 +114,7 @@ export function WebLinkExporter({
   }, [isDraftSelected, activeQuestions, verifiedMap]);
 
   const isSavedOnCloud = Boolean(
-    activeExam.code && cloudExams.some((e) => e.code === activeExam.code),
+    activeExam.code && ownExams.some((e) => e.code === activeExam.code),
   );
 
   const onlineUrl = useMemo(() => {
@@ -212,7 +219,7 @@ export function WebLinkExporter({
 
   const selectedCloudRecord =
     selectedSource !== '__draft__'
-      ? cloudExams.find((e) => e.code === selectedSource)
+      ? ownExams.find((e) => e.code === selectedSource)
       : undefined;
 
   return (
@@ -231,7 +238,7 @@ export function WebLinkExporter({
 
           <div className="w-full lg:w-80">
             <label className="block text-xs font-semibold text-[#4a5d54] dark:text-[#a2b5ab] mb-1.5">
-              Chọn đề thi cần xuất
+              Chọn đề thi cần xuất (chỉ đề của bạn)
             </label>
             <select
               value={selectedSource}
@@ -241,7 +248,7 @@ export function WebLinkExporter({
               <option value="__draft__">
                 Bản đang soạn: {draft.name || 'Chưa đặt tên'} ({draftQuestions.length} câu)
               </option>
-              {cloudExams.map((ex) => (
+              {ownExams.map((ex) => (
                 <option key={ex.code} value={ex.code}>
                   {ex.name} — Mã {ex.code} ({ex.questionCount} câu)
                 </option>
@@ -756,11 +763,18 @@ export function WebLinkExporter({
       {/* Saved Cloud Exams List */}
       <section className="space-y-4">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-lg font-bold text-[#17231e] dark:text-[#e6eee9]">
-            Danh sách đề thi đã lưu trực tuyến
-          </h2>
+          <div>
+            <h2 className="text-lg font-bold text-[#17231e] dark:text-[#e6eee9]">
+              Kho đề thi riêng đã lưu trực tuyến
+            </h2>
+            {user?.email && (
+              <p className="text-xs text-[#546960] dark:text-[#98aea3]">
+                Chỉ hiển thị các đề do tài khoản <strong>{user.email}</strong> tạo ra.
+              </p>
+            )}
+          </div>
           <span className="text-xs text-[#546960] dark:text-[#98aea3] tabular-nums">
-            {cloudExams.length} đề thi
+            {ownExams.length} đề thi
           </span>
         </div>
 
@@ -781,13 +795,13 @@ export function WebLinkExporter({
           <div className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-6 text-sm text-[#546960] dark:text-[#98aea3]">
             Đang tải danh sách kỳ thi…
           </div>
-        ) : cloudExams.length === 0 ? (
+        ) : ownExams.length === 0 ? (
           <div className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-6 text-sm text-[#546960] dark:text-[#98aea3]">
-            Chưa có kỳ thi nào được lưu trên đám mây. Hãy bấm “Lưu đề &amp; tạo link thi trực tuyến” ở trên hoặc tại tab Thông tin đề.
+            Tài khoản này chưa có kỳ thi nào được lưu trên đám mây. Hãy bấm “Lưu đề &amp; tạo link thi trực tuyến” ở trên hoặc upload hàng loạt tại mục Kho đề của tôi.
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {cloudExams.map((item) => {
+            {ownExams.map((item) => {
               const link = buildOnlineExamUrl(item.code, baseUrl);
               const isSelected = selectedSource === item.code;
               return (
