@@ -24,12 +24,52 @@ service cloud.firestore {
       return code is string && code.size() >= 4 && code.size() <= 32 && code.matches('^[a-z0-9_\\-]+$');
     }
 
+    function isValidEmail(email) {
+      return email is string
+        && email.size() >= 5
+        && email.size() <= 120
+        && email.matches('^[a-z0-9._%+\\-]+@[a-z0-9.\\-]+\\.[a-z]{2,}$');
+    }
+
+    function isValidPhone(phone) {
+      return phone is string
+        && phone.size() >= 9
+        && phone.size() <= 11
+        && phone.matches('^0[0-9]{8,10}$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
 
     function existing() {
       return resource.data;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser()
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'phanminhtamc3chilang@gmail.com';
+    }
+
+    function isApprovedTeacher() {
+      return isAdmin()
+        || (
+          isVerifiedUser()
+          && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'teacher'
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.verifiedTeacher == true
+        );
+    }
+
+    function matchesTeacherAllowlist(phone) {
+      return isVerifiedUser()
+        && request.auth.token.email is string
+        && isValidEmail(request.auth.token.email.lower())
+        && isValidPhone(phone)
+        && exists(/databases/$(database)/documents/teacherAllowlist/$(request.auth.token.email.lower()))
+        && get(/databases/$(database)/documents/teacherAllowlist/$(request.auth.token.email.lower())).data.active == true
+        && get(/databases/$(database)/documents/teacherAllowlist/$(request.auth.token.email.lower())).data.phone == phone;
     }
 
     function isExamOwner(examCode) {
@@ -39,6 +79,47 @@ service cloud.firestore {
     }
 
     // --- Validation Blueprints ---
+    function isValidUserProfile(data) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'phone',
+          'role', 'verifiedTeacher', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'phone',
+          'role', 'verifiedTeacher', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && isValidEmail(data.email)
+        && request.auth.token.email is string
+        && data.email == request.auth.token.email.lower()
+        && data.displayName is string && data.displayName.size() <= 100
+        && data.phone is string && (data.phone == '' || isValidPhone(data.phone))
+        && data.role is string && data.role in ['student', 'teacher', 'admin']
+        && data.verifiedTeacher is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTeacherAllowlist(data) {
+      return data.keys().hasAll([
+          'email', 'phone', 'fullName', 'school',
+          'active', 'grantedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'email', 'phone', 'fullName', 'school',
+          'active', 'grantedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidEmail(data.email)
+        && isValidPhone(data.phone)
+        && data.fullName is string && data.fullName.size() <= 100
+        && data.school is string && data.school.size() <= 120
+        && data.active is bool
+        && data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidExamKey(data) {
       return data.keys().hasAll([
           'code', 'ownerId', 'name', 'school', 'cls',
@@ -112,23 +193,117 @@ service cloud.firestore {
         && data.submittedAt is timestamp;
     }
 
+    // --- Collection: /users/{uid} (User Profiles & Role Assignments) ---
+    match /users/{uid} {
+      allow get: if isVerifiedUser()
+        && isValidId(uid)
+        && (request.auth.uid == uid || isAdmin());
+
+      allow list: if isAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(uid)
+        && uid == request.auth.uid
+        && isValidUserProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().role == 'student' && incoming().verifiedTeacher == false)
+          || (
+            incoming().role == 'teacher'
+            && incoming().verifiedTeacher == true
+            && (isAdmin() || matchesTeacherAllowlist(incoming().phone))
+          )
+          || (
+            incoming().role == 'admin'
+            && incoming().verifiedTeacher == true
+            && isAdmin()
+          )
+        );
+
+      allow update: if isVerifiedUser()
+        && isValidId(uid)
+        && uid == request.auth.uid
+        && isValidUserProfile(incoming())
+        && existing().uid == request.auth.uid
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+            && incoming().role == existing().role
+            && incoming().verifiedTeacher == existing().verifiedTeacher
+            && incoming().phone == existing().phone
+          )
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'phone', 'role', 'verifiedTeacher', 'updatedAt'
+            ])
+            && (
+              (
+                incoming().role == 'teacher'
+                && incoming().verifiedTeacher == true
+                && matchesTeacherAllowlist(incoming().phone)
+              )
+              || (
+                incoming().role == 'admin'
+                && incoming().verifiedTeacher == true
+                && isAdmin()
+              )
+            )
+          )
+        );
+
+      allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    // --- Collection: /teacherAllowlist/{emailKey} (Admin-Managed Pre-Approved Teachers) ---
+    match /teacherAllowlist/{emailKey} {
+      allow get: if isAdmin() && isValidEmail(emailKey);
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidEmail(emailKey)
+        && isValidTeacherAllowlist(incoming())
+        && incoming().email == emailKey
+        && incoming().grantedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidEmail(emailKey)
+        && isValidTeacherAllowlist(incoming())
+        && incoming().email == existing().email
+        && incoming().email == emailKey
+        && incoming().grantedBy == existing().grantedBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'phone', 'fullName', 'school', 'active', 'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidEmail(emailKey);
+    }
+
     // --- Collection: /keys/{examCode} (Private Teacher Exam Keys & Sources) ---
     match /keys/{examCode} {
-      allow get: if isVerifiedUser()
+      allow get: if isApprovedTeacher()
         && isValidExamCode(examCode)
         && existing().ownerId == request.auth.uid;
 
-      allow list: if isVerifiedUser()
+      allow list: if isApprovedTeacher()
         && existing().ownerId == request.auth.uid;
 
-      allow create: if isVerifiedUser()
+      allow create: if isApprovedTeacher()
         && isValidExamCode(examCode)
         && isValidExamKey(incoming())
         && incoming().code == examCode
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
-      allow update: if isVerifiedUser()
+      allow update: if isApprovedTeacher()
         && isValidExamCode(examCode)
         && isValidExamKey(incoming())
         && existing().ownerId == request.auth.uid
@@ -140,7 +315,7 @@ service cloud.firestore {
           'name', 'school', 'cls', 'minutes', 'show', 'src', 'questionCount', 'updatedAt'
         ]);
 
-      allow delete: if isVerifiedUser()
+      allow delete: if isApprovedTeacher()
         && isValidExamCode(examCode)
         && existing().ownerId == request.auth.uid;
     }
@@ -150,18 +325,18 @@ service cloud.firestore {
       // Students with an exact web link (?de=<examCode>) can load the exam directly.
       allow get: if isValidExamCode(examCode);
 
-      // Listing exams is strictly restricted to the verified owner.
-      allow list: if isVerifiedUser()
+      // Listing exams is strictly restricted to verified teachers owning them.
+      allow list: if isApprovedTeacher()
         && existing().ownerId == request.auth.uid;
 
-      allow create: if isVerifiedUser()
+      allow create: if isApprovedTeacher()
         && isValidExamCode(examCode)
         && isValidPublishedExam(incoming())
         && incoming().code == examCode
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
-      allow update: if isVerifiedUser()
+      allow update: if isApprovedTeacher()
         && isValidExamCode(examCode)
         && isValidPublishedExam(incoming())
         && existing().ownerId == request.auth.uid
@@ -173,7 +348,7 @@ service cloud.firestore {
           'name', 'school', 'cls', 'minutes', 'show', 'qs', 'ans', 'updatedAt'
         ]);
 
-      allow delete: if isVerifiedUser()
+      allow delete: if isApprovedTeacher()
         && isValidExamCode(examCode)
         && existing().ownerId == request.auth.uid;
 

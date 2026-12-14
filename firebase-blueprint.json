@@ -1,5 +1,115 @@
 {
   "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account profile storing explicit role (student, teacher, or admin) and verified teacher phone activation.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 120,
+          "pattern": "^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 100
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 11,
+          "pattern": "^(|0[0-9]{8,10})$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["student", "teacher", "admin"]
+        },
+        "verifiedTeacher": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "phone",
+        "role",
+        "verifiedTeacher",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TeacherAllowlist": {
+      "title": "TeacherAllowlist",
+      "description": "Admin-managed registry of pre-approved teacher Gmail and phone number pairs allowed to activate full teacher features on first login.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 120,
+          "pattern": "^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$"
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 9,
+          "maxLength": 11,
+          "pattern": "^0[0-9]{8,10}$"
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 100
+        },
+        "school": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "grantedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "email",
+        "phone",
+        "fullName",
+        "school",
+        "active",
+        "grantedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
     "ExamKey": {
       "title": "ExamKey",
       "description": "Private teacher copy of a math exam containing full LaTeX source and answer keys.",
@@ -190,13 +300,21 @@
     }
   },
   "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Authenticated user role profile (student, verified teacher, or admin); readable only by owner or admin."
+    },
+    "/teacherAllowlist/{emailKey}": {
+      "schema": { "$ref": "#/entities/TeacherAllowlist" },
+      "description": "Admin-only allowlist of pre-approved teacher email and phone number pairs verified server-side on first teacher login."
+    },
     "/keys/{examCode}": {
       "schema": { "$ref": "#/entities/ExamKey" },
-      "description": "Private teacher exam sources and answer keys, strictly scoped to ownerId."
+      "description": "Private teacher exam sources and answer keys, strictly scoped to verified teacher ownerId."
     },
     "/exams/{examCode}": {
       "schema": { "$ref": "#/entities/PublishedExam" },
-      "description": "Published exams readable by exact examCode via web link, writable only by ownerId."
+      "description": "Published exams readable by exact examCode via web link, writable only by verified teacher ownerId."
     },
     "/exams/{examCode}/submissions/{studentUid}": {
       "schema": { "$ref": "#/entities/Submission" },

@@ -32,7 +32,11 @@ import {
   type ParsedQuestion,
   type PublishedExam,
   type SubmissionRecord,
+  type TeacherAllowlistEntry,
+  type UserProfile,
 } from '../types/exam';
+
+export const ADMIN_EMAIL = 'phanminhtamc3chilang@gmail.com';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
@@ -131,6 +135,323 @@ export async function logoutUser(): Promise<void> {
 
 function clampString(val: string, max: number): string {
   return String(val ?? '').trim().slice(0, max);
+}
+
+export function normalizeEmail(raw: string): string {
+  return String(raw ?? '').trim().toLowerCase().slice(0, FIELD_LIMITS.EMAIL_MAX);
+}
+
+export function normalizeVietnamPhone(raw: string): string {
+  const digits = String(raw ?? '').replace(/[^0-9+]/g, '');
+  if (!digits) return '';
+  let normalized = digits;
+  if (normalized.startsWith('+84')) {
+    normalized = '0' + normalized.slice(3);
+  } else if (normalized.startsWith('84') && normalized.length >= 10) {
+    normalized = '0' + normalized.slice(2);
+  }
+  return normalized.replace(/[^0-9]/g, '').slice(0, FIELD_LIMITS.PHONE_MAX);
+}
+
+export function isAdminEmail(email?: string | null): boolean {
+  return normalizeEmail(email || '') === ADMIN_EMAIL;
+}
+
+export async function fetchUserProfile(uid: string): Promise<UserProfile | null> {
+  const path = `users/${uid}`;
+  try {
+    const snap = await getDoc(doc(db, 'users', uid));
+    if (!snap.exists()) return null;
+    return snap.data() as UserProfile;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function ensureAdminProfile(user: User): Promise<UserProfile> {
+  const email = normalizeEmail(user.email || '');
+  const displayName = clampString(user.displayName || 'Quản trị viên', FIELD_LIMITS.FULLNAME_MAX);
+  const userRef = doc(db, 'users', user.uid);
+  const path = `users/${user.uid}`;
+
+  const existing = await fetchUserProfile(user.uid);
+  if (existing && existing.role === 'admin' && existing.verifiedTeacher) {
+    return existing;
+  }
+
+  try {
+    if (existing) {
+      await updateDoc(userRef, {
+        displayName,
+        phone: existing.phone || '',
+        role: 'admin',
+        verifiedTeacher: true,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(userRef, {
+        uid: user.uid,
+        email,
+        displayName,
+        phone: '',
+        role: 'admin',
+        verifiedTeacher: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, existing ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+
+  return {
+    uid: user.uid,
+    email,
+    displayName,
+    phone: existing?.phone || '',
+    role: 'admin',
+    verifiedTeacher: true,
+  };
+}
+
+export async function ensureStudentProfile(user: User): Promise<UserProfile> {
+  if (!user.emailVerified) {
+    throw new Error('Tài khoản Google chưa xác thực email.');
+  }
+  if (isAdminEmail(user.email)) {
+    return ensureAdminProfile(user);
+  }
+
+  const existing = await fetchUserProfile(user.uid);
+  if (existing) {
+    return existing;
+  }
+
+  const email = normalizeEmail(user.email || '');
+  const displayName = clampString(user.displayName || 'Học sinh', FIELD_LIMITS.FULLNAME_MAX);
+  const userRef = doc(db, 'users', user.uid);
+  const path = `users/${user.uid}`;
+
+  try {
+    await setDoc(userRef, {
+      uid: user.uid,
+      email,
+      displayName,
+      phone: '',
+      role: 'student',
+      verifiedTeacher: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+
+  return {
+    uid: user.uid,
+    email,
+    displayName,
+    phone: '',
+    role: 'student',
+    verifiedTeacher: false,
+  };
+}
+
+export interface TeacherActivationResult {
+  status: 'verified' | 'invalid_phone' | 'not_authorized';
+  profile?: UserProfile;
+  message?: string;
+}
+
+export async function activateTeacherWithPhone(
+  user: User,
+  phoneInput: string,
+): Promise<TeacherActivationResult> {
+  if (!user.emailVerified) {
+    return {
+      status: 'not_authorized',
+      message: 'Tài khoản Google chưa xác thực email.',
+    };
+  }
+
+  if (isAdminEmail(user.email)) {
+    const adminProfile = await ensureAdminProfile(user);
+    return { status: 'verified', profile: adminProfile };
+  }
+
+  const existing = await fetchUserProfile(user.uid);
+  if (existing && (existing.role === 'teacher' || existing.role === 'admin') && existing.verifiedTeacher) {
+    return { status: 'verified', profile: existing };
+  }
+
+  const normalizedPhone = normalizeVietnamPhone(phoneInput);
+  if (!FIELD_LIMITS.PHONE_PATTERN.test(normalizedPhone)) {
+    return {
+      status: 'invalid_phone',
+      message: 'Số điện thoại không hợp lệ (nhập 9–11 chữ số, bắt đầu bằng 0, ví dụ 0912345678).',
+    };
+  }
+
+  const email = normalizeEmail(user.email || '');
+  const displayName = clampString(user.displayName || 'Giáo viên', FIELD_LIMITS.FULLNAME_MAX);
+  const userRef = doc(db, 'users', user.uid);
+
+  try {
+    if (existing) {
+      await updateDoc(userRef, {
+        displayName,
+        phone: normalizedPhone,
+        role: 'teacher',
+        verifiedTeacher: true,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(userRef, {
+        uid: user.uid,
+        email,
+        displayName,
+        phone: normalizedPhone,
+        role: 'teacher',
+        verifiedTeacher: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    return {
+      status: 'verified',
+      profile: {
+        uid: user.uid,
+        email,
+        displayName,
+        phone: normalizedPhone,
+        role: 'teacher',
+        verifiedTeacher: true,
+      },
+    };
+  } catch (error) {
+    const msg = error instanceof Error ? error.message.toLowerCase() : '';
+    const code = (error as { code?: string })?.code || '';
+    if (code === 'permission-denied' || msg.includes('permission') || msg.includes('insufficient')) {
+      return {
+        status: 'not_authorized',
+        message:
+          'Email Google hoặc SĐT chưa khớp với danh sách Giáo viên đã được cấp quyền (hoặc tài khoản đang tạm khóa). Hãy kiểm tra lại SĐT hoặc liên hệ quản trị viên.',
+      };
+    }
+    handleFirestoreError(error, existing ? OperationType.UPDATE : OperationType.CREATE, `users/${user.uid}`);
+  }
+}
+
+export async function listTeacherAllowlist(): Promise<TeacherAllowlistEntry[]> {
+  const path = 'teacherAllowlist';
+  try {
+    const q = query(collection(db, path), limit(200));
+    const snap = await getDocs(q);
+    const items = snap.docs.map((d) => d.data() as TeacherAllowlistEntry);
+    return items.sort((a, b) => {
+      const ta = a.updatedAt?.toMillis?.() ?? 0;
+      const tb = b.updatedAt?.toMillis?.() ?? 0;
+      return tb - ta;
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function grantTeacherAccess(input: {
+  email: string;
+  phone: string;
+  fullName?: string;
+  school?: string;
+  active?: boolean;
+}): Promise<TeacherAllowlistEntry> {
+  const user = auth.currentUser;
+  if (!user || !isAdminEmail(user.email)) {
+    throw new Error('Chỉ quản trị viên mới có quyền cấp tài khoản Giáo viên.');
+  }
+
+  const email = normalizeEmail(input.email);
+  if (!FIELD_LIMITS.EMAIL_PATTERN.test(email)) {
+    throw new Error('Email Gmail giáo viên không hợp lệ.');
+  }
+
+  const phone = normalizeVietnamPhone(input.phone);
+  if (!FIELD_LIMITS.PHONE_PATTERN.test(phone)) {
+    throw new Error('Số điện thoại giáo viên không hợp lệ (9–11 chữ số, bắt đầu bằng 0).');
+  }
+
+  const fullName = clampString(input.fullName || '', FIELD_LIMITS.FULLNAME_MAX);
+  const school = clampString(input.school || '', FIELD_LIMITS.SCHOOL_MAX);
+  const active = input.active !== false;
+
+  const ref = doc(db, 'teacherAllowlist', email);
+  const path = `teacherAllowlist/${email}`;
+
+  let existsAlready = false;
+  try {
+    const snap = await getDoc(ref);
+    existsAlready = snap.exists();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  try {
+    if (existsAlready) {
+      await updateDoc(ref, {
+        phone,
+        fullName,
+        school,
+        active,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        email,
+        phone,
+        fullName,
+        school,
+        active,
+        grantedBy: user.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, existsAlready ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+
+  return {
+    email,
+    phone,
+    fullName,
+    school,
+    active,
+    grantedBy: user.uid,
+  };
+}
+
+export async function toggleTeacherAllowlistActive(emailRaw: string, active: boolean): Promise<void> {
+  const email = normalizeEmail(emailRaw);
+  const path = `teacherAllowlist/${email}`;
+  try {
+    await updateDoc(doc(db, 'teacherAllowlist', email), {
+      active,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function revokeTeacherAllowlist(emailRaw: string): Promise<void> {
+  const email = normalizeEmail(emailRaw);
+  const path = `teacherAllowlist/${email}`;
+  try {
+    await deleteDoc(doc(db, 'teacherAllowlist', email));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
 }
 
 function generateExamCode(): string {

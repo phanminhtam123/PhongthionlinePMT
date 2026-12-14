@@ -1,14 +1,20 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { LogIn, LogOut, Moon, Sun } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { LogIn, LogOut, Moon, ShieldCheck, Sun } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type {
   ExamDraft,
   ExamKeyRecord,
   FileImportSummary,
   PortableExamPayload,
+  UserProfile,
 } from './types/exam';
 import {
+  activateTeacherWithPhone,
   deleteExamFromCloud,
+  ensureAdminProfile,
+  ensureStudentProfile,
+  fetchUserProfile,
+  isAdminEmail,
   listTeacherExams,
   loginWithGoogle,
   logoutUser,
@@ -28,6 +34,8 @@ import { ExamAuditTab, questionFingerprint } from './components/ExamAuditTab';
 import { WebLinkExporter } from './components/WebLinkExporter';
 import { StatsTab } from './components/StatsTab';
 import { StudentExamView } from './components/StudentExamView';
+import { RolePortalView } from './components/RolePortalView';
+import { TeacherAccessManagerModal } from './components/TeacherAccessManagerModal';
 
 type TeacherTab = 0 | 1 | 2 | 3 | 4;
 
@@ -74,12 +82,36 @@ function createInitialDraft(): ExamDraft {
   };
 }
 
+function formatGoogleAuthError(err: unknown): string | null {
+  const code = (err as { code?: string })?.code || '';
+  const msg = err instanceof Error ? err.message : '';
+  if (code === 'auth/popup-closed-by-user' || msg.includes('popup-closed-by-user')) {
+    return null;
+  }
+  if (code === 'auth/unauthorized-domain') {
+    return 'Tên miền hiện tại chưa được cấp quyền đăng nhập Firebase Auth.';
+  }
+  if (code === 'auth/popup-blocked') {
+    return 'Trình duyệt đã chặn cửa sổ đăng nhập. Hãy cho phép popup hoặc mở link bằng Chrome / Safari.';
+  }
+  return 'Không đăng nhập được (nếu đang mở trong Zalo/Messenger, hãy chọn "Mở bằng trình duyệt Chrome/Safari").';
+}
+
 export default function App() {
   const [route, setRoute] = useState<RouteState>(() => parseCurrentRoute());
   const [openedFromTeacher, setOpenedFromTeacher] = useState(false);
   const [tab, setTab] = useState<TeacherTab>(0);
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [profileLoading, setProfileLoading] = useState(false);
+  const [pendingTeacherVerify, setPendingTeacherVerify] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [verifyError, setVerifyError] = useState('');
+  const [accessManagerOpen, setAccessManagerOpen] = useState(false);
+
+  const handlingExplicitLoginRef = useRef(false);
+
   const [draft, setDraft] = useState<ExamDraft>(() => createInitialDraft());
   const [lastImport, setLastImport] = useState<FileImportSummary | null>(null);
   const [verifiedMap, setVerifiedMap] = useState<Record<number, string>>({});
@@ -173,13 +205,60 @@ export default function App() {
     };
   }, []);
 
-  // Auth subscription
+  // Auth subscription & automatic role profile restoration
   useEffect(() => {
-    return subscribeAuth((u) => {
+    return subscribeAuth(async (u) => {
       setUser(u);
       setAuthReady(true);
+
+      if (!u) {
+        setUserProfile(null);
+        setPendingTeacherVerify(false);
+        setVerifyError('');
+        setProfileLoading(false);
+        return;
+      }
+
+      if (handlingExplicitLoginRef.current) {
+        return;
+      }
+
+      setProfileLoading(true);
+      try {
+        if (isAdminEmail(u.email)) {
+          const adminProf = await ensureAdminProfile(u);
+          setUserProfile(adminProf);
+          setPendingTeacherVerify(false);
+        } else {
+          const existing = await fetchUserProfile(u.uid);
+          if (existing) {
+            setUserProfile(existing);
+            setPendingTeacherVerify(false);
+          } else if (parseCurrentRoute().view !== 'teacher') {
+            const studentProf = await ensureStudentProfile(u);
+            setUserProfile(studentProf);
+            setPendingTeacherVerify(false);
+          } else {
+            // Existing Google session without role profile yet -> prompt first-time verification or student choice
+            setUserProfile(null);
+            setPendingTeacherVerify(true);
+          }
+        }
+      } catch {
+        setUserProfile(null);
+      } finally {
+        setProfileLoading(false);
+      }
     });
   }, []);
+
+  const isVerifiedTeacher = Boolean(
+    user &&
+      userProfile &&
+      (userProfile.role === 'admin' ||
+        (userProfile.role === 'teacher' && userProfile.verifiedTeacher)),
+  );
+  const isAdmin = Boolean(user && userProfile?.role === 'admin');
 
   const refreshCloudExams = useCallback(
     async (uid: string) => {
@@ -200,38 +279,148 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (authReady && user) {
+    if (authReady && user && isVerifiedTeacher) {
       refreshCloudExams(user.uid);
-    } else if (authReady && !user) {
+    } else if (authReady) {
       setCloudExams([]);
     }
-  }, [authReady, user, refreshCloudExams]);
+  }, [authReady, user, isVerifiedTeacher, refreshCloudExams]);
 
   const draftAudit = useMemo(() => auditExam(draft), [draft]);
 
-  const handleSignIn = async () => {
+  // Explicit Teacher Login (Google + first-time Email & SĐT verification)
+  const handleLoginAsTeacher = async (phoneInput: string) => {
+    setVerifyError('');
+    setAuthBusy(true);
+    handlingExplicitLoginRef.current = true;
     try {
-      await loginWithGoogle();
-      notify('Đã đăng nhập tài khoản Google.');
-    } catch (err) {
-      const code = (err as { code?: string })?.code || '';
-      const msg = err instanceof Error ? err.message : '';
-      if (code === 'auth/popup-closed-by-user' || msg.includes('popup-closed-by-user')) {
+      const signedInUser = await loginWithGoogle();
+      setUser(signedInUser);
+
+      if (isAdminEmail(signedInUser.email)) {
+        const adminProf = await ensureAdminProfile(signedInUser);
+        setUserProfile(adminProf);
+        setPendingTeacherVerify(false);
+        notify('Đã đăng nhập với vai trò Quản trị viên (Giáo viên toàn quyền).');
         return;
       }
-      if (code === 'auth/unauthorized-domain') {
-        notify('Tên miền hiện tại chưa được cấp quyền đăng nhập Firebase Auth.');
-      } else if (code === 'auth/popup-blocked') {
-        notify('Trình duyệt đã chặn cửa sổ đăng nhập. Hãy cho phép popup hoặc mở link bằng Chrome / Safari.');
-      } else {
-        notify('Không đăng nhập được (nếu đang mở trong Zalo/Messenger, hãy chọn "Mở bằng trình duyệt Chrome/Safari").');
+
+      const existing = await fetchUserProfile(signedInUser.uid);
+      if (existing && (existing.role === 'teacher' || existing.role === 'admin') && existing.verifiedTeacher) {
+        setUserProfile(existing);
+        setPendingTeacherVerify(false);
+        notify('Đã đăng nhập thành công với vai trò Giáo viên.');
+        return;
       }
+
+      // First-time Teacher activation
+      if (!phoneInput.trim()) {
+        setUserProfile(existing);
+        setPendingTeacherVerify(true);
+        setVerifyError('');
+        notify('Vui lòng nhập SĐT giáo viên đã được cấp quyền để hoàn tất kích hoạt lần đầu.');
+        return;
+      }
+
+      const result = await activateTeacherWithPhone(signedInUser, phoneInput);
+      if (result.status === 'verified' && result.profile) {
+        setUserProfile(result.profile);
+        setPendingTeacherVerify(false);
+        setVerifyError('');
+        notify('Kích hoạt Giáo viên thành công! Bạn đã có toàn bộ chức năng.');
+      } else {
+        setUserProfile(existing);
+        setPendingTeacherVerify(true);
+        setVerifyError(result.message || 'Không thể xác thực thông tin Giáo viên.');
+      }
+    } catch (err) {
+      const friendly = formatGoogleAuthError(err);
+      if (friendly) {
+        setVerifyError(friendly);
+        notify(friendly);
+      }
+    } finally {
+      handlingExplicitLoginRef.current = false;
+      setAuthBusy(false);
+      setProfileLoading(false);
+    }
+  };
+
+  // Complete first-time Teacher verification after already signed in with Google
+  const handleVerifyTeacherPhone = async (phoneInput: string) => {
+    if (!user) return;
+    setVerifyError('');
+    setAuthBusy(true);
+    try {
+      const result = await activateTeacherWithPhone(user, phoneInput);
+      if (result.status === 'verified' && result.profile) {
+        setUserProfile(result.profile);
+        setPendingTeacherVerify(false);
+        setVerifyError('');
+        notify('Xác thực Giáo viên thành công! Toàn bộ chức năng đã được mở.');
+      } else {
+        setVerifyError(result.message || 'Email hoặc SĐT chưa khớp với danh sách đã cấp quyền.');
+      }
+    } catch (err) {
+      setVerifyError(err instanceof Error ? err.message : 'Không thể xác thực lúc này.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  // Explicit Student Login (from Role Portal or Student Exam Link)
+  const handleLoginAsStudent = async () => {
+    setVerifyError('');
+    setAuthBusy(true);
+    handlingExplicitLoginRef.current = true;
+    try {
+      const signedInUser = await loginWithGoogle();
+      setUser(signedInUser);
+      const prof = await ensureStudentProfile(signedInUser);
+      setUserProfile(prof);
+      setPendingTeacherVerify(false);
+      if (prof.role === 'teacher' || prof.role === 'admin') {
+        notify('Đã đăng nhập tài khoản Giáo viên.');
+      } else {
+        notify('Đã đăng nhập với vai trò Học sinh.');
+      }
+    } catch (err) {
+      const friendly = formatGoogleAuthError(err);
+      if (friendly) {
+        setVerifyError(friendly);
+        notify(friendly);
+      }
+    } finally {
+      handlingExplicitLoginRef.current = false;
+      setAuthBusy(false);
+      setProfileLoading(false);
+    }
+  };
+
+  // Switch a currently signed-in unverified user to Student role
+  const handleSwitchToStudentRole = async () => {
+    if (!user) return;
+    setVerifyError('');
+    setAuthBusy(true);
+    try {
+      const prof = await ensureStudentProfile(user);
+      setUserProfile(prof);
+      setPendingTeacherVerify(false);
+      notify('Đã chuyển sang vai trò Học sinh.');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Không thể chuyển vai trò.');
+    } finally {
+      setAuthBusy(false);
     }
   };
 
   const handleSignOut = async () => {
     try {
       await logoutUser();
+      setUserProfile(null);
+      setPendingTeacherVerify(false);
+      setVerifyError('');
+      setAccessManagerOpen(false);
       notify('Đã đăng xuất.');
     } catch {
       notify('Không thể đăng xuất lúc này.');
@@ -250,9 +439,8 @@ export default function App() {
       return null;
     }
 
-    if (!user) {
-      notify('Hãy đăng nhập Google để lưu đề lên đám mây, hoặc xuất Link web độc lập ngay ở tab Xuất link web.');
-      setTab(3);
+    if (!user || !isVerifiedTeacher) {
+      notify('Chỉ tài khoản Giáo viên đã xác thực mới có thể lưu đề lên đám mây.');
       return null;
     }
 
@@ -272,7 +460,7 @@ export default function App() {
   };
 
   const handleDeleteCloudExam = async (code: string) => {
-    if (!user) return;
+    if (!user || !isVerifiedTeacher) return;
     try {
       await deleteExamFromCloud(code);
       if (draft.code === code) {
@@ -303,6 +491,21 @@ export default function App() {
     } catch {
       notify('Đường dẫn đề thi không hợp lệ.');
     }
+  };
+
+  const handleEnterExamCode = (rawInput: string) => {
+    const trimmed = rawInput.trim();
+    if (!trimmed) return;
+    if (trimmed.includes('#web=') || trimmed.includes('?de=') || trimmed.includes('#de-')) {
+      navigateToExamUrl(trimmed, false);
+      return;
+    }
+    const cleanCode = trimmed.toLowerCase().replace(/[^a-z0-9_-]/g, '');
+    if (cleanCode.length < 4) {
+      notify('Mã đề thi không hợp lệ (tối thiểu 4 ký tự).');
+      return;
+    }
+    navigateToExamUrl(`${window.location.pathname}?de=${encodeURIComponent(cleanCode)}`, false);
   };
 
   const jumpToEditorLine = (line: number) => {
@@ -349,15 +552,27 @@ export default function App() {
   ];
 
   const isStudentRoute = route.view !== 'teacher';
-  const showTeacherBackButton = isStudentRoute && openedFromTeacher;
+  const showTeacherStudio = route.view === 'teacher' && isVerifiedTeacher;
+  const showTeacherBackButton = isStudentRoute && openedFromTeacher && isVerifiedTeacher;
   const showAuthControl = route.view !== 'student_portable';
+
+  const roleLabel =
+    userProfile?.role === 'admin'
+      ? 'Quản trị · GV'
+      : userProfile?.role === 'teacher' && userProfile.verifiedTeacher
+        ? 'Giáo viên'
+        : userProfile?.role === 'student'
+          ? 'Học sinh'
+          : isStudentRoute
+            ? 'Học sinh'
+            : 'Chờ xác thực';
 
   return (
     <div className="min-h-screen flex flex-col bg-[#f3f6f4] dark:bg-[#101714] text-[#17231e] dark:text-[#e6eee9]">
       {/* Strict 3-zone Top Bar Contract */}
       <header className="bg-[#14503c] text-white border-b-4 border-[#f2c14e]">
-        <div className="max-w-6xl mx-auto px-5 h-16 flex items-center justify-between gap-8">
-          {/* Zone 1: Single-element Brand Wordmark (non-navigable in strict student exam mode) */}
+        <div className="max-w-6xl mx-auto px-5 h-16 flex items-center justify-between gap-6">
+          {/* Zone 1: Brand Wordmark (non-navigable in strict student exam mode) */}
           {!isStudentRoute || showTeacherBackButton ? (
             <button
               type="button"
@@ -372,15 +587,15 @@ export default function App() {
             </span>
           )}
 
-          {/* Zone 2: Navigation (Teacher studio only; hidden from students) */}
+          {/* Zone 2: Navigation (Verified Teacher studio only; completely hidden from students) */}
           <nav className="hidden md:flex items-center gap-6" aria-label="Điều hướng chính">
-            {route.view === 'teacher' ? (
+            {showTeacherStudio ? (
               teacherNavItems.map((item) => (
                 <button
                   key={item.id}
                   type="button"
                   onClick={() => setTab(item.id)}
-                  className={`py-1.5 text-sm font-semibold whitespace-nowrap shrink-0 transition-colors border-b-2 ${
+                  className={`py-1.5 text-sm font-semibold whitespace-nowrap shrink-0 transition-colors border-b-2 cursor-pointer ${
                     tab === item.id
                       ? 'text-[#f2c14e] border-[#f2c14e]'
                       : 'text-white/85 border-transparent hover:text-white'
@@ -393,49 +608,64 @@ export default function App() {
               <button
                 type="button"
                 onClick={navigateToTeacher}
-                className="py-1.5 text-sm font-semibold text-white/90 hover:text-[#f2c14e] whitespace-nowrap shrink-0 transition-colors"
+                className="py-1.5 text-sm font-semibold text-white/90 hover:text-[#f2c14e] whitespace-nowrap shrink-0 transition-colors cursor-pointer"
               >
                 Quay lại trang giáo viên
               </button>
             ) : null}
           </nav>
 
-          {/* Zone 3: 1 Primary Action */}
-          <div className="shrink-0">
+          {/* Zone 3: Role-labeled Auth Control (+ Admin Teacher Grant button) */}
+          <div className="shrink-0 flex items-center gap-2.5">
+            {isAdmin && showTeacherStudio && (
+              <button
+                type="button"
+                onClick={() => setAccessManagerOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#f2c14e] hover:bg-[#e7b540] text-[#17231e] text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Cấp quyền GV</span>
+              </button>
+            )}
+
             {showAuthControl ? (
               user ? (
                 <button
                   type="button"
                   onClick={handleSignOut}
-                  title={user.email || 'Đăng xuất'}
-                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-white/12 hover:bg-white/20 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                  title={`${roleLabel} · ${user.email || ''} (Bấm để đăng xuất)`}
+                  className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white/12 hover:bg-white/20 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <span className="max-w-[120px] truncate hidden sm:inline">
-                    {user.displayName || (isStudentRoute ? 'Học sinh' : 'Giáo viên')}
+                  <span className="px-1.5 py-0.5 rounded bg-[#f2c14e]/20 text-[#f2c14e] text-[10px] font-bold uppercase tracking-wide">
+                    {roleLabel}
+                  </span>
+                  <span className="max-w-[110px] truncate hidden sm:inline">
+                    {user.displayName || user.email}
                   </span>
                   <LogOut className="w-3.5 h-3.5" />
                 </button>
-              ) : (
+              ) : isStudentRoute ? (
                 <button
                   type="button"
-                  onClick={handleSignIn}
-                  className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#f2c14e] text-[#17231e] hover:bg-[#e7b540] text-xs font-bold transition-colors whitespace-nowrap shrink-0"
+                  onClick={handleLoginAsStudent}
+                  disabled={authBusy}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#f2c14e] text-[#17231e] hover:bg-[#e7b540] text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <LogIn className="w-3.5 h-3.5" />
-                  <span>Đăng nhập</span>
+                  <span>Đăng nhập (Học sinh)</span>
                 </button>
-              )
+              ) : null
             ) : null}
           </div>
         </div>
 
-        {/* Mobile navigation row (Teacher studio or teacher preview only; completely hidden for students) */}
-        {(route.view === 'teacher' || showTeacherBackButton) && (
+        {/* Mobile navigation row (Verified Teacher studio or teacher preview only) */}
+        {(showTeacherStudio || showTeacherBackButton) && (
           <nav
             className="md:hidden border-t border-white/15 px-4 py-2 flex items-center gap-4 overflow-x-auto"
             aria-label="Điều hướng di động"
           >
-            {route.view === 'teacher' ? (
+            {showTeacherStudio ? (
               teacherNavItems.map((item) => (
                 <button
                   key={item.id}
@@ -465,7 +695,28 @@ export default function App() {
 
       {/* Main Content */}
       <main className="flex-1 max-w-6xl w-full mx-auto px-5 py-6 sm:py-8">
-        {route.view === 'teacher' && tab === 0 && (
+        {route.view === 'teacher' && !showTeacherStudio && (
+          <RolePortalView
+            user={user}
+            profile={userProfile}
+            profileLoading={!authReady || profileLoading}
+            pendingTeacherVerify={pendingTeacherVerify}
+            authBusy={authBusy}
+            verifyError={verifyError}
+            onLoginAsTeacher={handleLoginAsTeacher}
+            onLoginAsStudent={handleLoginAsStudent}
+            onVerifyTeacherPhone={handleVerifyTeacherPhone}
+            onSwitchToStudentRole={handleSwitchToStudentRole}
+            onStartTeacherActivation={() => {
+              setVerifyError('');
+              setPendingTeacherVerify(true);
+            }}
+            onSignOut={handleSignOut}
+            onEnterExamCode={handleEnterExamCode}
+          />
+        )}
+
+        {showTeacherStudio && tab === 0 && (
           <ExamInfoTab
             draft={draft}
             audit={draftAudit}
@@ -484,7 +735,6 @@ export default function App() {
                 minutes: summary.detectedMeta?.minutes || prev.minutes,
               }));
               setVerifiedMap({});
-              // Word / PDF / plain text -> LaTeX ex_test -> open Exam Editor & Live Exam UI (Tab 1) directly
               setTab(summary.convertedToExTest ? 1 : 2);
             }}
             onResetDraft={() => {
@@ -503,7 +753,7 @@ export default function App() {
           />
         )}
 
-        {route.view === 'teacher' && tab === 1 && (
+        {showTeacherStudio && tab === 1 && (
           <ExamEditorTab
             draft={draft}
             audit={draftAudit}
@@ -520,7 +770,7 @@ export default function App() {
           />
         )}
 
-        {route.view === 'teacher' && tab === 2 && (
+        {showTeacherStudio && tab === 2 && (
           <ExamAuditTab
             draft={draft}
             audit={draftAudit}
@@ -532,7 +782,7 @@ export default function App() {
           />
         )}
 
-        {route.view === 'teacher' && tab === 3 && (
+        {showTeacherStudio && tab === 3 && (
           <WebLinkExporter
             user={user}
             draft={draft}
@@ -571,16 +821,20 @@ export default function App() {
               }
               setTab(2);
             }}
-            onSignIn={handleSignIn}
+            onSignIn={async () => {
+              await handleLoginAsTeacher('');
+            }}
             onNotify={notify}
           />
         )}
 
-        {route.view === 'teacher' && tab === 4 && (
+        {showTeacherStudio && tab === 4 && (
           <StatsTab
             user={user}
             cloudExams={cloudExams}
-            onSignIn={handleSignIn}
+            onSignIn={async () => {
+              await handleLoginAsTeacher('');
+            }}
             onNotify={notify}
           />
         )}
@@ -590,7 +844,7 @@ export default function App() {
             mode="online"
             examCode={route.examCode}
             user={user}
-            onSignIn={handleSignIn}
+            onSignIn={handleLoginAsStudent}
             onNotify={notify}
           />
         )}
@@ -600,7 +854,7 @@ export default function App() {
             mode="portable"
             portableExam={route.portableExam}
             user={user}
-            onSignIn={handleSignIn}
+            onSignIn={handleLoginAsStudent}
             onNotify={notify}
           />
         )}
@@ -612,18 +866,27 @@ export default function App() {
           <span>
             {isStudentRoute
               ? 'Phòng thi Toán online · Khu vực làm bài trực tuyến'
-              : 'Phòng thi Toán online · Nhận diện chính xác, kiểm duyệt chi tiết và xuất link web'}
+              : 'Phòng thi Toán online · Phân quyền Giáo viên / Học sinh'}
           </span>
           <button
             type="button"
             onClick={() => setDarkMode((v) => !v)}
-            className="inline-flex items-center gap-1.5 font-medium text-[#17231e] dark:text-[#e6eee9] hover:text-[#14503c] dark:hover:text-[#8fd3b6] transition-colors"
+            className="inline-flex items-center gap-1.5 font-medium text-[#17231e] dark:text-[#e6eee9] hover:text-[#14503c] dark:hover:text-[#8fd3b6] transition-colors cursor-pointer"
           >
             {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
             <span>{darkMode ? 'Giao diện sáng' : 'Giao diện tối'}</span>
           </button>
         </div>
       </footer>
+
+      {/* Admin Modal for Granting Teacher Email + SĐT Access */}
+      {isAdmin && (
+        <TeacherAccessManagerModal
+          open={accessManagerOpen}
+          onClose={() => setAccessManagerOpen(false)}
+          onNotify={notify}
+        />
+      )}
 
       {/* Toast Notification */}
       {toast && (

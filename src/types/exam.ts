@@ -132,6 +132,30 @@ export interface FileImportSummary {
   };
 }
 
+export type UserRole = 'student' | 'teacher' | 'admin';
+
+export interface UserProfile {
+  uid: string;
+  email: string;
+  displayName: string;
+  phone: string;
+  role: UserRole;
+  verifiedTeacher: boolean;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface TeacherAllowlistEntry {
+  email: string;
+  phone: string;
+  fullName: string;
+  school: string;
+  active: boolean;
+  grantedBy: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
 /** Validation constants synchronized verbatim with firebase-blueprint.json and firestore.rules */
 export const FIELD_LIMITS = {
   CODE_MIN: 4,
@@ -149,4 +173,11 @@ export const FIELD_LIMITS = {
   STUDENT_NAME_MIN: 1,
   STUDENT_NAME_MAX: 100,
   STUDENT_CLASS_MAX: 60,
+  EMAIL_MIN: 5,
+  EMAIL_MAX: 120,
+  EMAIL_PATTERN: /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/,
+  PHONE_MIN: 9,
+  PHONE_MAX: 11,
+  PHONE_PATTERN: /^0[0-9]{8,10}$/,
+  FULLNAME_MAX: 100,
 } as const;

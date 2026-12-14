@@ -283,15 +283,15 @@ export function StudentExamView({
         {needsLoginToSubmit && (
           <div className="rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-[#f8faf9] dark:bg-[#131c18] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <p className="text-sm text-[#4a5d54] dark:text-[#a2b5ab]">
-              Đăng nhập Google để bài làm của em được gửi thẳng vào bảng điểm của giáo viên.
+              Đăng nhập Google với vai trò <strong>Học sinh</strong> để bài làm của em được gửi thẳng vào bảng điểm của giáo viên.
             </p>
             <button
               type="button"
               onClick={onSignIn}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#14503c] text-white text-sm font-semibold hover:bg-[#0f3f2f] transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#14503c] text-white text-sm font-semibold hover:bg-[#0f3f2f] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <LogIn className="w-4 h-4" />
-              <span>Đăng nhập Google</span>
+              <span>Đăng nhập (Học sinh)</span>
             </button>
           </div>
         )}
