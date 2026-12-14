@@ -9,10 +9,12 @@
     --board-hover: #0f3f2f;
     --chalk: #f2c14e;
     --accent: #14503c;
+    --bbt-halo: rgba(255, 255, 255, 0.92);
   }
 
   .dark {
     --accent: #8fd3b6;
+    --bbt-halo: rgba(22, 31, 27, 0.92);
   }
 
   body {
@@ -99,12 +101,17 @@ img.math-fig {
 
 .math-tb {
   width: auto;
-  margin: 10px auto;
+  min-width: max-content;
+  margin: 12px auto;
   border-collapse: collapse;
+  font-size: 1rem;
+  line-height: 1.45;
 }
 
 .math-tb td {
-  padding: 6px 14px;
+  padding: 8px 14px;
+  white-space: nowrap;
+  vertical-align: middle;
 }
 
 .math-tb.bd td {
@@ -122,6 +129,19 @@ mjx-container[jax="SVG"] > svg {
   vertical-align: baseline;
   max-width: 100%;
   overflow: visible;
+}
+
+.math-tb mjx-container[jax="SVG"],
+.math-bbt mjx-container[jax="SVG"],
+.math-tikz mjx-container[jax="SVG"] {
+  white-space: nowrap;
+  font-size: 1em;
+}
+
+.math-tb mjx-container[jax="SVG"] > svg,
+.math-bbt mjx-container[jax="SVG"] > svg,
+.math-tikz mjx-container[jax="SVG"] > svg {
+  max-width: none !important;
 }
 
 mjx-container[jax="SVG"][display="true"] {

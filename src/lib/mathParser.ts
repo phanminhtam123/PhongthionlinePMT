@@ -339,7 +339,13 @@ const svgText = (x: number, y: number, t: string | number) =>
 function splitTopLevel(s: string): string[] {
   const result = [''];
   let depth = 0;
-  for (const c of s) {
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === '\\' && i + 1 < s.length) {
+      result[result.length - 1] += c + s[i + 1];
+      i++;
+      continue;
+    }
     depth += c === '{' ? 1 : c === '}' ? -1 : 0;
     if (c === ',' && depth === 0) {
       result.push('');
@@ -350,11 +356,47 @@ function splitTopLevel(s: string): string[] {
   return result.map((x) => x.trim());
 }
 
+/** Splits a tkz-tab entry on top-level `/` outside `{...}` and `$...$` math spans. */
+function splitTopLevelBySlash(s: string): string[] {
+  const result = [''];
+  let depth = 0;
+  let inMath = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === '\\' && i + 1 < s.length) {
+      result[result.length - 1] += c + s[i + 1];
+      i++;
+      continue;
+    }
+    if (c === '$') {
+      inMath = !inMath;
+      result[result.length - 1] += c;
+      continue;
+    }
+    if (!inMath) {
+      if (c === '{') depth++;
+      else if (c === '}') depth = Math.max(0, depth - 1);
+    }
+    if (c === '/' && depth === 0 && !inMath) {
+      result.push('');
+    } else {
+      result[result.length - 1] += c;
+    }
+  }
+  return result.map((x) => x.trim());
+}
+
+/** Extracts `count` braced `{...}` arguments after `\name[*][optional...]` with balanced brackets and braces. */
 function extractCommandArgs(s: string, name: string, count: number): string[] {
-  const m = new RegExp(`\\\\${name}\\s*(\\[[^\\]]*\\])?`).exec(s);
+  const m = new RegExp(`\\\\${name}\\*?(?![a-zA-Z])`).exec(s);
   if (!m) return [];
-  const res: string[] = [];
   let i = m.index + m[0].length;
+  let opt = readBracketArg(s, i);
+  while (opt) {
+    i = opt[1];
+    opt = readBracketArg(s, i);
+  }
+  const res: string[] = [];
   let g: [string, number] | null;
   while (res.length < count && (g = readGroup(s, i))) {
     res.push(g[0]);
@@ -363,81 +405,275 @@ function extractCommandArgs(s: string, name: string, count: number): string[] {
   return res;
 }
 
-function renderVariationTable(s: string): string {
-  const parsedArgs = extractCommandArgs(s, 'tkzTabInit', 2).map(splitTopLevel);
-  const [rows, xs] = parsedArgs;
+/** Extracts all occurrences of a tkz-tab command `\name[*][opt]{arg1}...{argN}` in order. */
+function extractAllCommandCalls(
+  s: string,
+  names: string[],
+): Array<{ name: string; opt: string; args: string[]; index: number }> {
+  const rx = new RegExp(`\\\\(${names.join('|')})\\*?(?![a-zA-Z])`, 'g');
+  const calls: Array<{ name: string; opt: string; args: string[]; index: number }> = [];
+  let m: RegExpExecArray | null;
+  while ((m = rx.exec(s))) {
+    const name = m[1];
+    let cursor = m.index + m[0].length;
+    let optStr = '';
+    let opt = readBracketArg(s, cursor);
+    while (opt) {
+      optStr = optStr ? `${optStr},${opt[0]}` : opt[0];
+      cursor = opt[1];
+      opt = readBracketArg(s, cursor);
+    }
+    const maxArgs =
+      name === 'tkzTabVal' ? 5 : name === 'tkzTabIma' ? 4 : name === 'tkzTab' ? 4 : 1;
+    const args: string[] = [];
+    let g: [string, number] | null;
+    while (args.length < maxArgs && (g = readGroup(s, cursor))) {
+      args.push(g[0]);
+      cursor = g[1];
+    }
+    if (args.length > 0) {
+      calls.push({ name, opt: optStr, args, index: m.index });
+    }
+  }
+  return calls;
+}
+
+function renderVariationTable(rawInput: string): string {
+  // Strip LaTeX % comments first so `\tkzTabInit[...]%` or `{$x$/1,...}%` never break argument parsing
+  const s = stripCommentsPreservingLines(rawInput);
+
+  let rows: string[] | undefined;
+  let xs: string[] | undefined;
+  const lines: Array<[string, string[]]> = [];
+  const imaCalls: Array<{ c1: number; c2: number; c3: number; val: string }> = [];
+  const valCalls: Array<{ c1: number; c2: number; pos: number; xVal: string; yVal: string }> = [];
+
+  const initArgs = extractCommandArgs(s, 'tkzTabInit', 2);
+  if (initArgs.length >= 2) {
+    rows = splitTopLevel(initArgs[0]);
+    xs = splitTopLevel(initArgs[1]);
+    const bodyCalls = extractAllCommandCalls(s, [
+      'tkzTabLine',
+      'tkzTabVar',
+      'tkzTabIma',
+      'tkzTabVal',
+    ]);
+    for (const call of bodyCalls) {
+      if (call.name === 'tkzTabLine') {
+        lines.push(['Line', splitTopLevel(call.args[0] || '')]);
+      } else if (call.name === 'tkzTabVar') {
+        lines.push(['Var', splitTopLevel(call.args[0] || '')]);
+      } else if (call.name === 'tkzTabIma' && call.args.length >= 4) {
+        imaCalls.push({
+          c1: Number(call.args[0].trim()),
+          c2: Number(call.args[1].trim()),
+          c3: Number(call.args[2].trim()),
+          val: call.args[3].trim(),
+        });
+      } else if (call.name === 'tkzTabVal' && call.args.length >= 5) {
+        valCalls.push({
+          c1: Number(call.args[0].trim()),
+          c2: Number(call.args[1].trim()),
+          pos: Number(call.args[2].trim()),
+          xVal: call.args[3].trim(),
+          yVal: call.args[4].trim(),
+        });
+      }
+    }
+  } else {
+    // Support 1-command shorthand `\tkzTab[opts]{rows}{xs}{line}{var}` (or 3-arg without var)
+    const tabArgs = extractCommandArgs(s, 'tkzTab', 4);
+    if (tabArgs.length >= 3) {
+      rows = splitTopLevel(tabArgs[0]);
+      xs = splitTopLevel(tabArgs[1]);
+      if (tabArgs[2]?.trim()) lines.push(['Line', splitTopLevel(tabArgs[2])]);
+      if (tabArgs[3]?.trim()) lines.push(['Var', splitTopLevel(tabArgs[3])]);
+    }
+  }
+
   if (!rows || !xs || xs.length === 0) return '';
 
-  const lines: Array<[string, string[]]> = [
-    ...s.matchAll(/\\tkzTab(Line|Var)\s*(?:\[[^\]]*\]\s*)?(?=\{)/g),
-  ].map((m) => {
-    const g = readGroup(s, (m.index ?? 0) + m[0].length);
-    return [m[1], g ? splitTopLevel(g[0]) : []];
-  });
-
-  const X = (i: number) => 110 + i * 120;
-  const W = X(xs.length - 1) + 40;
-  let y = 44;
+  const leftColW = 76;
+  const colStep = xs.length >= 6 ? 104 : 118;
+  const firstColX = leftColW + 38;
+  const X = (i: number) => firstColX + i * colStep;
+  const W = Math.round(X(xs.length - 1) + 54);
+  let y = 46;
   let g = '';
   let htmlOverlay = '';
+  let needsHatchPattern = false;
 
-  const cell = (cx: number, cy: number, val?: string) => {
-    if (val) {
-      htmlOverlay += `<span style="left:${cx}px;top:${cy}px">\\(${escapeHtml(val.replace(/\$/g, ''))}\\)</span>`;
+  const formatCellHtml = (rawVal: string): string => {
+    const trimmed = rawVal.trim();
+    if (!trimmed) return '';
+    // Keep pure Vietnamese text (no LaTeX backslash or $) as plain crisp text
+    const hasMathCue = /[\$\\^_{}]/.test(trimmed);
+    const hasViet =
+      /[àáảãạăắằẳẵặâấầẩẫậđèéẻẽẹêếềểễệìíỉĩịòóỏõọôốồổỗộơớờởỡợùúủũụưứừửữựỳýỷỹỵ]/i.test(trimmed);
+    if (!hasMathCue && hasViet) {
+      return escapeHtml(trimmed);
     }
+    const inner = trimmed.replace(/\$/g, '').trim();
+    if (!inner) return '';
+    return `\\(${escapeHtml(inner)}\\)`;
+  };
+
+  const cell = (cx: number, cy: number, val?: string, withBgHalo = false) => {
+    if (!val) return;
+    const content = formatCellHtml(val);
+    if (!content) return;
+    const haloStyle = withBgHalo
+      ? ';background:var(--bbt-halo,rgba(255,255,255,0.92));padding:1px 4px;border-radius:4px'
+      : '';
+    htmlOverlay += `<span style="left:${cx.toFixed(1)}px;top:${cy.toFixed(1)}px${haloStyle}">${content}</span>`;
   };
   const doubleBars = (x: number, a: number, b: number) => {
     g += svgLine(x - 3, a, x - 3, b) + svgLine(x + 3, a, x + 3, b);
   };
+  const hatchedRect = (x1: number, y1: number, x2: number, y2: number) => {
+    if (x2 <= x1 || y2 <= y1) return;
+    needsHatchPattern = true;
+    g += `<rect x="${x1.toFixed(1)}" y="${y1.toFixed(1)}" width="${(x2 - x1).toFixed(1)}" height="${(y2 - y1).toFixed(1)}" fill="url(#bbt-hatch)" stroke="none"/>`;
+  };
 
-  cell(35, 22, rows[0]?.split('/')[0]);
-  xs.forEach((v, i) => cell(X(i), 22, v));
+  cell(leftColW / 2, 23, splitTopLevelBySlash(rows[0] || '')[0]);
+  xs.forEach((v, i) => cell(X(i), 23, v));
+
+  // Track last Var row node geometry for \tkzTabIma / \tkzTabVal overlays
+  const lastVarNodes: Array<{
+    x: number;
+    leftY: number | null;
+    rightY: number | null;
+    D: boolean;
+  }> = [];
 
   lines.forEach(([type, vals], r) => {
-    const H = type === 'Var' ? 100 : 44;
+    const H = type === 'Var' ? 106 : 46;
     g += svgLine(1, y, W - 1, y);
-    cell(35, y + H / 2, (rows[r + 1] || '').split('/')[0]);
+    cell(leftColW / 2, y + H / 2, splitTopLevelBySlash(rows?.[r + 1] || '')[0]);
 
     if (type === 'Line') {
       vals.forEach((entry, k) => {
         const x = X(k / 2);
-        if (entry === 'd') {
+        const norm = entry.replace(/^\$|\$$/g, '').trim();
+        if (!norm) return;
+
+        if (norm === 'd' || norm === '||' || norm === '\\parallel') {
           doubleBars(x, y, y + H);
-        } else if (entry === 'z' || entry === 't' || entry === '0') {
+        } else if (norm === 'dh' || norm === 'dH') {
+          doubleBars(x, y, y + H);
+          const xEnd = k / 2 + 1 <= xs!.length - 1 ? X(k / 2 + 1) : W - 2;
+          hatchedRect(x + 3, y + 1, xEnd, y + H - 1);
+        } else if (norm === 'hd' || norm === 'Hd') {
+          doubleBars(x, y, y + H);
+          const xStart = k / 2 - 1 >= 0 ? X(k / 2 - 1) : leftColW + 1;
+          hatchedRect(xStart, y + 1, x - 3, y + H - 1);
+        } else if (norm === 'h' || norm === 'H') {
+          if (k % 2 === 1) {
+            const x1 = Math.max(leftColW + 1, X((k - 1) / 2));
+            const x2 = Math.min(W - 2, X((k + 1) / 2));
+            hatchedRect(x1, y + 1, x2, y + H - 1);
+          } else {
+            hatchedRect(Math.max(leftColW + 1, x - 14), y + 1, Math.min(W - 2, x + 14), y + H - 1);
+          }
+        } else if (norm === 'z' || norm === '0') {
+          g += svgLine(x, y, x, y + H / 2 - 11, 'stroke-dasharray="4"');
+          g += svgLine(x, y + H / 2 + 11, x, y + H, 'stroke-dasharray="4"');
+          cell(x, y + H / 2, '0');
+        } else if (norm === 't') {
           g += svgLine(x, y, x, y + H, 'stroke-dasharray="4"');
-          if (entry === 'z' || entry === '0') cell(x, y + H / 2, '0');
         } else {
           cell(x, y + H / 2, entry);
         }
       });
     } else {
+      lastVarNodes.length = 0;
       let prev: { x: number; y: number; D: boolean } | null = null;
       vals.forEach((entry, i) => {
-        const [pos, a, b] = entry.split('/').map((t) => t.trim());
-        if (!pos || pos === 'R') return;
-        const D = pos.includes('D');
-        const parts = pos.split('D');
-        const left = parts[0];
-        const right = D ? parts[1] : left;
-        const Y = (p: string) => (p === '+' ? y + 20 : y + H - 20);
+        const parts = splitTopLevelBySlash(entry);
+        const pos = (parts[0] || '').trim();
+        const a = parts[1] ?? '';
+        const b = parts[2] ?? '';
         const x = X(i);
-        if (D) {
+
+        if (!pos || /^R$/i.test(pos)) {
+          lastVarNodes[i] = { x, leftY: null, rightY: null, D: false };
+          return;
+        }
+
+        const hasHatch = /H/i.test(pos);
+        const hasD = /D/i.test(pos);
+        const dParts = hasD ? pos.split(/D/i) : [pos, pos];
+        const leftToken = dParts[0] || '';
+        const rightToken = hasD ? dParts[1] || '' : leftToken;
+        const leftSign = leftToken.includes('+') ? '+' : leftToken.includes('-') ? '-' : '';
+        const rightSign = rightToken.includes('+') ? '+' : rightToken.includes('-') ? '-' : '';
+
+        const Y = (sign: string) => (sign === '+' ? y + 22 : y + H - 22);
+        const leftY = leftSign ? Y(leftSign) : null;
+        const rightY = rightSign ? Y(rightSign) : null;
+
+        lastVarNodes[i] = { x, leftY, rightY, D: hasD };
+
+        if (hasD) {
           doubleBars(x, y, y + H);
-          if (left) cell(x - 24, Y(left), a);
-          if (right) cell(x + 24, Y(right), left ? b : a);
+          if (leftSign && leftY !== null) cell(x - 26, leftY, a);
+          if (rightSign && rightY !== null) cell(x + 26, rightY, leftSign ? b : a);
+        } else if (leftSign && leftY !== null) {
+          cell(x, leftY, a);
+        }
+
+        if (prev && leftSign && leftY !== null) {
+          const sx = prev.x + (prev.D ? 44 : 24);
+          const ex = x - (hasD ? 44 : 24);
+          if (ex > sx + 8) {
+            g += svgArrow(sx, prev.y, ex, leftY);
+          } else {
+            g += svgArrow(prev.x + 14, prev.y, x - 14, leftY);
+          }
+        }
+
+        if (hasHatch && i + 1 < xs!.length) {
+          const hx1 = hasD ? x + 3 : x;
+          const hx2 = X(i + 1);
+          hatchedRect(hx1, y + 1, hx2, y + H - 1);
+          prev = null;
         } else {
-          cell(x, Y(left), a);
+          prev = rightSign && rightY !== null ? { x, y: rightY, D: hasD } : null;
         }
-        if (prev && left) {
-          g += svgArrow(prev.x + (prev.D ? 44 : 24), prev.y, x - (D ? 44 : 24), Y(left));
-        }
-        prev = right ? { x, y: Y(right), D } : null;
       });
+
+      // Render \tkzTabIma{c1}{c2}{c3}{val} intermediate value labels on arrows
+      for (const ima of imaCalls) {
+        const n1 = lastVarNodes[ima.c1 - 1];
+        const n2 = lastVarNodes[ima.c2 - 1];
+        if (!n1 || !n2 || n1.rightY === null || n2.leftY === null) continue;
+        const ix = X(ima.c3 - 1);
+        const denom = n2.x - n1.x;
+        const t = denom !== 0 ? Math.max(0.12, Math.min(0.88, (ix - n1.x) / denom)) : 0.5;
+        const iy = n1.rightY + t * (n2.leftY - n1.rightY);
+        cell(ix, iy, ima.val, true);
+      }
+
+      // Render \tkzTabVal{c1}{c2}{pos}{xVal}{yVal} interpolated points
+      for (const tv of valCalls) {
+        const n1 = lastVarNodes[tv.c1 - 1];
+        const n2 = lastVarNodes[tv.c2 - 1];
+        if (!n1 || !n2 || n1.rightY === null || n2.leftY === null) continue;
+        const t = Number.isFinite(tv.pos) ? Math.max(0.12, Math.min(0.88, tv.pos)) : 0.5;
+        const ix = n1.x + t * (n2.x - n1.x);
+        const iy = n1.rightY + t * (n2.leftY - n1.rightY);
+        if (tv.xVal) cell(ix, 23, tv.xVal);
+        if (tv.yVal) cell(ix, iy, tv.yVal, true);
+      }
     }
     y += H;
   });
 
-  g += `<rect x="1" y="1" width="${W - 2}" height="${y - 2}"/>` + svgLine(70, 1, 70, y - 1);
+  const defs = needsHatchPattern
+    ? `<defs><pattern id="bbt-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="8" stroke="currentColor" stroke-opacity="0.28" stroke-width="2"/></pattern></defs>`
+    : '';
+  g = defs + g + `<rect x="1" y="1" width="${W - 2}" height="${y - 2}"/>` + svgLine(leftColW, 1, leftColW, y - 1);
   return `<div class="overflow-x-auto"><div class="math-bbt" style="width:${W}px;height:${y}px">${svgWrap(W, y, g)}${htmlOverlay}</div></div>`;
 }
 
@@ -794,17 +1030,47 @@ function readParenGroup(s: string, startIndex: number): [string, number] | null 
 }
 
 function evalSimpleNumber(raw: string): number {
-  const s = raw.trim();
+  let s = raw.trim();
   if (!s) return NaN;
+  // Convert TikZ length units (cm, mm, pt, em, ex, in) into standard TikZ cm units
+  const unitFactors: Record<string, number> = {
+    cm: 1,
+    mm: 0.1,
+    pt: 0.03527,
+    em: 0.35,
+    ex: 0.16,
+    in: 2.54,
+  };
+  s = s.replace(/([+-]?\d*\.?\d+)\s*(cm|mm|pt|em|ex|in)\b/gi, (_, num: string, unit: string) => {
+    const f = unitFactors[unit.toLowerCase()] ?? 1;
+    return String(Number(num) * f);
+  });
   const direct = Number(s);
   if (Number.isFinite(direct)) return direct;
   return evalSafeTikzExpr(s, 0);
+}
+
+function parseShiftOption(opts: string): [number, number] {
+  let dx = 0;
+  let dy = 0;
+  const xM = /\bxshift\s*=\s*([^,\]]+)/i.exec(opts);
+  if (xM) {
+    const v = evalSimpleNumber(xM[1]);
+    if (Number.isFinite(v)) dx += v;
+  }
+  const yM = /\byshift\s*=\s*([^,\]]+)/i.exec(opts);
+  if (yM) {
+    const v = evalSimpleNumber(yM[1]);
+    if (Number.isFinite(v)) dy += v;
+  }
+  return [dx, dy];
 }
 
 function resolveTikzCoord(
   raw: string,
   coords: Map<string, [number, number]>,
   relativeBase?: [number, number] | null,
+  nodeBoxes?: Map<string, { hw: number; hh: number }>,
 ): [number, number] | null {
   const s = raw.trim();
   if (!s) return null;
@@ -812,10 +1078,10 @@ function resolveTikzCoord(
   // Calc expression: $(A)+(C)$, $(A)+(0,2.2)$, $(O')!0.5!(B')$
   if (s.startsWith('$') && s.endsWith('$')) {
     const inner = s.slice(1, -1).trim();
-    const interp = inner.match(/^\(([^)]+)\)!([0-9.+-]+)!\(([^)]+)\)$/);
+    const interp = inner.match(/^\(([^)]+)\)\s*!\s*([0-9.+-]+)\s*!\s*\(([^)]+)\)$/);
     if (interp) {
-      const p1 = resolveTikzCoord(interp[1], coords);
-      const p2 = resolveTikzCoord(interp[3], coords);
+      const p1 = resolveTikzCoord(interp[1], coords, null, nodeBoxes);
+      const p2 = resolveTikzCoord(interp[3], coords, null, nodeBoxes);
       const t = Number(interp[2]);
       if (p1 && p2 && Number.isFinite(t)) {
         return [p1[0] + t * (p2[0] - p1[0]), p1[1] + t * (p2[1] - p1[1])];
@@ -823,8 +1089,8 @@ function resolveTikzCoord(
     }
     const sumDiff = inner.match(/^\(([^)]+)\)\s*([+-])\s*\(([^)]+)\)$/);
     if (sumDiff) {
-      const p1 = resolveTikzCoord(sumDiff[1], coords);
-      const p2 = resolveTikzCoord(sumDiff[3], coords);
+      const p1 = resolveTikzCoord(sumDiff[1], coords, null, nodeBoxes);
+      const p2 = resolveTikzCoord(sumDiff[3], coords, null, nodeBoxes);
       if (p1 && p2) {
         const sign = sumDiff[2] === '-' ? -1 : 1;
         return [p1[0] + sign * p2[0], p1[1] + sign * p2[1]];
@@ -833,10 +1099,49 @@ function resolveTikzCoord(
     return null;
   }
 
+  // Perpendicular intersection coordinates: (A |- B) -> [Ax, By], (A -| B) -> [Bx, Ay]
+  const perpVH = /^(.+?)\s*\|-\s*(.+)$/.exec(s);
+  if (perpVH) {
+    const p1 = resolveTikzCoord(perpVH[1], coords, null, nodeBoxes);
+    const p2 = resolveTikzCoord(perpVH[2], coords, null, nodeBoxes);
+    if (p1 && p2) return [p1[0], p2[1]];
+  }
+  const perpHV = /^(.+?)\s*-\|\s*(.+)$/.exec(s);
+  if (perpHV) {
+    const p1 = resolveTikzCoord(perpHV[1], coords, null, nodeBoxes);
+    const p2 = resolveTikzCoord(perpHV[2], coords, null, nodeBoxes);
+    if (p1 && p2) return [p2[0], p1[1]];
+  }
+
   // Named coordinate
   if (coords.has(s)) {
     const pt = coords.get(s)!;
     return relativeBase ? [relativeBase[0] + pt[0], relativeBase[1] + pt[1]] : pt;
+  }
+
+  // Named coordinate with anchor suffix: (A.south west), (m-1-1.east), (P.center), (A.45)
+  const dotIdx = s.lastIndexOf('.');
+  if (dotIdx > 0) {
+    const baseName = s.slice(0, dotIdx).trim();
+    const anchor = s.slice(dotIdx + 1).trim().toLowerCase();
+    if (coords.has(baseName)) {
+      const basePt = coords.get(baseName)!;
+      const box = nodeBoxes?.get(baseName) ?? { hw: 0.28, hh: 0.22 };
+      let ox = 0;
+      let oy = 0;
+      if (/^[+-]?\d+(?:\.\d+)?$/.test(anchor)) {
+        const rad = (Number(anchor) * Math.PI) / 180;
+        ox = box.hw * Math.cos(rad);
+        oy = box.hh * Math.sin(rad);
+      } else {
+        if (anchor.includes('east')) ox += box.hw;
+        if (anchor.includes('west')) ox -= box.hw;
+        if (anchor.includes('north')) oy += box.hh;
+        if (anchor.includes('south')) oy -= box.hh;
+      }
+      const pt: [number, number] = [basePt[0] + ox, basePt[1] + oy];
+      return relativeBase ? [relativeBase[0] + pt[0], relativeBase[1] + pt[1]] : pt;
+    }
   }
 
   // Polar coordinate (angle:radius), e.g. (60:2)
@@ -980,7 +1285,7 @@ function renderTikzPicture(raw: string): string {
   const envOpt = readBracketArg(raw, bodyStart);
   if (envOpt) bodyStart = envOpt[1];
 
-  let body = raw.slice(bodyStart, endIdx);
+  let body = stripCommentsPreservingLines(raw.slice(bodyStart, endIdx));
   // Strip scope wrappers and \tikzset while keeping inner draw statements intact
   body = body
     .replace(/\\begin\{scope\}(?:\s*\[[^\]]*\])?/g, '')
@@ -989,6 +1294,7 @@ function renderTikzPicture(raw: string): string {
   body = expandTikzForeach(body);
 
   const coords = new Map<string, [number, number]>();
+  const nodeBoxes = new Map<string, { hw: number; hh: number }>();
   const paths: Array<{
     segments: TikzSegment[];
     arrowEnd: boolean;
@@ -998,6 +1304,7 @@ function renderTikzPicture(raw: string): string {
     color: string;
     width: number;
     fill?: string;
+    isDouble?: boolean;
   }> = [];
   const dots: Array<{ x: number; y: number; r: number; fill: string; stroke: string }> = [];
   const geoCircles: Array<{
@@ -1032,7 +1339,7 @@ function renderTikzPicture(raw: string): string {
     }
     const pGrp = readParenGroup(str, k);
     if (!pGrp) return null;
-    const pt = resolveTikzCoord(pGrp[0], coords, isRelative ? base : null);
+    const pt = resolveTikzCoord(pGrp[0], coords, isRelative ? base : null, nodeBoxes);
     if (!pt) return null;
     return { pt, next: pGrp[1], isRelative };
   };
@@ -1042,8 +1349,8 @@ function renderTikzPicture(raw: string): string {
     if (stmt.startsWith('\\clip')) {
       const m = /\(([^)]+)\)\s*rectangle\s*\(([^)]+)\)/i.exec(stmt);
       if (m) {
-        const p1 = resolveTikzCoord(m[1], coords);
-        const p2 = resolveTikzCoord(m[2], coords);
+        const p1 = resolveTikzCoord(m[1], coords, null, nodeBoxes);
+        const p2 = resolveTikzCoord(m[2], coords, null, nodeBoxes);
         if (p1 && p2) {
           clipBounds = {
             minX: Math.min(p1[0], p2[0]),
@@ -1051,6 +1358,115 @@ function renderTikzPicture(raw: string): string {
             minY: Math.min(p1[1], p2[1]),
             maxY: Math.max(p1[1], p2[1]),
           };
+        }
+      }
+      continue;
+    }
+
+    // 0b. \matrix (name) [matrix of math nodes, ...] { row1 \\ row2 \\ ... };
+    if (stmt.startsWith('\\matrix')) {
+      let c = '\\matrix'.length;
+      let matName = 'm';
+      let optStr = '';
+      let baseX = 0;
+      let baseY = 0;
+
+      // Read optional (name), [opts], and `at (coord)` in any order before `{`
+      for (let step = 0; step < 5; step++) {
+        while (c < stmt.length && /\s/.test(stmt[c])) c++;
+        if (stmt[c] === '[') {
+          const opt = readBracketArg(stmt, c);
+          if (opt) {
+            optStr = optStr ? `${optStr},${opt[0]}` : opt[0];
+            c = opt[1];
+            continue;
+          }
+        }
+        if (stmt[c] === '(') {
+          const nm = readParenGroup(stmt, c);
+          if (nm) {
+            matName = nm[0].trim() || matName;
+            c = nm[1];
+            continue;
+          }
+        }
+        if (/^at(?![a-zA-Z])/.test(stmt.slice(c))) {
+          const atP = readParenGroup(stmt, c + 2);
+          if (atP) {
+            const pt = resolveTikzCoord(atP[0], coords, null, nodeBoxes);
+            if (pt) {
+              baseX = pt[0];
+              baseY = pt[1];
+            }
+            c = atP[1];
+            continue;
+          }
+        }
+        break;
+      }
+
+      const matGrp = readGroup(stmt, c);
+      if (matGrp) {
+        const isMathMatrix = /matrix\s+of\s+math\s+nodes/i.test(optStr);
+        const rawRows = matGrp[0]
+          .split(/\\\\(?:\s*\[[^\]]*\])?/)
+          .map((r) => r.trim())
+          .filter((r) => r.length > 0);
+        const colStep = 1.45;
+        const rowStep = 1.05;
+        let maxCols = 0;
+        rawRows.forEach((rowStr, rIdx) => {
+          // Split by unescaped & at depth 0
+          const cells: string[] = [''];
+          let depth = 0;
+          for (let ci = 0; ci < rowStr.length; ci++) {
+            const ch = rowStr[ci];
+            if (ch === '\\' && ci + 1 < rowStr.length) {
+              cells[cells.length - 1] += ch + rowStr[ci + 1];
+              ci++;
+              continue;
+            }
+            if (ch === '{') depth++;
+            else if (ch === '}') depth = Math.max(0, depth - 1);
+            if (ch === '&' && depth === 0) {
+              cells.push('');
+            } else {
+              cells[cells.length - 1] += ch;
+            }
+          }
+          if (cells.length > maxCols) maxCols = cells.length;
+          cells.forEach((rawCell, cIdx) => {
+            const cx = baseX + cIdx * colStep;
+            const cy = baseY - rIdx * rowStep;
+            const cellKey = `${matName}-${rIdx + 1}-${cIdx + 1}`;
+            coords.set(cellKey, [cx, cy]);
+            nodeBoxes.set(cellKey, { hw: colStep / 2, hh: rowStep / 2 });
+
+            let cellTxt = rawCell.trim();
+            // Strip leading |[opts]| TikZ matrix cell style overrides
+            const pipeStyle = /^\|\[[^\]]*\]\|\s*/.exec(cellTxt);
+            if (pipeStyle) cellTxt = cellTxt.slice(pipeStyle[0].length).trim();
+            if (!cellTxt) return;
+            const textOut =
+              isMathMatrix && !cellTxt.includes('$') ? `$${cellTxt}$` : cellTxt;
+            labels.push({
+              x: cx,
+              y: cy,
+              text: textOut,
+              pos: '',
+              color: parseTikzColor(optStr),
+            });
+          });
+        });
+
+        if (rawRows.length > 0 && maxCols > 0) {
+          const cx = baseX + ((maxCols - 1) * colStep) / 2;
+          const cy = baseY - ((rawRows.length - 1) * rowStep) / 2;
+          coords.set(matName, [cx, cy]);
+          nodeBoxes.set(matName, {
+            hw: (maxCols * colStep) / 2,
+            hh: (rawRows.length * rowStep) / 2,
+          });
         }
       }
       continue;
@@ -1067,45 +1483,84 @@ function renderTikzPicture(raw: string): string {
       if (atIdx < 0) continue;
       const valGrp = readParenGroup(stmt, atIdx + 2);
       if (!valGrp) continue;
-      const resolved = resolveTikzCoord(valGrp[0], coords);
+      const resolved = resolveTikzCoord(valGrp[0], coords, null, nodeBoxes);
       if (resolved) coords.set(nameGrp[0].trim(), resolved);
       continue;
     }
 
     // 2. \node[pos] (optionalName) at (coord) [optionalPos2] {label}
+    //    Supports any order of [opts], (name), and `at (coord)`, plus relative `right=of X`
     if (stmt.startsWith('\\node')) {
       let c = '\\node'.length;
-      const opt1 = readBracketArg(stmt, c);
-      let optStr = opt1 ? opt1[0] : '';
-      if (opt1) c = opt1[1];
-
-      // Optional node name (O) before `at`
+      let optStr = '';
       let nodeName = '';
-      const maybeName = readParenGroup(stmt, c);
-      const afterC = stmt.slice(c).trimStart();
-      if (maybeName && !afterC.startsWith('at')) {
-        nodeName = maybeName[0].trim();
-        c = maybeName[1];
+      let coordRaw: string | null = null;
+
+      for (let step = 0; step < 6; step++) {
+        while (c < stmt.length && /\s/.test(stmt[c])) c++;
+        if (stmt[c] === '[') {
+          const opt = readBracketArg(stmt, c);
+          if (opt) {
+            optStr = optStr ? `${optStr},${opt[0]}` : opt[0];
+            c = opt[1];
+            continue;
+          }
+        }
+        if (stmt[c] === '(') {
+          const grp = readParenGroup(stmt, c);
+          if (grp) {
+            nodeName = grp[0].trim();
+            c = grp[1];
+            continue;
+          }
+        }
+        if (/^at(?![a-zA-Z])/.test(stmt.slice(c))) {
+          const grp = readParenGroup(stmt, c + 2);
+          if (grp) {
+            coordRaw = grp[0];
+            c = grp[1];
+            continue;
+          }
+        }
+        break;
       }
 
-      const atMatch = /\bat\b/.exec(stmt.slice(c));
-      if (!atMatch) continue;
-      const coordGrp = readParenGroup(stmt, c + atMatch.index + 2);
-      if (!coordGrp) continue;
-      c = coordGrp[1];
-      const opt2 = readBracketArg(stmt, c);
-      if (opt2) {
-        optStr = `${optStr},${opt2[0]}`;
-        c = opt2[1];
-      }
       const textGrp = readGroup(stmt, c);
-      const pt = resolveTikzCoord(coordGrp[0], coords);
+      let pt: [number, number] | null = coordRaw
+        ? resolveTikzCoord(coordRaw, coords, null, nodeBoxes)
+        : null;
+
+      if (!pt) {
+        // Support relative TikZ positioning: right=of A, left=of A, above=of A, below=of A
+        const relMatch =
+          /\b(above|below|left|right)\s*=\s*(?:([^,\]=]*?)\s+)?of\s+([a-zA-Z0-9_'-]+)/i.exec(
+            optStr,
+          );
+        if (relMatch && coords.has(relMatch[3])) {
+          const ref = coords.get(relMatch[3])!;
+          const dist = relMatch[2] ? evalSimpleNumber(relMatch[2]) : 1.4;
+          const stepDist = Number.isFinite(dist) && dist > 0 ? dist : 1.4;
+          const dir = relMatch[1].toLowerCase();
+          pt = [
+            ref[0] + (dir === 'right' ? stepDist : dir === 'left' ? -stepDist : 0),
+            ref[1] + (dir === 'above' ? stepDist : dir === 'below' ? -stepDist : 0),
+          ];
+        } else if (nodeName || (textGrp && textGrp[0].trim())) {
+          pt = [0, 0];
+        }
+      }
+
       if (pt) {
-        if (nodeName) coords.set(nodeName, pt);
+        const [sxOff, syOff] = parseShiftOption(optStr);
+        const finalPt: [number, number] = [pt[0] + sxOff, pt[1] + syOff];
+        if (nodeName) {
+          coords.set(nodeName, finalPt);
+          nodeBoxes.set(nodeName, { hw: 0.35, hh: 0.25 });
+        }
         if (textGrp && textGrp[0].trim()) {
           labels.push({
-            x: pt[0],
-            y: pt[1],
+            x: finalPt[0],
+            y: finalPt[1],
             text: textGrp[0].trim(),
             pos: optStr,
             color: parseTikzColor(optStr),
@@ -1238,8 +1693,11 @@ function renderTikzPicture(raw: string): string {
           ? 'dashed'
           : 'none';
       const smooth = /\bsmooth\b/i.test(optStr);
-      const arrowEnd = !isPathOnly && /->|<->/.test(optStr);
-      const arrowStart = !isPathOnly && /<-|<->/.test(optStr);
+      const isDouble = /\bdouble\b/i.test(optStr);
+      const arrowEnd =
+        !isPathOnly && /(?:->|<->|-(?:stealth|latex|to|\{?\s*stealth|\{?\s*latex)\b)/i.test(optStr);
+      const arrowStart =
+        !isPathOnly && /(?:<-|<->|\b(?:stealth|latex|to)-)/i.test(optStr);
       const width = /\bvery\s+thick\b|\bultra\s+thick\b/i.test(optStr)
         ? 2.8
         : /\bthick\b/i.test(optStr)
@@ -1262,7 +1720,7 @@ function renderTikzPicture(raw: string): string {
             k++;
             continue;
           }
-          const pt = resolveTikzCoord(pGrp[0], coords);
+          const pt = resolveTikzCoord(pGrp[0], coords, null, nodeBoxes);
           if (pt) pts.push(pt);
           k = pGrp[1];
         }
@@ -1353,6 +1811,7 @@ function renderTikzPicture(raw: string): string {
             smooth,
             color,
             width,
+            isDouble,
           });
         }
         curSegments = [];
@@ -1678,7 +2137,9 @@ function renderTikzPicture(raw: string): string {
     }
   }
 
-  if (paths.length === 0 && dots.length === 0 && geoCircles.length === 0) return '';
+  if (paths.length === 0 && dots.length === 0 && geoCircles.length === 0 && labels.length < 2) {
+    return '';
+  }
 
   // Compute bounding box (sampling Bezier curves so peaks/valleys are never clipped)
   let minX = Infinity;
@@ -1724,9 +2185,10 @@ function renderTikzPicture(raw: string): string {
   if (!Number.isFinite(minX)) return '';
   const spanX = Math.max(0.5, maxX - minX);
   const spanY = Math.max(0.5, maxY - minY);
-  const pad = 38;
-  const targetInnerW = 340;
-  const targetInnerH = 260;
+  const pad = 40;
+  // Allow wider TikZ variation tables / matrices enough horizontal room so labels never collide
+  const targetInnerW = spanX / spanY > 2.0 ? Math.min(640, Math.max(420, spanX * 52)) : 340;
+  const targetInnerH = spanX / spanY > 2.0 ? 280 : 260;
   const scale = Math.min(targetInnerW / spanX, targetInnerH / spanY, 64);
   const W = Math.round(spanX * scale + pad * 2);
   const H = Math.round(spanY * scale + pad * 2);
@@ -1745,7 +2207,21 @@ function renderTikzPicture(raw: string): string {
     const styleAttr = `stroke="${p.color}" stroke-width="${p.width}" stroke-linejoin="round" stroke-linecap="round"${dashAttr}${fillAttr}`;
 
     const isPurePolyline = p.segments.every((s) => s.kind === 'move' || s.kind === 'line');
-    if (p.smooth && isPurePolyline && p.segments.length >= 3) {
+    if (p.isDouble && isPurePolyline && p.segments.length === 2) {
+      const s0 = p.segments[0];
+      const s1 = p.segments[1];
+      if ((s0.kind === 'move' || s0.kind === 'line') && (s1.kind === 'move' || s1.kind === 'line')) {
+        const x1 = sx(s0.to[0]);
+        const y1 = sy(s0.to[1]);
+        const x2 = sx(s1.to[0]);
+        const y2 = sy(s1.to[1]);
+        const len = Math.hypot(x2 - x1, y2 - y1) || 1;
+        const nx = (-(y2 - y1) / len) * 2.6;
+        const ny = ((x2 - x1) / len) * 2.6;
+        svgBody += `<path d="M${(x1 + nx).toFixed(1)} ${(y1 + ny).toFixed(1)}L${(x2 + nx).toFixed(1)} ${(y2 + ny).toFixed(1)}" ${styleAttr}/>`;
+        svgBody += `<path d="M${(x1 - nx).toFixed(1)} ${(y1 - ny).toFixed(1)}L${(x2 - nx).toFixed(1)} ${(y2 - ny).toFixed(1)}" ${styleAttr}/>`;
+      }
+    } else if (p.smooth && isPurePolyline && p.segments.length >= 3) {
       const screenPts = p.segments
         .filter((s): s is { kind: 'move' | 'line'; to: [number, number] } => s.kind === 'move' || s.kind === 'line')
         .map((s): [number, number] => [sx(s.to[0]), sy(s.to[1])]);

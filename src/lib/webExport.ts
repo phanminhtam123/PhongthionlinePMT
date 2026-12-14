@@ -254,11 +254,13 @@ button.go{background:var(--board);color:#fff;border-color:var(--board)}
 .math-tikz .math-fig{margin:0;max-width:none}
 .math-tikz-lbl{position:absolute;line-height:1.1;pointer-events:none}
 img.math-fig{stroke:none;background:#fff;border-radius:6px;padding:4px}
-.math-tb{width:auto;margin:10px auto;border-collapse:collapse}
-.math-tb td{padding:6px 14px}
+.math-tb{width:auto;min-width:max-content;margin:12px auto;border-collapse:collapse;font-size:1rem;line-height:1.45}
+.math-tb td{padding:8px 14px;white-space:nowrap;vertical-align:middle}
 .math-tb.bd td{border:1.5px solid currentColor}
 mjx-container[jax="SVG"]{display:inline;line-height:0;vertical-align:baseline}
 mjx-container[jax="SVG"]>svg{display:inline!important;vertical-align:baseline;max-width:100%;overflow:visible}
+.math-tb mjx-container[jax="SVG"],.math-bbt mjx-container[jax="SVG"],.math-tikz mjx-container[jax="SVG"]{white-space:nowrap;font-size:1em}
+.math-tb mjx-container[jax="SVG"]>svg,.math-bbt mjx-container[jax="SVG"]>svg,.math-tikz mjx-container[jax="SVG"]>svg{max-width:none!important}
 mjx-container[jax="SVG"][display="true"]{display:block;line-height:normal;overflow-x:auto;overflow-y:hidden;margin:.65em 0;text-align:center}
 mjx-container[jax="SVG"][display="true"]>svg{display:inline-block!important}
 .ok{color:#0f766e;font-weight:600}.bad{color:#b91c1c;font-weight:600}
