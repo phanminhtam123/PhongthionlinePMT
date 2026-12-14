@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
 import { CHOICE_LETTERS, readGroup } from './mathParser';
+import { tryConvertTableToTkzTab } from './bbtTableConverter';
 
 // ---------------------------------------------------------------------------
 // 1. Minimal, zero-dependency XML tree parser (works identically in Browser & Node)
@@ -808,6 +809,12 @@ async function buildMediaMap(zip: JSZip): Promise<{
 interface ExtractedTableCell {
   text: string;
   shaded: boolean;
+  colSpan: number;
+  vMerge: 'restart' | 'continue' | 'none';
+  vAlign: 'top' | 'center' | 'bottom' | '';
+  hasDoubleLeftBorder: boolean;
+  hasDoubleRightBorder: boolean;
+  rawLines: string[];
 }
 
 interface DocxExtractionState {
@@ -818,6 +825,7 @@ interface DocxExtractionState {
   equationCount: number;
   imageCount: number;
   tableCount: number;
+  bbtTableCount: number;
   legacyOleCount: number;
   redOrUnderlineAnswerCount: number;
   extractedShadedMcKeys: Map<number, string>;
@@ -1025,18 +1033,52 @@ function readTableMatrix(tblNode: XmlNode, state: DocxExtractionState): Extracte
     const row: ExtractedTableCell[] = [];
     for (const tc of childrenByLocal(tr, 'tc')) {
       const shaded = isShadedCell(tc);
+      const tcPr = childByLocal(tc, 'tcPr');
+      const gridSpanVal = Number(getAttr(childByLocal(tcPr, 'gridSpan'), 'val') || '1');
+      const colSpan = Number.isFinite(gridSpanVal) && gridSpanVal > 1 ? Math.round(gridSpanVal) : 1;
+
+      const vMergeNode = childByLocal(tcPr, 'vMerge');
+      const vMerge: 'restart' | 'continue' | 'none' = !vMergeNode
+        ? 'none'
+        : getAttr(vMergeNode, 'val').toLowerCase() === 'restart'
+          ? 'restart'
+          : 'continue';
+
+      const vAlignRaw = getAttr(childByLocal(tcPr, 'vAlign'), 'val').toLowerCase();
+      const vAlign: 'top' | 'center' | 'bottom' | '' =
+        vAlignRaw === 'top' || vAlignRaw === 'center' || vAlignRaw === 'bottom' ? vAlignRaw : '';
+
+      const tcBorders = childByLocal(tcPr, 'tcBorders');
+      const leftBorder = getAttr(childByLocal(tcBorders, 'left'), 'val').toLowerCase();
+      const rightBorder = getAttr(childByLocal(tcBorders, 'right'), 'val').toLowerCase();
+      const hasDoubleLeftBorder = leftBorder === 'double' || leftBorder === 'triple';
+      const hasDoubleRightBorder = rightBorder === 'double' || rightBorder === 'triple';
+
       const cellParts: string[] = [];
+      const rawLines: string[] = [];
       for (const child of tc.children) {
         if (child.localName === 'p') {
           const line = serializeParagraph(child, state);
+          rawLines.push(line);
           if (line) cellParts.push(line);
         } else if (child.localName === 'tbl') {
           // Nested table: flatten cleanly
           const nested = readTableMatrix(child, state);
-          cellParts.push(nested.map((r) => r.map((c) => c.text).filter(Boolean).join(' ')).join('\n'));
+          const flat = nested.map((r) => r.map((c) => c.text).filter(Boolean).join(' ')).join('\n');
+          rawLines.push(flat);
+          if (flat) cellParts.push(flat);
         }
       }
-      row.push({ text: cellParts.join('\n').trim(), shaded });
+      row.push({
+        text: cellParts.join('\n').trim(),
+        shaded,
+        colSpan,
+        vMerge,
+        vAlign,
+        hasDoubleLeftBorder,
+        hasDoubleRightBorder,
+        rawLines,
+      });
     }
     if (row.length > 0) rows.push(row);
   }
@@ -1365,6 +1407,7 @@ export async function parseDocxExam(arrayBuffer: ArrayBuffer): Promise<DocxExamP
     equationCount: 0,
     imageCount: 0,
     tableCount: 0,
+    bbtTableCount: 0,
     legacyOleCount: 0,
     redOrUnderlineAnswerCount: 0,
     extractedShadedMcKeys: new Map(),
@@ -1451,6 +1494,14 @@ export async function parseDocxExam(arrayBuffer: ArrayBuffer): Promise<DocxExamP
         continue;
       }
 
+      // Bảng biến thiên (BBT) / Bảng xét dấu drawn as a Word table -> convert directly to tkz-tab TikZ (never tabular or key table!)
+      const bbtTikz = tryConvertTableToTkzTab(rows);
+      if (bbtTikz) {
+        state.bbtTableCount++;
+        blocks.push(bbtTikz);
+        continue;
+      }
+
       // Classic 2-row Answer Key table
       const twoRowPairs = tryExtractTwoRowKeyTable(rows);
       if (twoRowPairs.length >= 2) {
@@ -1516,6 +1567,11 @@ export async function parseDocxExam(arrayBuffer: ArrayBuffer): Promise<DocxExamP
   if (state.imageCount > 0) {
     notes.push(`Đã giữ nguyên ${state.imageCount} hình ảnh / đồ thị nhúng từ file Word.`);
   }
+  if (state.bbtTableCount > 0) {
+    notes.push(
+      `Đã tự động nhận diện ${state.bbtTableCount} bảng biến thiên / bảng xét dấu dạng bảng Word và chuyển trực tiếp sang môi trường TikZ tkz-tab.`,
+    );
+  }
   if (state.tableCount > 0) {
     notes.push(`Đã giữ nguyên ${state.tableCount} bảng số liệu sang định dạng bảng LaTeX.`);
   }
@@ -1571,6 +1627,7 @@ export async function parseDocxAnswerKey(arrayBuffer: ArrayBuffer): Promise<Extr
     equationCount: 0,
     imageCount: 0,
     tableCount: 0,
+    bbtTableCount: 0,
     legacyOleCount: 0,
     redOrUnderlineAnswerCount: 0,
     extractedShadedMcKeys: new Map(),

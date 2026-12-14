@@ -1,5 +1,6 @@
 import type { ExamDraft } from '../types/exam';
 import { parseLatexExam, stripTrailingOptionPunctuation } from './mathParser';
+import { convertBbtTabularsToTkzTab } from './bbtTableConverter';
 
 const UNICODE_TO_LATEX: Array<[RegExp, string]> = [
   [/≤/g, '$\\le$'],
@@ -169,7 +170,7 @@ export function formatExamToExTestLatex(rawLatex: string): string {
     }
     sectionLocalIndex++;
 
-    const prompt = normalizeMathTextForExTest(q.t).trim();
+    const prompt = convertBbtTabularsToTkzTab(normalizeMathTextForExTest(q.t)).trim();
 
     if (q.type === 'mc') {
       const trueIdx = q.trueIndices && q.trueIndices.length > 0 ? q.trueIndices : [];

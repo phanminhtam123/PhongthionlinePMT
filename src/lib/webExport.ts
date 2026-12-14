@@ -20,6 +20,7 @@ import {
   parseDocxExam,
 } from './docxParser';
 import { formatExamToExTestLatex } from './exTestConverter';
+import { tryConvertTableToTkzTab, type BbtTableCell } from './bbtTableConverter';
 
 const PUBLIC_BASE_URL_KEY = 'math_exam_public_base_url';
 
@@ -464,6 +465,32 @@ function convertDocxHtmlToStructuredText(html: string): {
         /(?:^|\s)a\s*[).]/.test(rawText) && /(?:^|\s)b\s*[).]/.test(rawText) && /(?:^|\s)c\s*[).]/.test(rawText);
       if (hasMcOptions || hasTfOptions) {
         return '\n' + rows.map((r) => r.filter(Boolean).join('\n')).join('\n') + '\n';
+      }
+
+      // Bảng biến thiên (BBT) / Bảng xét dấu in Word table -> convert directly to tkz-tab TikZ (never tabular or key table!)
+      const bbtCellRows: BbtTableCell[][] = Array.from(
+        el.querySelectorAll(':scope > tbody > tr, :scope > thead > tr, :scope > tr'),
+      ).map((tr) =>
+        Array.from(tr.querySelectorAll(':scope > th, :scope > td')).map((td) => {
+          const text = Array.from(td.childNodes)
+            .map((c) => serializeNode(c, listDepth))
+            .join('')
+            .replace(/\u00A0/g, ' ')
+            .trim();
+          const colSpan = Math.max(1, Number(td.getAttribute('colspan') || '1') || 1);
+          const vAlignAttr = (td.getAttribute('valign') || '').toLowerCase();
+          const vAlign: 'top' | 'center' | 'bottom' | '' =
+            vAlignAttr === 'top' || vAlignAttr === 'bottom' || vAlignAttr === 'center'
+              ? vAlignAttr
+              : vAlignAttr === 'middle'
+                ? 'center'
+                : '';
+          return { text, colSpan, vAlign };
+        }),
+      );
+      const bbtTikz = tryConvertTableToTkzTab(bbtCellRows);
+      if (bbtTikz) {
+        return `\n${bbtTikz}\n`;
       }
 
       // Answer-key table (rows of question numbers & A/B/C/D answers) -> flatten as tab-separated pairs

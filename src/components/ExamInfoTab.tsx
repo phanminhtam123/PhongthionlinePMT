@@ -312,12 +312,9 @@ export function ExamInfoTab({
         {/* File Import & Direct Paste */}
         <div className="rounded-xl border border-dashed border-[#a6bdb1] dark:border-[#3a5247] bg-[#f8faf9] dark:bg-[#131c18] p-5 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="space-y-1">
+            <div>
               <p className="text-sm font-semibold text-[#17231e] dark:text-[#e6eee9]">
-                Nhận file Word (.docx) / PDF (.pdf) → LaTeX gói ex_test → Đưa vào giao diện đề
-              </p>
-              <p className="text-xs text-[#546960] dark:text-[#98aea3]">
-                Tự chuyển đổi Word Equation &amp; ký hiệu toán sang chuẩn <code className="font-mono">ex_test</code> (<code className="font-mono">\begin&#123;ex&#125;</code>, <code className="font-mono">\choice</code>, <code className="font-mono">\choiceTF</code>, <code className="font-mono">\shortans</code>), giữ nguyên ảnh/bảng số liệu và hỗ trợ ghép riêng file đáp án Word.
+                Nhập đề thi (tex/PDF/docx)
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2 shrink-0">

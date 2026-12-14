@@ -78,13 +78,13 @@ QUY TẮC BẮT BUỘC (KHÔNG ĐƯỢC VI PHẠM):
    - Kiểm tra kỹ mọi cặp ngoặc nhọn { } và cặp $ $ đều đóng mở đầy đủ, cân bằng 100%.
 
 4. BẢNG BIẾN THIÊN, BẢNG XÉT DẤU, BẢNG SỐ LIỆU, ĐỒ THỊ & HÌNH VẼ:
-   - Bảng xét dấu / Bảng biến thiên: chuyển chính xác sang môi trường TikZ tkz-tab:
+   - Bảng xét dấu / Bảng biến thiên (BBT): TUYỆT ĐỐI KHÔNG dùng \\begin{tabular}. Kể cả khi đầu vào từ Word đang là bảng thường (table) hay \\begin{tabular}, BẮT BUỘC chuyển sang môi trường TikZ tkz-tab:
      \\begin{tikzpicture}
      \\tkzTabInit{$x$/1,$y'$/1,$y$/2}{$-\\infty$,$0$,$1$,$+\\infty$}
      \\tkzTabLine{,+,0,-,d,+,}
      \\tkzTabVar{-/$0$,+/$2$,-D-/$-\infty$/$3$,+/$5$}
      \\end{tikzpicture}
-     (Lưu ý: nếu chỉ có 2 dòng x và y' như bảng xét dấu đạo hàm thì chỉ dùng \\tkzTabInit{$x$/1,$y'$/1}{...} và \\tkzTabLine{...}, không thêm \\tkzTabVar. Dùng d cho 2 gạch đứng không xác định tại 1 giá trị.)
+     (Lưu ý: nếu chỉ có 2 dòng x và y' như bảng xét dấu đạo hàm thì chỉ dùng \\tkzTabInit{$x$/1,$y'$/1}{...} và \\tkzTabLine{...}, không thêm \\tkzTabVar. Dùng d cho 2 gạch đứng không xác định tại 1 giá trị. Nếu đầu vào từ Word đã có sẵn khối \\begin{tikzpicture}\\tkzTabInit...\\end{tikzpicture} thì giữ nguyên môi trường tkz-tab đó và chỉ hoàn thiện nếu thiếu dấu/giá trị.)
    - Bảng số liệu thống kê (như Quãng đường / Số ngày, Năng suất / Số thửa ruộng): dùng \\begin{tabular}{|c|c|...}\\hline ... \\\\ \\hline ... \\\\ \\hline\\end{tabular}.
    - Biểu đồ cột thống kê có nhiều cột / nhóm (như thời gian tập thể dục của 2 người): chuyển ĐẦY ĐỦ số liệu thành bảng \\begin{tabular} rõ ràng ghi đầy đủ từng nhóm khoảng và giá trị từng cột để học sinh đọc chính xác 100%.
    - Đồ thị hàm số (nếu nhìn rõ hàm số vẽ trên đồ thị): dùng \\dothi{<biểu thức JavaScript-safe dùng +,-,*,/,^>}{<xmin>}{<xmax>} (ví dụ: \\dothi{(x+1)/(x-1)}{-3}{5}).
@@ -160,7 +160,7 @@ async function startServer() {
         });
       } else if (mode === 'word_text' && structuredText && structuredText.trim()) {
         parts.push({
-          text: `Dưới đây là nội dung trích xuất từ tệp Word "${fileName || 'de-thi.docx'}" (các vị trí [[IMG_k]] là ảnh nhúng phải GIỮ NGUYÊN CHÍNH XÁC, [[TRUE]] đánh dấu phương án đúng từ gạch chân/tô đỏ). Hãy chuyển toàn bộ sang mã LaTeX chuẩn gói ex_test sạch đẹp, sửa mọi công thức toán chưa bọc $...$ sang LaTeX chuẩn, và giữ nguyên 100% số lượng câu hỏi cùng toàn bộ placeholder [[IMG_k]]:\n\n${structuredText}`,
+          text: `Dưới đây là nội dung trích xuất từ tệp Word "${fileName || 'de-thi.docx'}" (các vị trí [[IMG_k]] là ảnh nhúng phải GIỮ NGUYÊN CHÍNH XÁC, [[TRUE]] đánh dấu phương án đúng từ gạch chân/tô đỏ). Hãy chuyển toàn bộ sang mã LaTeX chuẩn gói ex_test sạch đẹp, sửa mọi công thức toán chưa bọc $...$ sang LaTeX chuẩn, TUYỆT ĐỐI chuyển mọi Bảng biến thiên / Bảng xét dấu sang môi trường \\begin{tikzpicture}\\tkzTabInit...\\end{tikzpicture} (không dùng tabular cho BBT), và giữ nguyên 100% số lượng câu hỏi cùng toàn bộ placeholder [[IMG_k]]:\n\n${structuredText}`,
         });
       } else {
         res.status(400).json({ error: 'Thiếu dữ liệu đầu vào hợp lệ để nhận diện.' });

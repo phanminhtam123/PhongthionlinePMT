@@ -215,14 +215,110 @@ export function stripTrailingOptionPunctuation(opt: string): string {
   return s;
 }
 
-function cleanLatexText(s: string): string {
+/**
+ * Unwraps common LaTeX box/scaling/alignment wrappers around figures or text inside \immini{}{}
+ * (e.g. \scalebox{0.8}{...}, \resizebox{5cm}{!}{...}, \adjustbox{...}{...}, \fbox{...},
+ * \begin{minipage}[...]{...}...\end{minipage}, \begin{center}...\end{center}, \centering).
+ */
+function unwrapFigureWrappers(s: string): string {
   let out = s
-    .replace(/\\(begin|end)\{(center|itemize|enumerate|flushleft|flushright)\}/g, '')
-    .replace(/\\item\b\s*/g, '\n• ')
-    .replace(/\\(noindent|newline|par)\b/g, '\n\n')
-    .replace(/\\(medskip|smallskip|bigskip)\b/g, '\n\n');
-  out = unwrapBalancedCommands(out, ['textbf', 'textit', 'emph', 'underline', 'textsc']);
-  return flowContinuousProse(out);
+    .replace(/\\(begin|end)\{(center|flushleft|flushright)\}/g, '')
+    .replace(/\\begin\{minipage\}(?:\s*\[[^\]]*\])*\s*\{[^{}]*\}/g, '')
+    .replace(/\\end\{minipage\}/g, '')
+    .replace(/\\(centering|hfill|vfill|raggedright|raggedleft)(?![a-zA-Z])/g, '')
+    .replace(/\\(vspace|hspace)\*?\s*\{[^{}]*\}/g, '');
+
+  let guard = 0;
+  while (guard++ < 30) {
+    let changed = false;
+
+    // \scalebox{h}[v]{body} or \scalebox{h}{body}
+    const sb = /\\scalebox(?![a-zA-Z])/.exec(out);
+    if (sb) {
+      let c = sb.index + sb[0].length;
+      const g1 = readGroup(out, c);
+      if (g1) {
+        c = g1[1];
+        const opt = readBracketArg(out, c);
+        if (opt) c = opt[1];
+        const body = readGroup(out, c);
+        if (body) {
+          out = out.slice(0, sb.index) + body[0] + out.slice(body[1]);
+          changed = true;
+          continue;
+        }
+      }
+    }
+
+    // \resizebox*{w}{h}{body} or \resizebox{w}{h}{body}
+    const rb = /\\resizebox\*?(?![a-zA-Z])/.exec(out);
+    if (rb) {
+      let c = rb.index + rb[0].length;
+      const g1 = readGroup(out, c);
+      const g2 = g1 && readGroup(out, g1[1]);
+      const body = g2 && readGroup(out, g2[1]);
+      if (body) {
+        out = out.slice(0, rb.index) + body[0] + out.slice(body[1]);
+        changed = true;
+        continue;
+      }
+    }
+
+    // \adjustbox{opts}{body} or \rotatebox[opts]{angle}{body}
+    const ab = /\\(adjustbox|rotatebox)(?![a-zA-Z])/.exec(out);
+    if (ab) {
+      let c = ab.index + ab[0].length;
+      const opt = readBracketArg(out, c);
+      if (opt) c = opt[1];
+      const g1 = readGroup(out, c);
+      const body = g1 && readGroup(out, g1[1]);
+      if (body) {
+        out = out.slice(0, ab.index) + body[0] + out.slice(body[1]);
+        changed = true;
+        continue;
+      }
+    }
+
+    // \fbox{body}, \mbox{body}, \framebox[...][...]{body}
+    const fb = /\\(fbox|mbox|framebox|makebox)(?![a-zA-Z])/.exec(out);
+    if (fb) {
+      let c = fb.index + fb[0].length;
+      let opt = readBracketArg(out, c);
+      while (opt) {
+        c = opt[1];
+        opt = readBracketArg(out, c);
+      }
+      const body = readGroup(out, c);
+      if (body) {
+        out = out.slice(0, fb.index) + body[0] + out.slice(body[1]);
+        changed = true;
+        continue;
+      }
+    }
+
+    if (!changed) break;
+  }
+
+  return out;
+}
+
+function cleanLatexText(s: string): string {
+  const unwrapped = unwrapFigureWrappers(s);
+  const parts = unwrapped.split(FIG_REGEX);
+  const cleaned = parts
+    .map((part, idx) => {
+      // Preserve figure blocks (tikzpicture, tabular, \dothi, \bieudo, \hinh, \includegraphics) untouched
+      if (idx % 2 === 1) return `\n${part.trim()}\n`;
+      let out = part
+        .replace(/\\(begin|end)\{(center|itemize|enumerate|flushleft|flushright)\}/g, '')
+        .replace(/\\item\b\s*/g, '\n• ')
+        .replace(/\\(noindent|newline|par)\b/g, '\n\n')
+        .replace(/\\(medskip|smallskip|bigskip)\b/g, '\n\n');
+      out = unwrapBalancedCommands(out, ['textbf', 'textit', 'emph', 'underline', 'textsc']);
+      return out;
+    })
+    .join('');
+  return flowContinuousProse(cleaned);
 }
 
 const svgLine = (a: number, b: number, c: number, d: number, extra = '') =>
@@ -272,7 +368,9 @@ function renderVariationTable(s: string): string {
   const [rows, xs] = parsedArgs;
   if (!rows || !xs || xs.length === 0) return '';
 
-  const lines: Array<[string, string[]]> = [...s.matchAll(/\\tkzTab(Line|Var)\s*(?=\{)/g)].map((m) => {
+  const lines: Array<[string, string[]]> = [
+    ...s.matchAll(/\\tkzTab(Line|Var)\s*(?:\[[^\]]*\]\s*)?(?=\{)/g),
+  ].map((m) => {
     const g = readGroup(s, (m.index ?? 0) + m[0].length);
     return [m[1], g ? splitTopLevel(g[0]) : []];
   });
@@ -539,20 +637,122 @@ function evalSafeTikzExpr(rawExpr: string, xVal: number): number {
   if (!/^([0-9x+\-*/^().]|sin|cos|tan|sqrt|abs|ln|log|exp|pi|e)+$/.test(expr)) {
     return NaN;
   }
-  const jsExpr = expr
+  let jsExpr = expr
     .replace(/(\d)(?=[x(sctalep])/g, '$1*')
     .replace(/([x)])(?=[x(])/g, '$1*')
     .replace(/sin|cos|tan|sqrt|abs|exp|ln|log|pi|e/g, (n) => {
       const map: Record<string, string> = { ln: 'log', log: 'log10', pi: 'PI', e: 'E' };
       return `Math.${map[n] || n}`;
-    })
-    .replace(/(x|\d+(?:\.\d+)?|\([^()]*\))\^(-?\d+(?:\.\d+)?)/g, 'Math.pow($1,$2)');
+    });
+  // Support chained/nested powers like (\x)^3, x^2, (x-1)^2
+  for (let i = 0; i < 4; i++) {
+    const next = jsExpr.replace(
+      /(x|\d+(?:\.\d+)?|\([^()]*\))\^(-?\d+(?:\.\d+)?|\([^()]*\))/g,
+      'Math.pow($1,$2)',
+    );
+    if (next === jsExpr) break;
+    jsExpr = next;
+  }
   try {
     const fn = Function('x', `return ${jsExpr}`) as (x: number) => number;
     return fn(xVal);
   } catch {
     return NaN;
   }
+}
+
+/** Expands simple TikZ \foreach loops (e.g. \foreach \x in {-1,1,2}{...} or \foreach \x/\g in {-1/below,2/above} \draw ...;) */
+function expandTikzForeach(body: string): string {
+  let out = body;
+  let guard = 0;
+  while (guard++ < 20) {
+    const m = /\\foreach\s+((?:\\[a-zA-Z]+\s*\/\s*)*\\[a-zA-Z]+)\s+in\s*\{/.exec(out);
+    if (!m) break;
+    const vars = m[1]
+      .split('/')
+      .map((v) => v.trim())
+      .filter(Boolean);
+    const listStart = m.index + m[0].length - 1;
+    const listGrp = readGroup(out, listStart);
+    if (!listGrp) break;
+
+    let cursor = listGrp[1];
+    while (cursor < out.length && /\s/.test(out[cursor])) cursor++;
+
+    let loopBody = '';
+    let endCursor = cursor;
+    if (out[cursor] === '{') {
+      const bGrp = readGroup(out, cursor);
+      if (!bGrp) break;
+      loopBody = bGrp[0];
+      endCursor = bGrp[1];
+    } else {
+      // Single unbraced statement ending at top-level ';'
+      let depth = 0;
+      let j = cursor;
+      for (; j < out.length; j++) {
+        if (out[j] === '\\') {
+          j++;
+          continue;
+        }
+        if (out[j] === '{') depth++;
+        if (out[j] === '}') depth = Math.max(0, depth - 1);
+        if (out[j] === ';' && depth === 0) {
+          j++;
+          break;
+        }
+      }
+      loopBody = out.slice(cursor, j);
+      endCursor = j;
+    }
+
+    // Parse item list including arithmetic ranges like {-2,...,3} or {-2,-1,...,3}
+    const rawItems = splitTopLevel(listGrp[0]).filter(Boolean);
+    const items: string[] = [];
+    for (let i = 0; i < rawItems.length && items.length < 40; i++) {
+      if (rawItems[i] === '...' && i > 0 && i + 1 < rawItems.length) {
+        const endVal = Number(rawItems[i + 1]);
+        const prevVal = Number(items[items.length - 1]);
+        const step =
+          items.length >= 2 && Number.isFinite(Number(items[items.length - 2]))
+            ? prevVal - Number(items[items.length - 2])
+            : endVal >= prevVal
+              ? 1
+              : -1;
+        if (Number.isFinite(endVal) && Number.isFinite(prevVal) && step !== 0) {
+          let cur = prevVal + step;
+          let steps = 0;
+          while (
+            steps++ < 40 &&
+            items.length < 40 &&
+            ((step > 0 && cur <= endVal + 1e-6) || (step < 0 && cur >= endVal - 1e-6))
+          ) {
+            items.push(String(Number(cur.toFixed(4))));
+            cur += step;
+          }
+          i++; // skip endVal already emitted
+          continue;
+        }
+      }
+      items.push(rawItems[i]);
+    }
+
+    const expanded = items
+      .map((item) => {
+        const vals = vars.length > 1 ? item.split('/').map((x) => x.trim()) : [item.trim()];
+        let inst = loopBody;
+        vars.forEach((v, idx) => {
+          const val = vals[idx] ?? '';
+          const escapedVar = v.replace(/\\/g, '\\\\');
+          inst = inst.replace(new RegExp(`${escapedVar}(?![a-zA-Z])`, 'g'), val);
+        });
+        return inst;
+      })
+      .join('\n');
+
+    out = out.slice(0, m.index) + expanded + out.slice(endCursor);
+  }
+  return out;
 }
 
 function splitTikzStatements(body: string): string[] {
@@ -593,9 +793,18 @@ function readParenGroup(s: string, startIndex: number): [string, number] | null 
   return null;
 }
 
+function evalSimpleNumber(raw: string): number {
+  const s = raw.trim();
+  if (!s) return NaN;
+  const direct = Number(s);
+  if (Number.isFinite(direct)) return direct;
+  return evalSafeTikzExpr(s, 0);
+}
+
 function resolveTikzCoord(
   raw: string,
   coords: Map<string, [number, number]>,
+  relativeBase?: [number, number] | null,
 ): [number, number] | null {
   const s = raw.trim();
   if (!s) return null;
@@ -626,15 +835,30 @@ function resolveTikzCoord(
 
   // Named coordinate
   if (coords.has(s)) {
-    return coords.get(s)!;
+    const pt = coords.get(s)!;
+    return relativeBase ? [relativeBase[0] + pt[0], relativeBase[1] + pt[1]] : pt;
   }
 
-  // Numeric pair (x, y)
-  const pair = s.match(/^([+-]?\d*\.?\d+)\s*,\s*([+-]?\d*\.?\d+)$/);
-  if (pair) {
-    const x = Number(pair[1]);
-    const y = Number(pair[2]);
-    if (Number.isFinite(x) && Number.isFinite(y)) return [x, y];
+  // Polar coordinate (angle:radius), e.g. (60:2)
+  const polar = s.match(/^([^:,]+):([^:,]+)$/);
+  if (polar) {
+    const deg = evalSimpleNumber(polar[1]);
+    const rad = evalSimpleNumber(polar[2]);
+    if (Number.isFinite(deg) && Number.isFinite(rad)) {
+      const dx = rad * Math.cos((deg * Math.PI) / 180);
+      const dy = rad * Math.sin((deg * Math.PI) / 180);
+      return relativeBase ? [relativeBase[0] + dx, relativeBase[1] + dy] : [dx, dy];
+    }
+  }
+
+  // Numeric or arithmetic pair (x, y)
+  const commaIdx = s.indexOf(',');
+  if (commaIdx > 0 && s.indexOf(',', commaIdx + 1) < 0) {
+    const x = evalSimpleNumber(s.slice(0, commaIdx));
+    const y = evalSimpleNumber(s.slice(commaIdx + 1));
+    if (Number.isFinite(x) && Number.isFinite(y)) {
+      return relativeBase ? [relativeBase[0] + x, relativeBase[1] + y] : [x, y];
+    }
   }
   return null;
 }
@@ -688,11 +912,64 @@ function tikzAnchorTransform(pos: string): string {
   return `translate(${tx}, ${ty})`;
 }
 
+type TikzSegment =
+  | { kind: 'move'; to: [number, number] }
+  | { kind: 'line'; to: [number, number] }
+  | { kind: 'cubic'; c1: [number, number]; c2: [number, number]; to: [number, number] }
+  | { kind: 'quad'; c1: [number, number]; to: [number, number] }
+  | { kind: 'close' };
+
+function evalCubicBezier(
+  p0: [number, number],
+  c1: [number, number],
+  c2: [number, number],
+  p1: [number, number],
+  t: number,
+): [number, number] {
+  const u = 1 - t;
+  const x =
+    u * u * u * p0[0] +
+    3 * u * u * t * c1[0] +
+    3 * u * t * t * c2[0] +
+    t * t * t * p1[0];
+  const y =
+    u * u * u * p0[1] +
+    3 * u * u * t * c1[1] +
+    3 * u * t * t * c2[1] +
+    t * t * t * p1[1];
+  return [x, y];
+}
+
+function evalQuadBezier(
+  p0: [number, number],
+  c1: [number, number],
+  p1: [number, number],
+  t: number,
+): [number, number] {
+  const u = 1 - t;
+  return [
+    u * u * p0[0] + 2 * u * t * c1[0] + t * t * p1[0],
+    u * u * p0[1] + 2 * u * t * c1[1] + t * t * p1[1],
+  ];
+}
+
+function parseTikzFillColor(opts: string): string | null {
+  const m = /\bfill\s*=\s*([a-zA-Z]+)/i.exec(opts);
+  if (!m) return null;
+  const name = m[1].toLowerCase();
+  if (name === 'none') return 'none';
+  if (name === 'white') return '#ffffff';
+  return parseTikzColor(name, 'currentColor');
+}
+
 /**
  * Vector SVG renderer for standard 2D/3D-projected TikZ math figures:
- * coordinates (including calc + / - / !t!), axes & arrows, dashed/solid polylines & cycles,
- * smooth `plot coordinates {...}`, function plots `plot (\x, {expr})` with `domain=a:b`,
- * filled dots `\fill ... circle (...)`, and MathJax-rendered `\node` labels.
+ * coordinates (numeric, named, polar, relative +/++, calc + / - / !t!),
+ * axes & arrows, dashed/dotted/solid polylines, orthogonal |- / -|,
+ * cubic & quadratic Bezier curves (`.. controls (c1) and (c2) .. (p)`),
+ * smooth `plot coordinates {...}`, function plots `plot[domain=a:b] (\x, {expr})`,
+ * circles, rectangles, grids, `\foreach`, `\begin{scope}`, `\clip`,
+ * filled/open dots `\fill`/`\filldraw`, and MathJax-rendered `\node` labels.
  */
 function renderTikzPicture(raw: string): string {
   const startIdx = raw.indexOf('\\begin{tikzpicture}');
@@ -702,25 +979,83 @@ function renderTikzPicture(raw: string): string {
   let bodyStart = startIdx + '\\begin{tikzpicture}'.length;
   const envOpt = readBracketArg(raw, bodyStart);
   if (envOpt) bodyStart = envOpt[1];
-  const body = raw.slice(bodyStart, endIdx);
+
+  let body = raw.slice(bodyStart, endIdx);
+  // Strip scope wrappers and \tikzset while keeping inner draw statements intact
+  body = body
+    .replace(/\\begin\{scope\}(?:\s*\[[^\]]*\])?/g, '')
+    .replace(/\\end\{scope\}/g, '')
+    .replace(/\\tikzset\s*\{[^{}]*\}/g, '');
+  body = expandTikzForeach(body);
 
   const coords = new Map<string, [number, number]>();
   const paths: Array<{
-    pts: Array<[number, number]>;
-    closed: boolean;
+    segments: TikzSegment[];
     arrowEnd: boolean;
     arrowStart: boolean;
-    dashed: boolean;
+    dashStyle: 'none' | 'dashed' | 'dotted';
     smooth: boolean;
     color: string;
     width: number;
+    fill?: string;
   }> = [];
-  const dots: Array<{ x: number; y: number; r: number; color: string }> = [];
+  const dots: Array<{ x: number; y: number; r: number; fill: string; stroke: string }> = [];
+  const geoCircles: Array<{
+    cx: number;
+    cy: number;
+    r: number;
+    color: string;
+    width: number;
+    dashStyle: 'none' | 'dashed' | 'dotted';
+    fill?: string;
+  }> = [];
   const labels: Array<{ x: number; y: number; text: string; pos: string; color: string }> = [];
+
+  let clipBounds: { minX: number; maxX: number; minY: number; maxY: number } | null = null;
 
   const statements = splitTikzStatements(body);
 
+  const readCoordAt = (
+    str: string,
+    idx: number,
+    base?: [number, number] | null,
+  ): { pt: [number, number]; next: number; isRelative: boolean } | null => {
+    let k = idx;
+    while (k < str.length && /\s/.test(str[k])) k++;
+    let isRelative = false;
+    if (str.startsWith('++', k)) {
+      isRelative = true;
+      k += 2;
+    } else if (str[k] === '+' && str.slice(k + 1).trimStart().startsWith('(')) {
+      isRelative = true;
+      k += 1;
+    }
+    const pGrp = readParenGroup(str, k);
+    if (!pGrp) return null;
+    const pt = resolveTikzCoord(pGrp[0], coords, isRelative ? base : null);
+    if (!pt) return null;
+    return { pt, next: pGrp[1], isRelative };
+  };
+
   for (const stmt of statements) {
+    // 0. \clip (x1,y1) rectangle (x2,y2)
+    if (stmt.startsWith('\\clip')) {
+      const m = /\(([^)]+)\)\s*rectangle\s*\(([^)]+)\)/i.exec(stmt);
+      if (m) {
+        const p1 = resolveTikzCoord(m[1], coords);
+        const p2 = resolveTikzCoord(m[2], coords);
+        if (p1 && p2) {
+          clipBounds = {
+            minX: Math.min(p1[0], p2[0]),
+            maxX: Math.max(p1[0], p2[0]),
+            minY: Math.min(p1[1], p2[1]),
+            maxY: Math.max(p1[1], p2[1]),
+          };
+        }
+      }
+      continue;
+    }
+
     // 1. \coordinate (Name) at (expr)
     if (stmt.startsWith('\\coordinate')) {
       let c = '\\coordinate'.length;
@@ -737,179 +1072,133 @@ function renderTikzPicture(raw: string): string {
       continue;
     }
 
-    // 2. \node[pos] at (coord) {label}
+    // 2. \node[pos] (optionalName) at (coord) [optionalPos2] {label}
     if (stmt.startsWith('\\node')) {
       let c = '\\node'.length;
-      const opt = readBracketArg(stmt, c);
-      const optStr = opt ? opt[0] : '';
-      if (opt) c = opt[1];
-      const atIdx = stmt.indexOf('at', c);
-      if (atIdx < 0) continue;
-      const coordGrp = readParenGroup(stmt, atIdx + 2);
+      const opt1 = readBracketArg(stmt, c);
+      let optStr = opt1 ? opt1[0] : '';
+      if (opt1) c = opt1[1];
+
+      // Optional node name (O) before `at`
+      let nodeName = '';
+      const maybeName = readParenGroup(stmt, c);
+      const afterC = stmt.slice(c).trimStart();
+      if (maybeName && !afterC.startsWith('at')) {
+        nodeName = maybeName[0].trim();
+        c = maybeName[1];
+      }
+
+      const atMatch = /\bat\b/.exec(stmt.slice(c));
+      if (!atMatch) continue;
+      const coordGrp = readParenGroup(stmt, c + atMatch.index + 2);
       if (!coordGrp) continue;
-      const textGrp = readGroup(stmt, coordGrp[1]);
+      c = coordGrp[1];
+      const opt2 = readBracketArg(stmt, c);
+      if (opt2) {
+        optStr = `${optStr},${opt2[0]}`;
+        c = opt2[1];
+      }
+      const textGrp = readGroup(stmt, c);
       const pt = resolveTikzCoord(coordGrp[0], coords);
-      if (pt && textGrp) {
-        labels.push({
-          x: pt[0],
-          y: pt[1],
-          text: textGrp[0].trim(),
-          pos: optStr,
-          color: parseTikzColor(optStr),
-        });
-      }
-      continue;
-    }
-
-    // 3. \fill[opts] (pt) circle (2pt) [node[pos]{text}] ...
-    if (stmt.startsWith('\\fill')) {
-      let c = stmt.startsWith('\\filldraw') ? '\\filldraw'.length : '\\fill'.length;
-      const opt = readBracketArg(stmt, c);
-      const optStr = opt ? opt[0] : '';
-      if (opt) c = opt[1];
-      const color = parseTikzColor(optStr);
-
-      let lastPt: [number, number] | null = null;
-      while (c < stmt.length) {
-        while (c < stmt.length && /\s/.test(stmt[c])) c++;
-        if (c >= stmt.length) break;
-        if (stmt[c] === '(') {
-          const pGrp = readParenGroup(stmt, c);
-          if (!pGrp) break;
-          c = pGrp[1];
-          const pt = resolveTikzCoord(pGrp[0], coords);
-          if (pt) lastPt = pt;
-          continue;
-        }
-        const circleMatch = /^circle\s*\(([^)]+)\)/i.exec(stmt.slice(c));
-        if (circleMatch && lastPt) {
-          const rNum = parseFloat(circleMatch[1]) || 2;
-          dots.push({ x: lastPt[0], y: lastPt[1], r: Math.max(2.6, Math.min(5, rNum * 1.6)), color });
-          c += circleMatch[0].length;
-          continue;
-        }
-        if (stmt.slice(c).startsWith('node') && lastPt) {
-          c += 4;
-          const nOpt = readBracketArg(stmt, c);
-          if (nOpt) c = nOpt[1];
-          const nGrp = readGroup(stmt, c);
-          if (nGrp) {
-            c = nGrp[1];
-            labels.push({
-              x: lastPt[0],
-              y: lastPt[1],
-              text: nGrp[0].trim(),
-              pos: nOpt ? nOpt[0] : '',
-              color: parseTikzColor(nOpt ? nOpt[0] : ''),
-            });
-            continue;
-          }
-        }
-        c++;
-      }
-      continue;
-    }
-
-    // 4. \draw[opts] ...
-    if (stmt.startsWith('\\draw')) {
-      let c = '\\draw'.length;
-      const opt = readBracketArg(stmt, c);
-      const optStr = opt ? opt[0] : '';
-      if (opt) c = opt[1];
-      const rest = stmt.slice(c).trim();
-      const color = parseTikzColor(optStr);
-      const dashed = /\bdashed\b|\bdotted\b/i.test(optStr);
-      const smooth = /\bsmooth\b/i.test(optStr);
-      const arrowEnd = /->|<->/.test(optStr);
-      const arrowStart = /<-|<->/.test(optStr);
-      const width = /\bvery\s+thick\b/i.test(optStr)
-        ? 2.8
-        : /\bthick\b/i.test(optStr)
-          ? 2.3
-          : dashed
-            ? 1.4
-            : 1.8;
-
-      // 4a. plot coordinates { (x,y) (x,y) ... }
-      const plotCoordMatch = /\bplot\s+coordinates\s*\{([\s\S]*)\}/i.exec(rest);
-      if (plotCoordMatch) {
-        const pts: Array<[number, number]> = [];
-        let k = 0;
-        const inner = plotCoordMatch[1];
-        while (k < inner.length) {
-          const pGrp = readParenGroup(inner, k);
-          if (!pGrp) {
-            k++;
-            continue;
-          }
-          const pt = resolveTikzCoord(pGrp[0], coords);
-          if (pt) pts.push(pt);
-          k = pGrp[1];
-        }
-        if (pts.length >= 2) {
-          paths.push({ pts, closed: false, arrowEnd: false, arrowStart: false, dashed, smooth, color, width });
-        }
-        continue;
-      }
-
-      // 4b. plot (\x, {expr}) with domain=a:b, samples=N
-      const plotFnMatch = /\bplot\s*\(\s*\\x\s*,\s*\{([\s\S]*?)\}\s*\)/i.exec(rest);
-      if (plotFnMatch) {
-        const expr = plotFnMatch[1];
-        const domMatch = /domain\s*=\s*([+-]?\d*\.?\d+)\s*:\s*([+-]?\d*\.?\d+)/i.exec(optStr);
-        const samplesMatch = /samples\s*=\s*(\d+)/i.exec(optStr);
-        const dMin = domMatch ? Number(domMatch[1]) : -3;
-        const dMax = domMatch ? Number(domMatch[2]) : 3;
-        const samples = Math.min(200, Math.max(20, samplesMatch ? Number(samplesMatch[1]) : 60));
-        const pts: Array<[number, number]> = [];
-        for (let i = 0; i <= samples; i++) {
-          const x = dMin + ((dMax - dMin) * i) / samples;
-          const y = evalSafeTikzExpr(expr, x);
-          if (Number.isFinite(y) && Math.abs(y) < 50) {
-            pts.push([x, y]);
-          }
-        }
-        if (pts.length >= 2) {
-          paths.push({ pts, closed: false, arrowEnd: false, arrowStart: false, dashed, smooth: false, color, width });
-        }
-        continue;
-      }
-
-      // 4c. General polylines & multiple disconnected subpaths + inline nodes
-      let curSubpath: Array<[number, number]> = [];
-      let expectLineTo = false;
-      let lastPt: [number, number] | null = null;
-      let k = 0;
-
-      const flushSubpath = (closed = false) => {
-        if (curSubpath.length >= 2) {
-          paths.push({
-            pts: curSubpath,
-            closed,
-            arrowEnd,
-            arrowStart,
-            dashed,
-            smooth,
-            color,
-            width,
+      if (pt) {
+        if (nodeName) coords.set(nodeName, pt);
+        if (textGrp && textGrp[0].trim()) {
+          labels.push({
+            x: pt[0],
+            y: pt[1],
+            text: textGrp[0].trim(),
+            pos: optStr,
+            color: parseTikzColor(optStr),
           });
         }
-        curSubpath = [];
-      };
+      }
+      continue;
+    }
+
+    // 3. \fill / \filldraw
+    if (stmt.startsWith('\\fill')) {
+      const isFillDraw = stmt.startsWith('\\filldraw');
+      let c = isFillDraw ? '\\filldraw'.length : '\\fill'.length;
+      const opt = readBracketArg(stmt, c);
+      const optStr = opt ? opt[0] : '';
+      if (opt) c = opt[1];
+      const strokeColor = parseTikzColor(optStr);
+      const explicitFill = parseTikzFillColor(optStr);
+      const fillColor = explicitFill ?? strokeColor;
+      const rest = stmt.slice(c);
+
+      let lastPt: [number, number] | null = null;
+      let k = 0;
+      const polyPts: Array<[number, number]> = [];
+      let hasLineOp = false;
 
       while (k < rest.length) {
         while (k < rest.length && /\s/.test(rest[k])) k++;
         if (k >= rest.length) break;
 
         if (rest.startsWith('--', k)) {
-          expectLineTo = true;
+          hasLineOp = true;
           k += 2;
           continue;
         }
         if (/^cycle\b/.test(rest.slice(k))) {
-          flushSubpath(true);
-          expectLineTo = false;
+          if (polyPts.length >= 3) {
+            const segs: TikzSegment[] = polyPts.map((pt, idx) =>
+              idx === 0 ? { kind: 'move', to: pt } : { kind: 'line', to: pt },
+            );
+            segs.push({ kind: 'close' });
+            paths.push({
+              segments: segs,
+              arrowEnd: false,
+              arrowStart: false,
+              dashStyle: 'none',
+              smooth: false,
+              color: isFillDraw ? strokeColor : 'none',
+              width: isFillDraw ? 1.6 : 0,
+              fill: fillColor === 'currentColor' ? 'rgba(20,80,60,0.14)' : fillColor,
+            });
+          }
           k += 5;
+          continue;
+        }
+        if (rest[k] === '(' || rest.startsWith('+(', k) || rest.startsWith('++(', k)) {
+          const r = readCoordAt(rest, k, lastPt);
+          if (!r) {
+            k++;
+            continue;
+          }
+          k = r.next;
+          lastPt = r.pt;
+          if (hasLineOp || polyPts.length === 0) {
+            polyPts.push(r.pt);
+          }
+          continue;
+        }
+        const circleMatch =
+          /^circle\s*(?:\(\s*([^)]+)\s*\)|\[\s*radius\s*=\s*([^\]]+)\s*\])/i.exec(rest.slice(k));
+        if (circleMatch && lastPt) {
+          const rStr = (circleMatch[1] || circleMatch[2] || '2pt').trim();
+          const rNum = parseFloat(rStr) || 2;
+          if (/pt\b/i.test(rStr)) {
+            dots.push({
+              x: lastPt[0],
+              y: lastPt[1],
+              r: Math.max(2.6, Math.min(5.5, rNum * 1.6)),
+              fill: fillColor,
+              stroke: isFillDraw || fillColor === '#ffffff' ? strokeColor : 'none',
+            });
+          } else {
+            geoCircles.push({
+              cx: lastPt[0],
+              cy: lastPt[1],
+              r: Math.abs(rNum),
+              color: isFillDraw ? strokeColor : 'none',
+              width: isFillDraw ? 1.8 : 0,
+              dashStyle: 'none',
+              fill: fillColor,
+            });
+          }
+          k += circleMatch[0].length;
           continue;
         }
         if (/^node\b/.test(rest.slice(k)) && lastPt) {
@@ -929,33 +1218,469 @@ function renderTikzPicture(raw: string): string {
             continue;
           }
         }
-        if (rest[k] === '(') {
-          const pGrp = readParenGroup(rest, k);
+        k++;
+      }
+      continue;
+    }
+
+    // 4. \draw[opts] ... or \path[opts] ...
+    if (stmt.startsWith('\\draw') || stmt.startsWith('\\path')) {
+      const isPathOnly = stmt.startsWith('\\path');
+      let c = isPathOnly ? '\\path'.length : '\\draw'.length;
+      const opt = readBracketArg(stmt, c);
+      const optStr = opt ? opt[0] : '';
+      if (opt) c = opt[1];
+      const rest = stmt.slice(c).trim();
+      const color = parseTikzColor(optStr);
+      const dashStyle: 'none' | 'dashed' | 'dotted' = /\bdotted\b/i.test(optStr)
+        ? 'dotted'
+        : /\bdashed\b/i.test(optStr)
+          ? 'dashed'
+          : 'none';
+      const smooth = /\bsmooth\b/i.test(optStr);
+      const arrowEnd = !isPathOnly && /->|<->/.test(optStr);
+      const arrowStart = !isPathOnly && /<-|<->/.test(optStr);
+      const width = /\bvery\s+thick\b|\bultra\s+thick\b/i.test(optStr)
+        ? 2.8
+        : /\bthick\b/i.test(optStr)
+          ? 2.2
+          : dashStyle !== 'none'
+            ? 1.4
+            : 1.8;
+
+      // 4a. plot coordinates { (x,y) (x,y) ... }
+      const plotCoordMatch = /\bplot(?:\s*\[([^\]]*)\])?\s+coordinates\s*\{([\s\S]*)\}/i.exec(rest);
+      if (plotCoordMatch && !isPathOnly) {
+        const plotOpts = `${optStr},${plotCoordMatch[1] || ''}`;
+        const isSmooth = smooth || /\bsmooth\b/i.test(plotOpts);
+        const pts: Array<[number, number]> = [];
+        let k = 0;
+        const inner = plotCoordMatch[2];
+        while (k < inner.length) {
+          const pGrp = readParenGroup(inner, k);
           if (!pGrp) {
             k++;
             continue;
           }
-          k = pGrp[1];
           const pt = resolveTikzCoord(pGrp[0], coords);
-          if (pt) {
-            if (!expectLineTo && curSubpath.length > 0) {
-              flushSubpath(false);
-            }
-            curSubpath.push(pt);
-            lastPt = pt;
-            expectLineTo = false;
+          if (pt) pts.push(pt);
+          k = pGrp[1];
+        }
+        if (pts.length >= 2) {
+          const segments: TikzSegment[] = pts.map((pt, idx) =>
+            idx === 0 ? { kind: 'move', to: pt } : { kind: 'line', to: pt },
+          );
+          paths.push({
+            segments,
+            arrowEnd: false,
+            arrowStart: false,
+            dashStyle,
+            smooth: isSmooth,
+            color,
+            width,
+          });
+        }
+        continue;
+      }
+
+      // 4b. plot[domain=a:b, samples=N] (\x, {expr}) or plot (\x, expr)
+      const plotFnMatch =
+        /\bplot(?:\s*\[([^\]]*)\])?\s*\(\s*\\x\s*,\s*(?:\{([\s\S]*?)\}|([^)]+))\s*\)/i.exec(rest);
+      if (plotFnMatch && !isPathOnly) {
+        const combinedOpts = `${optStr},${plotFnMatch[1] || ''}`;
+        const expr = (plotFnMatch[2] ?? plotFnMatch[3] ?? '').trim();
+        const domMatch = /domain\s*=\s*([+-]?\d*\.?\d+)\s*:\s*([+-]?\d*\.?\d+)/i.exec(combinedOpts);
+        const samplesMatch = /samples\s*=\s*(\d+)/i.exec(combinedOpts);
+        const dMin = domMatch ? Number(domMatch[1]) : clipBounds ? clipBounds.minX : -3;
+        const dMax = domMatch ? Number(domMatch[2]) : clipBounds ? clipBounds.maxX : 3;
+        const samples = Math.min(200, Math.max(40, samplesMatch ? Number(samplesMatch[1]) : 80));
+        const yFloor = clipBounds ? clipBounds.minY - 0.5 : -40;
+        const yCeil = clipBounds ? clipBounds.maxY + 0.5 : 40;
+
+        let curPts: Array<[number, number]> = [];
+        const flushPlotRun = () => {
+          if (curPts.length >= 2) {
+            const segments: TikzSegment[] = curPts.map((pt, idx) =>
+              idx === 0 ? { kind: 'move', to: pt } : { kind: 'line', to: pt },
+            );
+            paths.push({
+              segments,
+              arrowEnd: false,
+              arrowStart: false,
+              dashStyle,
+              smooth: false,
+              color,
+              width,
+            });
           }
+          curPts = [];
+        };
+
+        for (let i = 0; i <= samples; i++) {
+          const x = dMin + ((dMax - dMin) * i) / samples;
+          const y = evalSafeTikzExpr(expr, x);
+          if (Number.isFinite(y) && y >= yFloor && y <= yCeil) {
+            if (curPts.length > 0 && Math.abs(y - curPts[curPts.length - 1][1]) > 12) {
+              flushPlotRun();
+            }
+            curPts.push([x, y]);
+          } else {
+            flushPlotRun();
+          }
+        }
+        flushPlotRun();
+        continue;
+      }
+
+      // 4c. General paths: polylines (--), orthogonal (|- / -|), cubic & quadratic Beziers
+      //     (.. controls (c1) [and (c2)] .. (p)), to[bend/out/in], rectangle, circle, grid,
+      //     inline coordinate (A), and inline node[opts]{label}.
+      let curSegments: TikzSegment[] = [];
+      let pendingOp: 'none' | 'line' | 'vh' | 'hv' | 'to' | 'rect' | 'grid' = 'none';
+      let pendingToOpts = '';
+      let prevPt: [number, number] | null = null;
+      let lastPt: [number, number] | null = null;
+      let k = 0;
+
+      const flushSubpath = (closed = false) => {
+        if (!isPathOnly && curSegments.length >= 2) {
+          const segs = closed ? [...curSegments, { kind: 'close' as const }] : curSegments;
+          paths.push({
+            segments: segs,
+            arrowEnd,
+            arrowStart,
+            dashStyle,
+            smooth,
+            color,
+            width,
+          });
+        }
+        curSegments = [];
+      };
+
+      while (k < rest.length) {
+        while (k < rest.length && /\s/.test(rest[k])) k++;
+        if (k >= rest.length) break;
+
+        // Line / orthogonal operators
+        if (rest.startsWith('--', k)) {
+          pendingOp = 'line';
+          k += 2;
           continue;
         }
+        if (rest.startsWith('|-', k)) {
+          pendingOp = 'vh';
+          k += 2;
+          continue;
+        }
+        if (rest.startsWith('-|', k)) {
+          pendingOp = 'hv';
+          k += 2;
+          continue;
+        }
+
+        // Cubic or quadratic Bezier: .. controls (c1) [and (c2)] .. (end)
+        if (rest.startsWith('..', k) && lastPt) {
+          let cursor = k + 2;
+          while (cursor < rest.length && /\s/.test(rest[cursor])) cursor++;
+          if (/^controls\b/i.test(rest.slice(cursor))) {
+            cursor += 'controls'.length;
+            const c1Res = readCoordAt(rest, cursor, lastPt);
+            if (c1Res) {
+              cursor = c1Res.next;
+              while (cursor < rest.length && /\s/.test(rest[cursor])) cursor++;
+              let c2Pt: [number, number] | null = null;
+              if (/^and\b/i.test(rest.slice(cursor))) {
+                cursor += 'and'.length;
+                const c2Res = readCoordAt(rest, cursor, lastPt);
+                if (c2Res) {
+                  c2Pt = c2Res.pt;
+                  cursor = c2Res.next;
+                }
+              }
+              while (cursor < rest.length && /\s/.test(rest[cursor])) cursor++;
+              if (rest.startsWith('..', cursor)) {
+                cursor += 2;
+                const endRes = readCoordAt(rest, cursor, lastPt);
+                if (endRes) {
+                  if (curSegments.length === 0) {
+                    curSegments.push({ kind: 'move', to: lastPt });
+                  }
+                  if (c2Pt) {
+                    curSegments.push({
+                      kind: 'cubic',
+                      c1: c1Res.pt,
+                      c2: c2Pt,
+                      to: endRes.pt,
+                    });
+                  } else {
+                    curSegments.push({
+                      kind: 'quad',
+                      c1: c1Res.pt,
+                      to: endRes.pt,
+                    });
+                  }
+                  prevPt = lastPt;
+                  lastPt = endRes.pt;
+                  pendingOp = 'none';
+                  k = endRes.next;
+                  continue;
+                }
+              }
+            }
+          }
+        }
+
+        // to[bend left/right/out/in]
+        if (/^to(?![a-zA-Z])/.test(rest.slice(k))) {
+          k += 2;
+          const toOpt = readBracketArg(rest, k);
+          pendingToOpts = toOpt ? toOpt[0] : '';
+          if (toOpt) k = toOpt[1];
+          pendingOp = 'to';
+          continue;
+        }
+
+        if (/^rectangle(?![a-zA-Z])/i.test(rest.slice(k))) {
+          k += 'rectangle'.length;
+          pendingOp = 'rect';
+          continue;
+        }
+
+        if (/^grid(?![a-zA-Z])/i.test(rest.slice(k))) {
+          k += 'grid'.length;
+          const gOpt = readBracketArg(rest, k);
+          if (gOpt) k = gOpt[1];
+          pendingOp = 'grid';
+          continue;
+        }
+
+        // circle (r) or circle [radius=r]
+        const circleMatch =
+          /^circle\s*(?:\(\s*([^)]+)\s*\)|\[\s*radius\s*=\s*([^\]]+)\s*\])/i.exec(rest.slice(k));
+        if (circleMatch && lastPt) {
+          const rStr = (circleMatch[1] || circleMatch[2] || '1').trim();
+          const rNum = evalSimpleNumber(rStr.replace(/(?:pt|cm|mm)\b/gi, '')) || 1;
+          if (!isPathOnly) {
+            if (/pt\b/i.test(rStr)) {
+              dots.push({
+                x: lastPt[0],
+                y: lastPt[1],
+                r: Math.max(2.6, Math.min(5.5, rNum * 1.6)),
+                fill: parseTikzFillColor(optStr) ?? 'none',
+                stroke: color,
+              });
+            } else {
+              geoCircles.push({
+                cx: lastPt[0],
+                cy: lastPt[1],
+                r: Math.abs(rNum),
+                color,
+                width,
+                dashStyle,
+                fill: parseTikzFillColor(optStr) ?? undefined,
+              });
+            }
+          }
+          k += circleMatch[0].length;
+          continue;
+        }
+
+        if (/^cycle(?![a-zA-Z])/.test(rest.slice(k))) {
+          flushSubpath(true);
+          pendingOp = 'none';
+          k += 5;
+          continue;
+        }
+
+        // Inline coordinate (Name)
+        if (/^coordinate(?![a-zA-Z])/.test(rest.slice(k)) && lastPt) {
+          k += 'coordinate'.length;
+          const cOpt = readBracketArg(rest, k);
+          if (cOpt) k = cOpt[1];
+          const cName = readParenGroup(rest, k);
+          if (cName) {
+            coords.set(cName[0].trim(), lastPt);
+            k = cName[1];
+            continue;
+          }
+        }
+
+        // Inline node[opts]{label}
+        if (/^node(?![a-zA-Z])/.test(rest.slice(k)) && lastPt) {
+          k += 4;
+          const nOpt = readBracketArg(rest, k);
+          const nOptStr = nOpt ? nOpt[0] : '';
+          if (nOpt) k = nOpt[1];
+          const nGrp = readGroup(rest, k);
+          if (nGrp) {
+            k = nGrp[1];
+            let anchorPt = lastPt;
+            if (prevPt && /\bmidway\b/i.test(nOptStr)) {
+              anchorPt = [(prevPt[0] + lastPt[0]) / 2, (prevPt[1] + lastPt[1]) / 2];
+            } else if (prevPt) {
+              const posMatch = /\bpos\s*=\s*([0-9.]+)/i.exec(nOptStr);
+              if (posMatch) {
+                const t = Number(posMatch[1]);
+                if (Number.isFinite(t)) {
+                  anchorPt = [
+                    prevPt[0] + t * (lastPt[0] - prevPt[0]),
+                    prevPt[1] + t * (lastPt[1] - prevPt[1]),
+                  ];
+                }
+              }
+            }
+            if (nGrp[0].trim()) {
+              labels.push({
+                x: anchorPt[0],
+                y: anchorPt[1],
+                text: nGrp[0].trim(),
+                pos: nOptStr,
+                color: parseTikzColor(nOptStr),
+              });
+            }
+            continue;
+          }
+        }
+
+        // Coordinate (x, y) / (Name) / +(dx, dy) / ++(dx, dy)
+        if (rest[k] === '(' || rest.startsWith('+(', k) || rest.startsWith('++(', k)) {
+          const r = readCoordAt(rest, k, lastPt);
+          if (!r) {
+            k++;
+            continue;
+          }
+          k = r.next;
+          const pt = r.pt;
+
+          if (pendingOp === 'rect' && lastPt) {
+            flushSubpath(false);
+            if (!isPathOnly) {
+              paths.push({
+                segments: [
+                  { kind: 'move', to: lastPt },
+                  { kind: 'line', to: [pt[0], lastPt[1]] },
+                  { kind: 'line', to: pt },
+                  { kind: 'line', to: [lastPt[0], pt[1]] },
+                  { kind: 'close' },
+                ],
+                arrowEnd: false,
+                arrowStart: false,
+                dashStyle,
+                smooth: false,
+                color,
+                width,
+                fill: parseTikzFillColor(optStr) ?? undefined,
+              });
+            }
+            prevPt = lastPt;
+            lastPt = pt;
+            pendingOp = 'none';
+            continue;
+          }
+
+          if (pendingOp === 'grid' && lastPt) {
+            flushSubpath(false);
+            if (!isPathOnly) {
+              const gx1 = Math.ceil(Math.min(lastPt[0], pt[0]));
+              const gx2 = Math.floor(Math.max(lastPt[0], pt[0]));
+              const gy1 = Math.ceil(Math.min(lastPt[1], pt[1]));
+              const gy2 = Math.floor(Math.max(lastPt[1], pt[1]));
+              const gColor = parseTikzColor(optStr, '#cbd5e1');
+              for (let gx = gx1; gx <= gx2 && gx - gx1 <= 30; gx++) {
+                paths.push({
+                  segments: [
+                    { kind: 'move', to: [gx, Math.min(lastPt[1], pt[1])] },
+                    { kind: 'line', to: [gx, Math.max(lastPt[1], pt[1])] },
+                  ],
+                  arrowEnd: false,
+                  arrowStart: false,
+                  dashStyle: dashStyle === 'none' ? 'dotted' : dashStyle,
+                  smooth: false,
+                  color: gColor,
+                  width: 0.9,
+                });
+              }
+              for (let gy = gy1; gy <= gy2 && gy - gy1 <= 30; gy++) {
+                paths.push({
+                  segments: [
+                    { kind: 'move', to: [Math.min(lastPt[0], pt[0]), gy] },
+                    { kind: 'line', to: [Math.max(lastPt[0], pt[0]), gy] },
+                  ],
+                  arrowEnd: false,
+                  arrowStart: false,
+                  dashStyle: dashStyle === 'none' ? 'dotted' : dashStyle,
+                  smooth: false,
+                  color: gColor,
+                  width: 0.9,
+                });
+              }
+            }
+            prevPt = lastPt;
+            lastPt = pt;
+            pendingOp = 'none';
+            continue;
+          }
+
+          if (pendingOp === 'none') {
+            if (curSegments.length > 0) flushSubpath(false);
+            curSegments.push({ kind: 'move', to: pt });
+          } else if (pendingOp === 'line') {
+            if (curSegments.length === 0 && lastPt) curSegments.push({ kind: 'move', to: lastPt });
+            curSegments.push({ kind: 'line', to: pt });
+          } else if (pendingOp === 'vh' && lastPt) {
+            if (curSegments.length === 0) curSegments.push({ kind: 'move', to: lastPt });
+            curSegments.push({ kind: 'line', to: [lastPt[0], pt[1]] });
+            curSegments.push({ kind: 'line', to: pt });
+          } else if (pendingOp === 'hv' && lastPt) {
+            if (curSegments.length === 0) curSegments.push({ kind: 'move', to: lastPt });
+            curSegments.push({ kind: 'line', to: [pt[0], lastPt[1]] });
+            curSegments.push({ kind: 'line', to: pt });
+          } else if (pendingOp === 'to' && lastPt) {
+            if (curSegments.length === 0) curSegments.push({ kind: 'move', to: lastPt });
+            const dx = pt[0] - lastPt[0];
+            const dy = pt[1] - lastPt[1];
+            const dist = Math.hypot(dx, dy) || 1;
+            const outMatch = /\bout\s*=\s*([+-]?\d*\.?\d+)/i.exec(pendingToOpts);
+            const inMatch = /\bin\s*=\s*([+-]?\d*\.?\d+)/i.exec(pendingToOpts);
+            if (outMatch && inMatch) {
+              const outRad = (Number(outMatch[1]) * Math.PI) / 180;
+              const inRad = (Number(inMatch[1]) * Math.PI) / 180;
+              const len = dist * 0.38;
+              curSegments.push({
+                kind: 'cubic',
+                c1: [lastPt[0] + len * Math.cos(outRad), lastPt[1] + len * Math.sin(outRad)],
+                c2: [pt[0] + len * Math.cos(inRad), pt[1] + len * Math.sin(inRad)],
+                to: pt,
+              });
+            } else if (/\bbend\s+(left|right)/i.test(pendingToOpts)) {
+              const sign = /\bbend\s+left/i.test(pendingToOpts) ? 1 : -1;
+              const mx = (lastPt[0] + pt[0]) / 2;
+              const my = (lastPt[1] + pt[1]) / 2;
+              const nx = (-dy / dist) * dist * 0.25 * sign;
+              const ny = (dx / dist) * dist * 0.25 * sign;
+              curSegments.push({ kind: 'quad', c1: [mx + nx, my + ny], to: pt });
+            } else {
+              curSegments.push({ kind: 'line', to: pt });
+            }
+          }
+
+          prevPt = lastPt;
+          lastPt = pt;
+          pendingOp = 'none';
+          pendingToOpts = '';
+          continue;
+        }
+
         k++;
       }
       flushSubpath(false);
     }
   }
 
-  if (paths.length === 0 && dots.length === 0) return '';
+  if (paths.length === 0 && dots.length === 0 && geoCircles.length === 0) return '';
 
-  // Compute bounding box
+  // Compute bounding box (sampling Bezier curves so peaks/valleys are never clipped)
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
@@ -967,8 +1692,33 @@ function renderTikzPicture(raw: string): string {
     if (y < minY) minY = y;
     if (y > maxY) maxY = y;
   };
-  paths.forEach((p) => p.pts.forEach(([x, y]) => includePt(x, y)));
+
+  for (const p of paths) {
+    let cur: [number, number] | null = null;
+    for (const seg of p.segments) {
+      if (seg.kind === 'move' || seg.kind === 'line') {
+        includePt(seg.to[0], seg.to[1]);
+        cur = seg.to;
+      } else if (seg.kind === 'cubic' && cur) {
+        for (let i = 1; i <= 12; i++) {
+          const [bx, by] = evalCubicBezier(cur, seg.c1, seg.c2, seg.to, i / 12);
+          includePt(bx, by);
+        }
+        cur = seg.to;
+      } else if (seg.kind === 'quad' && cur) {
+        for (let i = 1; i <= 12; i++) {
+          const [bx, by] = evalQuadBezier(cur, seg.c1, seg.to, i / 12);
+          includePt(bx, by);
+        }
+        cur = seg.to;
+      }
+    }
+  }
   dots.forEach((d) => includePt(d.x, d.y));
+  geoCircles.forEach((c) => {
+    includePt(c.cx - c.r, c.cy - c.r);
+    includePt(c.cx + c.r, c.cy + c.r);
+  });
   labels.forEach((l) => includePt(l.x, l.y));
 
   if (!Number.isFinite(minX)) return '';
@@ -985,38 +1735,89 @@ function renderTikzPicture(raw: string): string {
 
   let svgBody = '';
   for (const p of paths) {
-    const screenPts: Array<[number, number]> = p.pts.map(([x, y]) => [sx(x), sy(y)]);
-    const dashAttr = p.dashed ? ' stroke-dasharray="5 4"' : '';
-    const styleAttr = `stroke="${p.color}" stroke-width="${p.width}" stroke-linejoin="round" stroke-linecap="round"${dashAttr}`;
+    const dashAttr =
+      p.dashStyle === 'dashed'
+        ? ' stroke-dasharray="5 4"'
+        : p.dashStyle === 'dotted'
+          ? ' stroke-dasharray="2 3"'
+          : '';
+    const fillAttr = p.fill ? ` fill="${p.fill}"` : '';
+    const styleAttr = `stroke="${p.color}" stroke-width="${p.width}" stroke-linejoin="round" stroke-linecap="round"${dashAttr}${fillAttr}`;
 
-    if (p.smooth && screenPts.length >= 3) {
+    const isPurePolyline = p.segments.every((s) => s.kind === 'move' || s.kind === 'line');
+    if (p.smooth && isPurePolyline && p.segments.length >= 3) {
+      const screenPts = p.segments
+        .filter((s): s is { kind: 'move' | 'line'; to: [number, number] } => s.kind === 'move' || s.kind === 'line')
+        .map((s): [number, number] => [sx(s.to[0]), sy(s.to[1])]);
       svgBody += `<path d="${buildSmoothSvgPath(screenPts)}" ${styleAttr}/>`;
     } else {
-      let d = screenPts
-        .map(([x, y], idx) => `${idx === 0 ? 'M' : 'L'}${x.toFixed(1)} ${y.toFixed(1)}`)
-        .join('');
-      if (p.closed) d += 'Z';
+      let d = '';
+      for (const seg of p.segments) {
+        if (seg.kind === 'move') {
+          d += `M${sx(seg.to[0]).toFixed(1)} ${sy(seg.to[1]).toFixed(1)}`;
+        } else if (seg.kind === 'line') {
+          d += `L${sx(seg.to[0]).toFixed(1)} ${sy(seg.to[1]).toFixed(1)}`;
+        } else if (seg.kind === 'cubic') {
+          d += `C${sx(seg.c1[0]).toFixed(1)} ${sy(seg.c1[1]).toFixed(1)},${sx(seg.c2[0]).toFixed(1)} ${sy(seg.c2[1]).toFixed(1)},${sx(seg.to[0]).toFixed(1)} ${sy(seg.to[1]).toFixed(1)}`;
+        } else if (seg.kind === 'quad') {
+          d += `Q${sx(seg.c1[0]).toFixed(1)} ${sy(seg.c1[1]).toFixed(1)},${sx(seg.to[0]).toFixed(1)} ${sy(seg.to[1]).toFixed(1)}`;
+        } else if (seg.kind === 'close') {
+          d += 'Z';
+        }
+      }
       svgBody += `<path d="${d}" ${styleAttr}/>`;
     }
 
-    if (p.arrowEnd && screenPts.length >= 2) {
-      const [x1, y1] = screenPts[screenPts.length - 2];
-      const [x2, y2] = screenPts[screenPts.length - 1];
+    // Arrowheads (works for both straight segments and Bezier curves)
+    const nonClose = p.segments.filter((s) => s.kind !== 'close');
+    if (p.arrowEnd && nonClose.length >= 2) {
+      const last = nonClose[nonClose.length - 1];
+      const prev = nonClose[nonClose.length - 2];
+      const endPt = last.to;
+      const tangentFrom =
+        last.kind === 'cubic' ? last.c2 : last.kind === 'quad' ? last.c1 : prev.to;
+      const x1 = sx(tangentFrom[0]);
+      const y1 = sy(tangentFrom[1]);
+      const x2 = sx(endPt[0]);
+      const y2 = sy(endPt[1]);
       const ang = Math.atan2(y2 - y1, x2 - x1);
-      const head = (k: number) => `${(x2 - 9 * Math.cos(ang + k)).toFixed(1)} ${(y2 - 9 * Math.sin(ang + k)).toFixed(1)}`;
+      const head = (a: number) =>
+        `${(x2 - 9 * Math.cos(ang + a)).toFixed(1)} ${(y2 - 9 * Math.sin(ang + a)).toFixed(1)}`;
       svgBody += `<path d="M${head(0.38)}L${x2.toFixed(1)} ${y2.toFixed(1)}L${head(-0.38)}" stroke="${p.color}" stroke-width="${p.width}" stroke-linecap="round" stroke-linejoin="round"/>`;
     }
-    if (p.arrowStart && screenPts.length >= 2) {
-      const [x1, y1] = screenPts[1];
-      const [x2, y2] = screenPts[0];
-      const ang = Math.atan2(y2 - y1, x2 - x1);
-      const head = (k: number) => `${(x2 - 9 * Math.cos(ang + k)).toFixed(1)} ${(y2 - 9 * Math.sin(ang + k)).toFixed(1)}`;
-      svgBody += `<path d="M${head(0.38)}L${x2.toFixed(1)} ${y2.toFixed(1)}L${head(-0.38)}" stroke="${p.color}" stroke-width="${p.width}" stroke-linecap="round" stroke-linejoin="round"/>`;
+    if (p.arrowStart && nonClose.length >= 2) {
+      const first = nonClose[0];
+      const second = nonClose[1];
+      if (first.kind === 'move') {
+        const startPt = first.to;
+        const tangentTo =
+          second.kind === 'cubic' || second.kind === 'quad' ? second.c1 : second.to;
+        const x1 = sx(tangentTo[0]);
+        const y1 = sy(tangentTo[1]);
+        const x2 = sx(startPt[0]);
+        const y2 = sy(startPt[1]);
+        const ang = Math.atan2(y2 - y1, x2 - x1);
+        const head = (a: number) =>
+          `${(x2 - 9 * Math.cos(ang + a)).toFixed(1)} ${(y2 - 9 * Math.sin(ang + a)).toFixed(1)}`;
+        svgBody += `<path d="M${head(0.38)}L${x2.toFixed(1)} ${y2.toFixed(1)}L${head(-0.38)}" stroke="${p.color}" stroke-width="${p.width}" stroke-linecap="round" stroke-linejoin="round"/>`;
+      }
     }
   }
 
+  for (const gc of geoCircles) {
+    const dashAttr =
+      gc.dashStyle === 'dashed'
+        ? ' stroke-dasharray="5 4"'
+        : gc.dashStyle === 'dotted'
+          ? ' stroke-dasharray="2 3"'
+          : '';
+    const fillAttr = gc.fill ? ` fill="${gc.fill}"` : ' fill="none"';
+    svgBody += `<circle cx="${sx(gc.cx).toFixed(1)}" cy="${sy(gc.cy).toFixed(1)}" r="${(gc.r * scale).toFixed(1)}" stroke="${gc.color}" stroke-width="${gc.width}"${dashAttr}${fillAttr}/>`;
+  }
+
   for (const d of dots) {
-    svgBody += `<circle cx="${sx(d.x).toFixed(1)}" cy="${sy(d.y).toFixed(1)}" r="${d.r.toFixed(1)}" fill="${d.color}" stroke="none"/>`;
+    const strokeAttr = d.stroke !== 'none' ? ` stroke="${d.stroke}" stroke-width="1.6"` : ' stroke="none"';
+    svgBody += `<circle cx="${sx(d.x).toFixed(1)}" cy="${sy(d.y).toFixed(1)}" r="${d.r.toFixed(1)}" fill="${d.fill}"${strokeAttr}/>`;
   }
 
   const labelOverlay = labels
@@ -1025,7 +1826,7 @@ function renderTikzPicture(raw: string): string {
       const y = sy(l.y).toFixed(1);
       const tf = tikzAnchorTransform(l.pos);
       const colorStyle = l.color !== 'currentColor' ? `color:${l.color};` : '';
-      const content = l.text.includes('$') ? escapeHtml(l.text) : escapeHtml(l.text);
+      const content = escapeHtml(l.text);
       return `<span class="math-tikz-lbl" style="left:${x}px;top:${y}px;transform:${tf};${colorStyle}">${content}</span>`;
     })
     .join('');
@@ -1034,7 +1835,7 @@ function renderTikzPicture(raw: string): string {
 }
 
 export const FIG_REGEX =
-  /(\\begin\{tikzpicture\}[\s\S]*?\\end\{tikzpicture\}|\\begin\{tabular\}[\s\S]*?\\end\{tabular\}|\\dothi\{[^{}]*\}\{[^{}]*\}\{[^{}]*\}|\\bieudo\{[^{}]*\}|\\hinh\{[^{}]*\})/;
+  /(\\begin\{tikzpicture\}[\s\S]*?\\end\{tikzpicture\}|\\begin\{tabular\}[\s\S]*?\\end\{tabular\}|\\dothi\{[^{}]*\}\{[^{}]*\}\{[^{}]*\}|\\bieudo\{[^{}]*\}|\\hinh\{[^{}]*\}|\\includegraphics(?:\s*\[[^\]]*\])?\s*\{[^{}]*\})/;
 
 function renderFigureStrict(f: string): { html: string; warning?: string; error?: string } {
   try {
@@ -1066,6 +1867,21 @@ function renderFigureStrict(f: string): { html: string; warning?: string; error?
       }
       return {
         html: `<img class="math-fig" alt="Hình minh hoạ" referrerpolicy="no-referrer" src="${escapeHtml(args[0])}" />`,
+      };
+    }
+    if (f.startsWith('\\includegraphics')) {
+      const srcPath = (args[0] || '').trim();
+      const valid = /^(\/_blob\/|data:image\/(png|jpeg|jpg|svg\+xml|webp);base64,|https?:\/\/)/.test(
+        srcPath,
+      );
+      if (valid) {
+        return {
+          html: `<img class="math-fig" alt="Hình minh hoạ" referrerpolicy="no-referrer" src="${escapeHtml(srcPath)}" />`,
+        };
+      }
+      return {
+        html: `<p class="text-sm font-medium text-amber-700 dark:text-amber-400">[Ảnh cục bộ "${escapeHtml(srcPath)}" — hãy tải ảnh lên bằng nút Chèn hình]</p>`,
+        warning: `Lệnh \\includegraphics{${srcPath}} trỏ tới tệp ảnh cục bộ trên máy. Hãy thay bằng nút Chèn hình ở tab Nội dung đề.`,
       };
     }
     const bbtHtml = renderVariationTable(f);
@@ -1125,23 +1941,77 @@ export function renderRichMathHtml(source: string): string {
     .join('');
 }
 
+const IMMINI_CHOICE_REGEX = /\\(choiceTFt?|choice|motcot|haicot|boncot|shortans)(?![a-zA-Z])/;
+const IMMINI_FIG_HINT_REGEX =
+  /\\begin\{(?:tikzpicture|tabular)\}|\\(?:dothi|bieudo|hinh|includegraphics)(?![a-zA-Z])/;
+
+/**
+ * Expands Vietnamese ex_test `\immini` (and variants `\immini*`, `\immini[thm]`, `\immini[thm][0.4]`,
+ * `\imminiL`, `\imminiR`, `\imminiT`, `\imminiB`) cleanly into linear prompt + figure + choices.
+ * Handles:
+ * - Multiple optional `[...]` arguments before arg 1 or between arg 1 and arg 2
+ * - Standard `{prompt [\choice...]}{figure}` and swapped `{figure}{prompt [\choice...]}` order
+ * - Figure wrappers (`\scalebox`, `\resizebox`, `\adjustbox`, `\fbox`, `\centering`, `\begin{center}`)
+ */
 function expandImmini(body: string): string {
   let b = body;
   let guard = 0;
   let m: RegExpExecArray | null;
-  while (guard++ < 20 && (m = /\\immini(?![a-zA-Z])/.exec(b))) {
+  while (guard++ < 25 && (m = /\\immini(?:[LRTB])?\*?(?![a-zA-Z])/.exec(b))) {
     let cursor = m.index + m[0].length;
-    const opt = readBracketArg(b, cursor);
-    if (opt) cursor = opt[1];
-    const x = readGroup(b, cursor);
-    const y = x && readGroup(b, x[1]);
-    if (!x || !y) break;
-    const choiceIdx = x[0].search(/\\(choiceTFt?|choice|motcot|haicot|boncot|shortans)(?![a-zA-Z])/);
-    const replacement =
-      choiceIdx < 0
-        ? `${x[0]}\n${y[0]}`
-        : `${x[0].slice(0, choiceIdx)}${y[0]}\n${x[0].slice(choiceIdx)}`;
-    b = b.slice(0, m.index) + replacement + b.slice(y[1]);
+    // Skip any number of optional [...] arguments before first {...}
+    let opt = readBracketArg(b, cursor);
+    while (opt) {
+      cursor = opt[1];
+      opt = readBracketArg(b, cursor);
+    }
+
+    const g1 = readGroup(b, cursor);
+    if (!g1) break;
+
+    // Also allow optional [...] between arg 1 and arg 2 (e.g. \immini{...}[0.4]{...})
+    let cursor2 = g1[1];
+    opt = readBracketArg(b, cursor2);
+    while (opt) {
+      cursor2 = opt[1];
+      opt = readBracketArg(b, cursor2);
+    }
+
+    const g2 = readGroup(b, cursor2);
+    if (!g2) break;
+
+    const a1 = unwrapFigureWrappers(g1[0]).trim();
+    const a2 = unwrapFigureWrappers(g2[0]).trim();
+
+    // Detect swapped order: arg 1 is purely a figure while arg 2 has choices or prose
+    const a1HasChoice = IMMINI_CHOICE_REGEX.test(a1);
+    const a2HasChoice = IMMINI_CHOICE_REGEX.test(a2);
+    const a1IsFig = !a1HasChoice && IMMINI_FIG_HINT_REGEX.test(a1);
+    const a2IsFig = !a2HasChoice && IMMINI_FIG_HINT_REGEX.test(a2);
+
+    const isSwapped = (a1IsFig && !a2IsFig) || (!a1HasChoice && a2HasChoice);
+    const textPart = isSwapped ? a2 : a1;
+    const figPart = isSwapped ? a1 : a2;
+
+    let replacement: string;
+    if (!figPart) {
+      replacement = textPart;
+    } else if (!textPart) {
+      replacement = figPart;
+    } else {
+      const choiceIdx = textPart.search(IMMINI_CHOICE_REGEX);
+      if (choiceIdx < 0) {
+        replacement = `${textPart}\n${figPart}`;
+      } else {
+        const beforeChoice = textPart.slice(0, choiceIdx).trimEnd();
+        const fromChoice = textPart.slice(choiceIdx);
+        replacement = beforeChoice
+          ? `${beforeChoice}\n${figPart}\n${fromChoice}`
+          : `${figPart}\n${fromChoice}`;
+      }
+    }
+
+    b = b.slice(0, m.index) + replacement + b.slice(g2[1]);
   }
   return b;
 }
@@ -1268,8 +2138,11 @@ function parseLatexExamFromBlocks(
     }
 
     let cursor = cmd.index + cmd[0].length;
-    const optBracket = readBracketArg(body, cursor);
-    if (optBracket) cursor = optBracket[1];
+    let optBracket = readBracketArg(body, cursor);
+    while (optBracket) {
+      cursor = optBracket[1];
+      optBracket = readBracketArg(body, cursor);
+    }
 
     const cmdName = cmd[1];
     const isShortAns = cmdName === 'shortans';
@@ -1485,6 +2358,16 @@ export function auditExam(draft: Pick<ExamDraft, 'name' | 'minutes' | 'src'>): E
     }
     if (promptBalance.mathError) {
       pushIssue('error', idx, line, `${qLabel}: Lỗi công thức toán ở đề bài`, promptBalance.mathError, endLine);
+    }
+    if (/\\immini(?:[LRTB])?\*?(?![a-zA-Z])/.test(q.t)) {
+      pushIssue(
+        'error',
+        idx,
+        line,
+        `${qLabel}: Lỗi cú pháp môi trường \\immini{}{}`,
+        'Lệnh \\immini cần đủ 2 cặp ngoặc nhọn {...}{...} đóng mở khớp nhau (phần đề bài và phần hình vẽ).',
+        endLine,
+      );
     }
 
     q.o.forEach((opt, k) => {
