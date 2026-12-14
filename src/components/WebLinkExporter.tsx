@@ -18,7 +18,12 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import type { ExamDraft, ExamKeyRecord, ParsedQuestion } from '../types/exam';
+import {
+  formatExamMinutes,
+  type ExamDraft,
+  type ExamKeyRecord,
+  type ParsedQuestion,
+} from '../types/exam';
 import { auditExam } from '../lib/mathParser';
 import { questionFingerprint } from './ExamAuditTab';
 import {
@@ -821,7 +826,7 @@ export function WebLinkExporter({
                       <p className="text-xs text-[#546960] dark:text-[#98aea3] mt-0.5 tabular-nums">
                         {[
                           item.cls ? `Lớp ${item.cls}` : '',
-                          `${item.minutes} phút`,
+                          formatExamMinutes(item.minutes),
                           `${item.questionCount} câu`,
                           `Mã ${item.code}`,
                         ]

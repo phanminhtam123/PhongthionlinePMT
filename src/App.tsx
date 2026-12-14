@@ -81,7 +81,7 @@ function createInitialDraft(): ExamDraft {
     name: 'Kiểm tra 15 phút',
     school: '',
     cls: '',
-    minutes: 15,
+    minutes: 0,
     show: true,
     src: DEFAULT_EXAM_SRC,
   };
@@ -180,7 +180,7 @@ export default function App() {
             name: meta.name || prev.name,
             school: meta.school || prev.school,
             cls: meta.cls || prev.cls,
-            minutes: meta.minutes || prev.minutes,
+            minutes: meta.minutes ?? prev.minutes,
             src: parsed.latex,
           };
         });
@@ -959,7 +959,7 @@ export default function App() {
                 name: summary.detectedMeta?.name || draft.name,
                 school: summary.detectedMeta?.school || draft.school,
                 cls: summary.detectedMeta?.cls || draft.cls,
-                minutes: summary.detectedMeta?.minutes || draft.minutes,
+                minutes: summary.detectedMeta?.minutes ?? draft.minutes,
               };
               setDraft(nextDraft);
               setVerifiedMap({});

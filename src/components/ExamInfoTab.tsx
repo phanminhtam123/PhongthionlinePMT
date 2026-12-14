@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -69,6 +69,14 @@ export function ExamInfoTab({
   const [keyMergeReport, setKeyMergeReport] = useState<string | null>(null);
   const [showPasteBox, setShowPasteBox] = useState(false);
   const [pasteText, setPasteText] = useState('');
+  const [minutesText, setMinutesText] = useState<string>(String(draft.minutes ?? 0));
+
+  useEffect(() => {
+    setMinutesText((prev) => {
+      if (prev === '' && draft.minutes === 0) return '';
+      return String(draft.minutes ?? 0);
+    });
+  }, [draft.minutes]);
 
   const questions = audit.questions;
   const mcCount = questions.filter((q) => q.type === 'mc').length;
@@ -276,19 +284,34 @@ export function ExamInfoTab({
 
           <div>
             <label className="block text-sm font-semibold mb-1.5" htmlFor="exam-minutes">
-              Thời gian làm bài (phút)
+              Thời gian làm bài (phút){' '}
+              <span className="text-xs font-normal text-[#546960] dark:text-[#98aea3]">
+                — 0 = làm tự do
+              </span>
             </label>
             <input
               id="exam-minutes"
-              type="number"
-              min={FIELD_LIMITS.MINUTES_MIN}
-              max={FIELD_LIMITS.MINUTES_MAX}
-              value={draft.minutes}
-              onChange={(e) =>
-                onUpdateDraft({
-                  minutes: Math.max(1, Math.min(300, Number(e.target.value) || 15)),
-                })
-              }
+              type="text"
+              inputMode="numeric"
+              value={minutesText}
+              onChange={(e) => {
+                const digits = e.target.value.replace(/\D/g, '');
+                if (digits === '') {
+                  setMinutesText('');
+                  onUpdateDraft({ minutes: 0 });
+                  return;
+                }
+                const num = Math.min(FIELD_LIMITS.MINUTES_MAX, parseInt(digits, 10));
+                setMinutesText(String(num));
+                onUpdateDraft({ minutes: num });
+              }}
+              onBlur={() => {
+                if (minutesText === '') {
+                  setMinutesText('0');
+                  onUpdateDraft({ minutes: 0 });
+                }
+              }}
+              placeholder="0 (Không giới hạn thời gian)"
               className="w-full px-3.5 py-2.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-[#fafcfb] dark:bg-[#121a17] text-sm font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#14503c] dark:focus:ring-[#8fd3b6]"
             />
           </div>

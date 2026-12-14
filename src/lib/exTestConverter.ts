@@ -1,4 +1,4 @@
-import type { ExamDraft } from '../types/exam';
+import { formatExamMinutes, type ExamDraft } from '../types/exam';
 import {
   parseLatexExam,
   stripTrailingOptionPunctuation,
@@ -247,7 +247,7 @@ export function buildCompleteExTestDocument(
   const subParts = [
     'Môn: Toán',
     draft.cls.trim() ? `Lớp: ${escapeTexPlain(draft.cls)}` : '',
-    `Thời gian làm bài: ${Number(draft.minutes) || 45} phút`,
+    `Thời gian làm bài: ${formatExamMinutes(draft.minutes, true)}`,
   ].filter(Boolean);
 
   return `\\documentclass[12pt,a4paper]{article}

@@ -27,6 +27,7 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
   FIELD_LIMITS,
+  normalizeExamMinutes,
   type ExamDraft,
   type ExamKeyRecord,
   type ParsedQuestion,
@@ -488,10 +489,7 @@ export async function saveExamToCloud(
     throw new Error('Đề thi chưa có câu hỏi hợp lệ.');
   }
 
-  const minutes = Math.min(
-    FIELD_LIMITS.MINUTES_MAX,
-    Math.max(FIELD_LIMITS.MINUTES_MIN, Math.round(Number(draft.minutes) || 15)),
-  );
+  const minutes = normalizeExamMinutes(draft.minutes);
   const school = clampString(draft.school, FIELD_LIMITS.SCHOOL_MAX);
   const cls = clampString(draft.cls, FIELD_LIMITS.CLS_MAX);
 

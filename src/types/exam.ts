@@ -194,7 +194,7 @@ export const FIELD_LIMITS = {
   NAME_MAX: 120,
   SCHOOL_MAX: 120,
   CLS_MAX: 60,
-  MINUTES_MIN: 1,
+  MINUTES_MIN: 0,
   MINUTES_MAX: 300,
   SRC_MIN: 1,
   SRC_MAX: 200000,
@@ -210,3 +210,17 @@ export const FIELD_LIMITS = {
   PHONE_PATTERN: /^0[0-9]{8,10}$/,
   FULLNAME_MAX: 100,
 } as const;
+
+export function normalizeExamMinutes(value: unknown): number {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(FIELD_LIMITS.MINUTES_MAX, Math.round(n));
+}
+
+export function formatExamMinutes(minutes: number, verbose = false): string {
+  const m = normalizeExamMinutes(minutes);
+  if (m === 0) {
+    return verbose ? 'Không giới hạn thời gian (làm tự do)' : 'Làm tự do';
+  }
+  return `${m} phút`;
+}

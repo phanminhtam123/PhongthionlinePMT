@@ -1,10 +1,12 @@
 import LZString from 'lz-string';
 import mammoth from 'mammoth';
-import type {
-  ExamDraft,
-  FileImportSummary,
-  ParsedQuestion,
-  PortableExamPayload,
+import {
+  formatExamMinutes,
+  normalizeExamMinutes,
+  type ExamDraft,
+  type FileImportSummary,
+  type ParsedQuestion,
+  type PortableExamPayload,
 } from '../types/exam';
 import {
   CHOICE_LETTERS,
@@ -95,7 +97,7 @@ export function encodePortableExamUrl(
     name: draft.name || 'Đề kiểm tra Toán',
     school: draft.school || '',
     cls: draft.cls || '',
-    minutes: Math.max(1, Math.min(300, Number(draft.minutes) || 15)),
+    minutes: normalizeExamMinutes(draft.minutes),
     show: includeAnswers,
     qs: parsedQs.map(({ type, t, o }) => ({ type, t, o })),
     ans: includeAnswers ? parsedQs.map((q) => q.a) : [],
@@ -127,7 +129,7 @@ export function decodePortableExamFromHash(hash: string): PortableExamPayload | 
       name: String(data.name || 'Đề kiểm tra Toán'),
       school: String(data.school || ''),
       cls: String(data.cls || ''),
-      minutes: Math.max(1, Math.min(300, Number(data.minutes) || 15)),
+      minutes: normalizeExamMinutes(data.minutes),
       show: Boolean(data.show),
       qs: data.qs.slice(0, 120).map((q) => ({
         type: q.type === 'tf' || q.type === 'sa' || q.type === 'tl' ? q.type : 'mc',
@@ -150,7 +152,7 @@ export function buildShareMessage(
 ): string {
   const lines = [
     `Đề thi Toán online: ${examName}${cls ? ` - Lớp ${cls}` : ''}`,
-    `Thời gian làm bài: ${minutes} phút`,
+    `Thời gian làm bài: ${formatExamMinutes(minutes, true)}`,
     ...(code ? [`Mã đề: ${code}`] : []),
     `Link vào làm bài: ${url}`,
   ];
@@ -204,7 +206,7 @@ export function generateStandaloneExamHtml(
     name: draft.name || 'Đề kiểm tra Toán',
     school: draft.school || '',
     cls: draft.cls || '',
-    minutes: Math.max(1, Math.min(300, Number(draft.minutes) || 15)),
+    minutes: normalizeExamMinutes(draft.minutes),
     show: includeAnswers,
     qs: renderedQuestions,
     ans: includeAnswers ? parsedQs.map((q) => q.a) : [],
@@ -265,7 +267,7 @@ mjx-container[jax="SVG"][display="true"]>svg{display:inline-block!important}
 <script defer src="https://cdnjs.cloudflare.com/ajax/libs/mathjax/3.2.2/es5/tex-svg.js"></script>
 </head>
 <body>
-<header><div class="wrap"><h1>${escapeHtml(examData.name)}</h1><div class="meta">${escapeHtml([examData.school, examData.cls, `${examData.minutes} phút`, `${examData.qs.length} câu`].filter(Boolean).join(' · '))}</div></div></header>
+<header><div class="wrap"><h1>${escapeHtml(examData.name)}</h1><div class="meta">${escapeHtml([examData.school, examData.cls, formatExamMinutes(examData.minutes), `${examData.qs.length} câu`].filter(Boolean).join(' · '))}</div></div></header>
 <main id="app"></main>
 <script>
 const EXAM=${safeJson};
@@ -294,7 +296,9 @@ function renderStart(){
   };
 }
 function startExam(name,cls){
-  const end=Date.now()+EXAM.minutes*60000;
+  const isUntimed=!EXAM.minutes||EXAM.minutes<=0;
+  const end=isUntimed?0:Date.now()+EXAM.minutes*60000;
+  let iv=null;
   const qsHtml=EXAM.qs.map((q,i)=>{
     let body='<div class="card"><b>Câu '+(i+1)+'.</b> <div style="white-space:pre-line;margin-top:4px">'+q.tHtml+'</div>';
     if(q.type==='mc'){
@@ -310,7 +314,7 @@ function startExam(name,cls){
   typeset();
   let confirmClick=false;
   const finish=()=>{
-    clearInterval(iv);
+    if(iv)clearInterval(iv);
     const getVal=nm=>app.querySelector('[name="'+nm+'"]:checked')?.value||'-';
     const ans=EXAM.qs.map((q,i)=>q.type==='tf'?[0,1,2,3].map(k=>getVal('q'+i+'_'+k)).join(''):q.type==='sa'?(app.querySelector('[name="q'+i+'"]')?.value||''):q.type==='mc'?getVal('q'+i):'');
     const sc=EXAM.show?score(ans):null;
@@ -326,14 +330,19 @@ function startExam(name,cls){
     typeset();
   };
   document.getElementById('sub').onclick=function(){if(confirmClick)return finish();confirmClick=true;this.textContent='Bấm lần nữa để xác nhận nộp bài'};
-  const tick=()=>{
-    const s=Math.max(0,Math.round((end-Date.now())/1000));
+  if(isUntimed){
     const el=document.getElementById('clk');
-    if(el)el.textContent='Còn '+Math.floor(s/60)+':'+String(s%60).padStart(2,'0');
-    if(!s)finish();
-  };
-  const iv=setInterval(tick,1000);
-  tick();
+    if(el)el.textContent='Làm tự do';
+  }else{
+    const tick=()=>{
+      const s=Math.max(0,Math.round((end-Date.now())/1000));
+      const el=document.getElementById('clk');
+      if(el)el.textContent='Còn '+Math.floor(s/60)+':'+String(s%60).padStart(2,'0');
+      if(!s)finish();
+    };
+    iv=setInterval(tick,1000);
+    tick();
+  }
 }
 window.addEventListener('DOMContentLoaded',renderStart);
 </script>

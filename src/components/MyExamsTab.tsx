@@ -22,6 +22,8 @@ import {
 import type { User } from 'firebase/auth';
 import {
   FIELD_LIMITS,
+  formatExamMinutes,
+  normalizeExamMinutes,
   type ExamAuditReport,
   type ExamDraft,
   type ExamKeyRecord,
@@ -53,6 +55,7 @@ export interface BatchExamItem {
   school: string;
   cls: string;
   minutes: number;
+  minutesText: string;
   show: boolean;
   status: BatchItemStatus;
   progressLabel?: string;
@@ -131,7 +134,10 @@ export function MyExamsTab({
 
   const [batchSchool, setBatchSchool] = useState(defaultSchool);
   const [batchCls, setBatchCls] = useState(defaultCls);
-  const [batchMinutes, setBatchMinutes] = useState(defaultMinutes || 45);
+  const [batchMinutes, setBatchMinutes] = useState<number>(normalizeExamMinutes(defaultMinutes));
+  const [batchMinutesText, setBatchMinutesText] = useState<string>(
+    String(normalizeExamMinutes(defaultMinutes)),
+  );
   const [batchShow, setBatchShow] = useState(defaultShow);
   const [autoSaveValid, setAutoSaveValid] = useState(true);
   const [isDragging, setIsDragging] = useState(false);
@@ -217,10 +223,7 @@ export function MyExamsTab({
         name: item.examName.trim() || deriveExamNameFromFile(item.fileName),
         school: item.school.trim(),
         cls: item.cls.trim(),
-        minutes: Math.max(
-          FIELD_LIMITS.MINUTES_MIN,
-          Math.min(FIELD_LIMITS.MINUTES_MAX, Number(item.minutes) || 45),
-        ),
+        minutes: normalizeExamMinutes(item.minutes),
         show: item.show,
         src: item.summary.latex,
       };
@@ -287,7 +290,10 @@ export function MyExamsTab({
           const resolvedName = deriveExamNameFromFile(nextItem.fileName, summary.detectedMeta?.name);
           const resolvedSchool = summary.detectedMeta?.school || nextItem.school;
           const resolvedCls = summary.detectedMeta?.cls || nextItem.cls;
-          const resolvedMinutes = summary.detectedMeta?.minutes || nextItem.minutes;
+          const resolvedMinutes =
+            typeof summary.detectedMeta?.minutes === 'number' && summary.detectedMeta.minutes > 0
+              ? normalizeExamMinutes(summary.detectedMeta.minutes)
+              : normalizeExamMinutes(nextItem.minutes);
 
           const itemDraft: ExamDraft = {
             code: '',
@@ -306,6 +312,7 @@ export function MyExamsTab({
             school: resolvedSchool,
             cls: resolvedCls,
             minutes: resolvedMinutes,
+            minutesText: String(resolvedMinutes),
             summary,
             audit,
             progressLabel: undefined,
@@ -318,6 +325,7 @@ export function MyExamsTab({
               school: resolvedSchool,
               cls: resolvedCls,
               minutes: resolvedMinutes,
+              minutesText: String(resolvedMinutes),
               summary,
               audit,
               status: 'needs_review',
@@ -329,6 +337,7 @@ export function MyExamsTab({
               school: resolvedSchool,
               cls: resolvedCls,
               minutes: resolvedMinutes,
+              minutesText: String(resolvedMinutes),
               summary,
               audit,
               status: 'saving',
@@ -347,6 +356,7 @@ export function MyExamsTab({
               school: resolvedSchool,
               cls: resolvedCls,
               minutes: resolvedMinutes,
+              minutesText: String(resolvedMinutes),
               summary,
               audit,
               status: 'ready',
@@ -388,6 +398,7 @@ export function MyExamsTab({
     const arr = Array.from(files).filter((f) => f && f.size > 0);
     if (arr.length === 0) return;
 
+    const initialMins = normalizeExamMinutes(batchMinutes);
     const newItems: BatchExamItem[] = arr.map((file) => ({
       id: makeBatchId(),
       file,
@@ -395,7 +406,8 @@ export function MyExamsTab({
       examName: deriveExamNameFromFile(file.name),
       school: batchSchool.trim(),
       cls: batchCls.trim(),
-      minutes: Math.max(1, Math.min(300, Number(batchMinutes) || 45)),
+      minutes: initialMins,
+      minutesText: String(initialMins),
       show: batchShow,
       status: 'queued',
     }));
@@ -578,16 +590,30 @@ export function MyExamsTab({
           </div>
           <div>
             <label className="block text-xs font-semibold text-[#4a5d54] dark:text-[#a2b5ab] mb-1">
-              Thời gian mặc định (phút)
+              Thời gian mặc định (phút — 0 = làm tự do)
             </label>
             <input
-              type="number"
-              min={FIELD_LIMITS.MINUTES_MIN}
-              max={FIELD_LIMITS.MINUTES_MAX}
-              value={batchMinutes}
-              onChange={(e) =>
-                setBatchMinutes(Math.max(1, Math.min(300, Number(e.target.value) || 45)))
-              }
+              type="text"
+              inputMode="numeric"
+              value={batchMinutesText}
+              onChange={(e) => {
+                const digits = e.target.value.replace(/\D/g, '');
+                if (digits === '') {
+                  setBatchMinutesText('');
+                  setBatchMinutes(0);
+                  return;
+                }
+                const num = Math.min(FIELD_LIMITS.MINUTES_MAX, parseInt(digits, 10));
+                setBatchMinutesText(String(num));
+                setBatchMinutes(num);
+              }}
+              onBlur={() => {
+                if (batchMinutesText === '') {
+                  setBatchMinutesText('0');
+                  setBatchMinutes(0);
+                }
+              }}
+              placeholder="0 (Làm tự do)"
               className="w-full px-3 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-[#fafcfb] dark:bg-[#121a17] text-xs font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#14503c] dark:focus:ring-[#8fd3b6]"
             />
           </div>
@@ -751,7 +777,8 @@ export function MyExamsTab({
                           {item.status === 'saved' && item.savedRecord && (
                             <span className="text-[#14503c] dark:text-[#8fd3b6] font-semibold">
                               Đã lưu vào kho đề riêng · Mã đề: {item.savedRecord.code} ·{' '}
-                              {item.savedRecord.questionCount} câu · {item.savedRecord.minutes} phút
+                              {item.savedRecord.questionCount} câu ·{' '}
+                              {formatExamMinutes(item.savedRecord.minutes)}
                             </span>
                           )}
                           {item.status === 'ready' && item.audit && (
@@ -910,15 +937,24 @@ export function MyExamsTab({
                           className="px-2.5 py-1.5 rounded-md border border-[#cdd9d2] dark:border-[#34463d] bg-white dark:bg-[#121a17] text-xs"
                         />
                         <input
-                          type="number"
-                          min={FIELD_LIMITS.MINUTES_MIN}
-                          max={FIELD_LIMITS.MINUTES_MAX}
-                          value={item.minutes}
-                          onChange={(e) =>
-                            updateQueueItem(item.id, {
-                              minutes: Math.max(1, Math.min(300, Number(e.target.value) || 45)),
-                            })
-                          }
+                          type="text"
+                          inputMode="numeric"
+                          value={item.minutesText}
+                          onChange={(e) => {
+                            const digits = e.target.value.replace(/\D/g, '');
+                            if (digits === '') {
+                              updateQueueItem(item.id, { minutesText: '', minutes: 0 });
+                              return;
+                            }
+                            const num = Math.min(FIELD_LIMITS.MINUTES_MAX, parseInt(digits, 10));
+                            updateQueueItem(item.id, { minutesText: String(num), minutes: num });
+                          }}
+                          onBlur={() => {
+                            if (item.minutesText === '') {
+                              updateQueueItem(item.id, { minutesText: '0', minutes: 0 });
+                            }
+                          }}
+                          placeholder="0 (Tự do)"
                           aria-label="Thời gian làm bài (phút)"
                           className="px-2.5 py-1.5 rounded-md border border-[#cdd9d2] dark:border-[#34463d] bg-white dark:bg-[#121a17] text-xs font-mono tabular-nums"
                         />
@@ -1023,7 +1059,7 @@ export function MyExamsTab({
                         {[
                           item.school || '',
                           item.cls ? `Lớp ${item.cls}` : '',
-                          `${item.minutes} phút`,
+                          formatExamMinutes(item.minutes),
                           `${item.questionCount} câu`,
                           updatedLabel,
                         ]

@@ -1,7 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Clock, LogIn, Send } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import type { PortableExamPayload, PublishedExam, SubmissionRecord } from '../types/exam';
+import {
+  formatExamMinutes,
+  normalizeExamMinutes,
+  type PortableExamPayload,
+  type PublishedExam,
+  type SubmissionRecord,
+} from '../types/exam';
 import {
   fetchMySubmission,
   fetchPublishedExam,
@@ -202,10 +208,21 @@ export function StudentExamView({
     }
   };
 
-  // Countdown timer when taking exam
+  // Countdown timer when taking exam (disabled when minutes === 0: untimed / free mode)
   useEffect(() => {
     if (stage !== 'taking' || !activeExam) return;
-    let endAt = Date.now() + (activeExam.minutes || 15) * 60000;
+    const durationMins = normalizeExamMinutes(activeExam.minutes);
+    if (durationMins === 0) {
+      setSecondsLeft(0);
+      try {
+        if (storageKey) localStorage.removeItem(storageKey);
+      } catch {
+        // ignore
+      }
+      return;
+    }
+
+    let endAt = Date.now() + durationMins * 60000;
     try {
       const saved = Number(localStorage.getItem(storageKey));
       if (saved && saved > Date.now() - 60000) {
@@ -228,7 +245,7 @@ export function StudentExamView({
     const iv = setInterval(tick, 1000);
     tick();
     return () => clearInterval(iv);
-  }, [stage, activeExam?.code]);
+  }, [stage, activeExam?.code, activeExam?.minutes]);
 
   const answeredCount = useMemo(
     () =>
@@ -272,7 +289,9 @@ export function StudentExamView({
             {[
               activeExam.school,
               activeExam.cls ? `Lớp ${activeExam.cls}` : '',
-              `Thời gian ${activeExam.minutes} phút`,
+              normalizeExamMinutes(activeExam.minutes) > 0
+                ? `Thời gian ${normalizeExamMinutes(activeExam.minutes)} phút`
+                : formatExamMinutes(0, true),
               `${activeExam.qs.length} câu hỏi`,
             ]
               .filter(Boolean)
@@ -351,9 +370,10 @@ export function StudentExamView({
   }
 
   if (stage === 'taking') {
+    const isUntimed = normalizeExamMinutes(activeExam.minutes) === 0;
     const mins = Math.floor(secondsLeft / 60);
     const secs = String(secondsLeft % 60).padStart(2, '0');
-    const isUrgent = secondsLeft <= 120;
+    const isUrgent = !isUntimed && secondsLeft <= 120;
 
     return (
       <div className="max-w-4xl mx-auto space-y-5">
@@ -366,16 +386,14 @@ export function StudentExamView({
             </p>
           </div>
           <div
-            className={`inline-flex items-center gap-1.5 font-mono text-base sm:text-lg font-bold tabular-nums shrink-0 ${
+            className={`inline-flex items-center gap-1.5 font-mono text-sm sm:text-base font-bold tabular-nums shrink-0 ${
               isUrgent
                 ? 'text-[#b42318] dark:text-[#fda29b]'
                 : 'text-[#14503c] dark:text-[#8fd3b6]'
             }`}
           >
             <Clock className="w-4 h-4" />
-            <span>
-              {mins}:{secs}
-            </span>
+            <span>{isUntimed ? 'Làm tự do' : `${mins}:${secs}`}</span>
           </div>
         </div>
 

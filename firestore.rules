@@ -137,7 +137,7 @@ service cloud.firestore {
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && data.school is string && data.school.size() <= 120
         && data.cls is string && data.cls.size() <= 60
-        && data.minutes is number && data.minutes >= 1 && data.minutes <= 300
+        && data.minutes is number && data.minutes >= 0 && data.minutes <= 300
         && data.show is bool
         && data.src is string && data.src.size() >= 1 && data.src.size() <= 200000
         && data.questionCount is number && data.questionCount >= 1 && data.questionCount <= 120
@@ -162,7 +162,7 @@ service cloud.firestore {
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
         && data.school is string && data.school.size() <= 120
         && data.cls is string && data.cls.size() <= 60
-        && data.minutes is number && data.minutes >= 1 && data.minutes <= 300
+        && data.minutes is number && data.minutes >= 0 && data.minutes <= 300
         && data.show is bool
         && data.qs is list && data.qs.size() >= 1 && data.qs.size() <= 120
         && data.qs[0] is map
