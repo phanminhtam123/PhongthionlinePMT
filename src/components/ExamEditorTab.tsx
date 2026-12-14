@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
+  Code2,
   Copy,
   Download,
+  EyeOff,
   FileCheck2,
   ImagePlus,
   Link2,
@@ -131,6 +133,8 @@ export function ExamEditorTab({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const answerKeyInputRef = useRef<HTMLInputElement>(null);
+  const lastFocusedSeqRef = useRef<number | null>(null);
+  const [showLatex, setShowLatex] = useState(false);
   const [insertingImg, setInsertingImg] = useState(false);
   const [mergingKey, setMergingKey] = useState(false);
   const [imageModalIndex, setImageModalIndex] = useState<number | null>(null);
@@ -214,8 +218,14 @@ export function ExamEditorTab({
 
   // Jump directly to a specific line when requested from Kiểm duyệt đề
   useEffect(() => {
-    if (!focusLine || !textareaRef.current) return;
+    if (!focusLine || focusLine.seq === lastFocusedSeqRef.current) return;
+    if (!showLatex) {
+      setShowLatex(true);
+      return;
+    }
     const el = textareaRef.current;
+    if (!el) return;
+    lastFocusedSeqRef.current = focusLine.seq;
     const lines = draft.src.split('\n');
     const targetIdx = Math.max(0, Math.min(lines.length - 1, focusLine.line - 1));
     let startOffset = 0;
@@ -227,7 +237,7 @@ export function ExamEditorTab({
     el.setSelectionRange(startOffset, endOffset);
     const approxLineHeight = 21;
     el.scrollTop = Math.max(0, targetIdx * approxLineHeight - el.clientHeight / 3);
-  }, [focusLine]);
+  }, [focusLine, showLatex, draft.src]);
 
   const insertAtCursor = (snippet: string) => {
     const el = textareaRef.current;
@@ -346,6 +356,20 @@ export function ExamEditorTab({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            onClick={() => setShowLatex((prev) => !prev)}
+            aria-pressed={showLatex}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${
+              showLatex
+                ? 'border-[#14503c] dark:border-[#8fd3b6] bg-[#edf6f1] dark:bg-[#163026] text-[#14503c] dark:text-[#8fd3b6]'
+                : 'border-[#cdd9d2] dark:border-[#34463d] text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6]'
+            }`}
+          >
+            {showLatex ? <EyeOff className="w-3.5 h-3.5" /> : <Code2 className="w-3.5 h-3.5" />}
+            <span>{showLatex ? 'Ẩn mã LaTeX' : 'Hiện mã LaTeX'}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleCopyExTestTex}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap"
           >
@@ -452,33 +476,47 @@ export function ExamEditorTab({
         </div>
       )}
 
-      {/* Split Editor + Live Preview */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-        <div className="space-y-2">
-          <div className="flex items-center justify-between text-xs text-[#546960] dark:text-[#98aea3]">
-            <label htmlFor="latex-editor" className="font-semibold">
-              Mã LaTeX gói ex_test
-            </label>
-            <span className="font-mono tabular-nums">
-              {draft.src.split('\n').length} dòng · {draft.src.length.toLocaleString('vi-VN')} ký tự
-            </span>
+      {/* Split Editor (optional) + Live Preview */}
+      <div
+        className={
+          showLatex
+            ? 'grid grid-cols-1 lg:grid-cols-2 gap-6 items-start'
+            : 'grid grid-cols-1 gap-6 items-start'
+        }
+      >
+        {showLatex && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-xs text-[#546960] dark:text-[#98aea3]">
+              <label htmlFor="latex-editor" className="font-semibold">
+                Mã LaTeX gói ex_test
+              </label>
+              <span className="font-mono tabular-nums">
+                {draft.src.split('\n').length} dòng · {draft.src.length.toLocaleString('vi-VN')} ký tự
+              </span>
+            </div>
+            <textarea
+              id="latex-editor"
+              ref={textareaRef}
+              value={draft.src}
+              onChange={(e) => onChangeSrc(e.target.value)}
+              spellCheck={false}
+              className="w-full h-[68vh] min-h-[420px] p-4 rounded-xl border border-[#cdd9d2] dark:border-[#34463d] bg-white dark:bg-[#141c19] text-[#17231e] dark:text-[#e6eee9] font-mono text-[13px] leading-relaxed focus:outline-none focus:ring-2 focus:ring-[#14503c] dark:focus:ring-[#8fd3b6] resize-y"
+            />
           </div>
-          <textarea
-            id="latex-editor"
-            ref={textareaRef}
-            value={draft.src}
-            onChange={(e) => onChangeSrc(e.target.value)}
-            spellCheck={false}
-            className="w-full h-[68vh] min-h-[420px] p-4 rounded-xl border border-[#cdd9d2] dark:border-[#34463d] bg-white dark:bg-[#141c19] text-[#17231e] dark:text-[#e6eee9] font-mono text-[13px] leading-relaxed focus:outline-none focus:ring-2 focus:ring-[#14503c] dark:focus:ring-[#8fd3b6] resize-y"
-          />
-        </div>
+        )}
 
         <div className="space-y-2">
           <div className="flex items-center justify-between text-xs text-[#546960] dark:text-[#98aea3]">
             <span className="font-semibold">Giao diện đề thi (MathJax)</span>
             <span className="tabular-nums">{questions.length} câu hỏi</span>
           </div>
-          <div className="h-[68vh] min-h-[420px] overflow-y-auto pr-1 space-y-3">
+          <div
+            className={
+              showLatex
+                ? 'h-[68vh] min-h-[420px] overflow-y-auto pr-1 space-y-3'
+                : 'space-y-3'
+            }
+          >
             {questions.length === 0 ? (
               <div className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-6 text-sm text-[#546960] dark:text-[#98aea3]">
                 Chưa có câu hỏi nào. Mỗi câu hỏi trong file .tex cần đặt trong môi trường{' '}
