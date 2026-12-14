@@ -41,6 +41,8 @@ import { StudentExamView } from './components/StudentExamView';
 import { RolePortalView } from './components/RolePortalView';
 import { TeacherAccessManagerModal } from './components/TeacherAccessManagerModal';
 import { MyExamsTab } from './components/MyExamsTab';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
 
 type TeacherTab = 0 | 1 | 2 | 3 | 4 | 5;
 
@@ -772,8 +774,10 @@ export default function App() {
             ) : null}
           </nav>
 
-          {/* Zone 3: Role-labeled Auth Control (+ Admin Teacher Grant button) */}
-          <div className="shrink-0 flex items-center gap-2.5">
+          {/* Zone 3: PWA Install + Role-labeled Auth Control (+ Admin Teacher Grant button) */}
+          <div className="shrink-0 flex items-center gap-2">
+            <PWAInstallButton variant="header" onNotify={notify} />
+
             {isAdmin && showTeacherStudio && (
               <button
                 type="button"
@@ -1126,14 +1130,17 @@ export default function App() {
               ? 'Phòng thi Toán online · Khu vực làm bài trực tuyến'
               : 'Phòng thi Toán online · Phân quyền Giáo viên / Học sinh'}
           </span>
-          <button
-            type="button"
-            onClick={() => setDarkMode((v) => !v)}
-            className="inline-flex items-center gap-1.5 font-medium text-[#17231e] dark:text-[#e6eee9] hover:text-[#14503c] dark:hover:text-[#8fd3b6] transition-colors cursor-pointer"
-          >
-            {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-            <span>{darkMode ? 'Giao diện sáng' : 'Giao diện tối'}</span>
-          </button>
+          <div className="flex items-center gap-4">
+            <PWAInstallButton variant="footer" onNotify={notify} />
+            <button
+              type="button"
+              onClick={() => setDarkMode((v) => !v)}
+              className="inline-flex items-center gap-1.5 font-medium text-[#17231e] dark:text-[#e6eee9] hover:text-[#14503c] dark:hover:text-[#8fd3b6] transition-colors cursor-pointer"
+            >
+              {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+              <span>{darkMode ? 'Giao diện sáng' : 'Giao diện tối'}</span>
+            </button>
+          </div>
         </div>
       </footer>
 
@@ -1145,6 +1152,9 @@ export default function App() {
           onNotify={notify}
         />
       )}
+
+      {/* Offline Connectivity Indicator */}
+      <OfflineIndicator />
 
       {/* Toast Notification */}
       {toast && (
