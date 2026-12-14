@@ -1934,10 +1934,327 @@ export function extractLatexMetadata(rawTex: string): {
   return meta;
 }
 
+const ONE_ARG_MATH_CMDS = new Set([
+  'overrightarrow',
+  'overleftarrow',
+  'overleftrightarrow',
+  'vec',
+  'vv',
+  'widehat',
+  'hat',
+  'overline',
+  'bar',
+  'widetilde',
+  'tilde',
+  'dot',
+  'ddot',
+  'mathbb',
+  'mathcal',
+  'mathbf',
+  'mathrm',
+  'heva',
+  'hoac',
+]);
+
+const TWO_ARG_MATH_CMDS = new Set([
+  'dfrac',
+  'frac',
+  'tfrac',
+  'overset',
+  'underset',
+  'binom',
+]);
+
+const STANDALONE_MATH_CMD_RX =
+  /\\(?:infty|le|leq|ge|geq|ne|neq|approx|equiv|pm|mp|times|cdot|div|in|notin|subset|subseteq|supset|supseteq|cup|cap|varnothing|emptyset|forall|exists|perp|parallel|angle|Delta|pi|alpha|beta|gamma|theta|lambda|omega|Rightarrow|Leftrightarrow|rightarrow|leftarrow|to|mapsto)(?![a-zA-Z])/g;
+
+const VIETNAMESE_CHAR_RX =
+  /[àáảãạăắằẳẵặâấầẩẫậđèéẻẽẹêếềểễệìíỉĩịòóỏõọôốồổỗộơớờởỡợùúủũụưứừửữựỳýỷỹỵÀÁẢÃẠĂẮẰẲẴẶÂẤẦẨẪẬĐÈÉẺẼẸÊẾỀỂỄỆÌÍỈĨỊÒÓỎÕỌÔỐỒỔỖỘƠỚỜỞỠỢÙÚỦŨỤƯỨỪỬỮỰỲÝỶỸỴ]/;
+
+const ALLOWED_MATH_WORDS = new Set([
+  'sin',
+  'cos',
+  'tan',
+  'cot',
+  'sec',
+  'csc',
+  'arcsin',
+  'arccos',
+  'arctan',
+  'log',
+  'ln',
+  'lg',
+  'lim',
+  'max',
+  'min',
+  'det',
+  'exp',
+  'mod',
+  'dx',
+  'dy',
+  'dt',
+  'dz',
+  'du',
+  'dv',
+  'Oxy',
+  'Oxyz',
+]);
+
+/**
+ * Checks whether a standalone trimmed line/option (without `$` delimiters) is purely
+ * a mathematical formula/equation/expression (e.g. "y = x^3 - 3x + 1", "y = -x^4 + 2x^2 + 1",
+ * "2x - 3y + z - 5 = 0", "f'(x) = 3x^2 - 6x", "(-1; 2; 3)") with no prose words.
+ */
+function isPureBareMathExpression(line: string): boolean {
+  const t = line.trim();
+  if (!t || t.includes('$') || t.length > 220) return false;
+  if (VIETNAMESE_CHAR_RX.test(t)) return false;
+
+  // Reject any multi-letter prose word (allow math functions & uppercase geometry labels like AB, ABC, ABCD)
+  const words = t.match(/[A-Za-z]+/g) || [];
+  for (const w of words) {
+    if (w.length === 1) continue;
+    if (ALLOWED_MATH_WORDS.has(w)) continue;
+    // Allow uppercase vertex/segment labels (e.g. AB, BC, ABC, ABCD, SABCD) up to 6 letters
+    if (/^[A-Z]{2,6}$/.test(w)) continue;
+    return false;
+  }
+
+  // Must contain a clear math signal (power, subscript, equation/inequality, slash/pipe, or variable combined with operator)
+  const hasStrongSignal =
+    /[\^_=<>|\\]/.test(t) ||
+    /[A-Za-z]'?\s*\(/.test(t) ||
+    (/[A-Za-z]/.test(t) && /[+\-*/]/.test(t)) ||
+    /^\s*[(\[]\s*-?\d+(?:[.,]\d+)?(?:\s*;\s*-?\d+(?:[.,]\d+)?){1,3}\s*[)\]]\s*$/.test(t);
+
+  return hasStrongSignal;
+}
+
+/**
+ * Wraps inline algebraic equations/polynomials containing `^`, `_`, or `y = ...` / `f(x) = ...`
+ * inside Vietnamese prose sentences (e.g. "Cho hàm số y = x^3 - 3x + 1 có..." -> "Cho hàm số $y = x^3 - 3x + 1$ có...").
+ */
+function wrapInlineAlgebraicFormulas(text: string): string {
+  // 1. Equations/functions with explicit LHS like "y = x^3 - 3x + 1", "f(x) = -x^4 + 2x^2 + 1", "y' = 3x^2 - 3"
+  let s = text.replace(
+    /(^|[\s(:;,])((?:[A-Za-z](?:'|'[A-Za-z0-9]*)?(?:\([A-Za-z0-9,\s]+\))?)\s*=\s*(?:[+\-]?\s*(?:\\?[A-Za-z0-9]+|\([^()]*\))(?:\^(?:\{[^}]+\}|-?[A-Za-z0-9]+)|_(?:\{[^}]+\}|[A-Za-z0-9]+))?(?:\s*[+\-*/]\s*(?:\\?[A-Za-z0-9]+|\([^()]*\))(?:\^(?:\{[^}]+\}|-?[A-Za-z0-9]+)|_(?:\{[^}]+\}|[A-Za-z0-9]+))?)*))(?=$|[\s.,;:?!)])/g,
+    (full, prefix: string, expr: string) => {
+      const cleaned = expr.trim();
+      if (!cleaned || VIETNAMESE_CHAR_RX.test(cleaned)) return full;
+      // Ensure no multi-letter prose words slipped in
+      const ws = cleaned.match(/[A-Za-z]+/g) || [];
+      if (ws.some((w) => w.length > 1 && !ALLOWED_MATH_WORDS.has(w) && !/^[A-Z]{2,6}$/.test(w))) {
+        return full;
+      }
+      return `${prefix}$${cleaned}$`;
+    },
+  );
+
+  // 2. Standalone inline polynomials/terms containing `^` or single-token `_` outside $...$
+  const protectedInline = /(\$(?:\\.|[^$\\])+\$)/g;
+  const parts = s.split(protectedInline);
+  s = parts
+    .map((part, idx) => {
+      if (idx % 2 === 1) return part;
+      // Match expressions containing at least one power `^` or math subscript `_` (excluding snake_case like foo_bar)
+      return part.replace(
+        /([+\-]?\s*(?:[A-Za-z0-9]+|\([^()]{1,24}\))(?:\^(?:\{[^}]+\}|-?[A-Za-z0-9]+)|_(?:\{[^}]+\}|[0-9]+|[a-z](?![a-zA-Z])))(?:\s*[+\-*/=<>]\s*(?:[A-Za-z0-9]+|\([^()]{1,24}\))(?:\^(?:\{[^}]+\}|-?[A-Za-z0-9]+)|_(?:\{[^}]+\}|[0-9]+|[a-z](?![a-zA-Z])))?)*)/g,
+        (match) => {
+          const leadSpace = match.match(/^\s*/)?.[0] ?? '';
+          const core = match.trim();
+          if (!core || VIETNAMESE_CHAR_RX.test(core)) return match;
+          const ws = core.match(/[A-Za-z]+/g) || [];
+          if (
+            ws.some((w) => w.length > 1 && !ALLOWED_MATH_WORDS.has(w) && !/^[A-Z]{2,6}$/.test(w))
+          ) {
+            return match;
+          }
+          return `${leadSpace}$${core}$`;
+        },
+      );
+    })
+    .join('');
+
+  return s;
+}
+
+function wrapBareMathInPlainGap(gap: string): string {
+  // First normalize Unicode combining vector arrow (e.g. "u⃗" or "AB⃗") into $\overrightarrow{...}$
+  let s = gap.replace(
+    /([A-Za-z][A-Za-z0-9']*)\u20D7/g,
+    (_, base: string) => `$\\overrightarrow{${base}}$`,
+  );
+
+  // Fast path: if the entire gap (or individual lines in it) is a pure bare math expression without backslashes
+  if (!s.includes('\\') && !s.includes('$')) {
+    const lines = s.split('\n');
+    const convertedLines = lines.map((ln) => {
+      if (isPureBareMathExpression(ln)) {
+        const leading = ln.match(/^\s*/)?.[0] ?? '';
+        const trailing = ln.match(/\s*$/)?.[0] ?? '';
+        return `${leading}$${ln.trim()}$${trailing}`;
+      }
+      return wrapInlineAlgebraicFormulas(ln);
+    });
+    return convertedLines.join('\n');
+  }
+
+  // Scan for bare LaTeX math commands with balanced arguments (e.g. \overrightarrow{B'C'}, \vec{u}, \dfrac{1}{2}, \sqrt[3]{x})
+  let out = '';
+  let i = 0;
+  const len = s.length;
+
+  while (i < len) {
+    if (s[i] !== '\\') {
+      out += s[i++];
+      continue;
+    }
+
+    // Read command name
+    let nameEnd = i + 1;
+    while (nameEnd < len && /[a-zA-Z]/.test(s[nameEnd])) nameEnd++;
+    const cmd = s.slice(i + 1, nameEnd);
+
+    if (cmd === 'sqrt') {
+      let cursor = nameEnd;
+      const opt = readBracketArg(s, cursor);
+      if (opt) cursor = opt[1];
+      const g1 = readGroup(s, cursor);
+      if (g1) {
+        let end = g1[1];
+        // Absorb trailing scripts/primes like ^2, _1, '
+        while (end < len) {
+          if (s[end] === "'") {
+            end++;
+          } else if (s[end] === '^' || s[end] === '_') {
+            const sg = readGroup(s, end + 1);
+            if (sg) end = sg[1];
+            else if (end + 1 < len && /[A-Za-z0-9]/.test(s[end + 1])) end += 2;
+            else break;
+          } else {
+            break;
+          }
+        }
+        out += `$${s.slice(i, end)}$`;
+        i = end;
+        continue;
+      }
+    } else if (ONE_ARG_MATH_CMDS.has(cmd)) {
+      const g1 = readGroup(s, nameEnd);
+      if (g1) {
+        let end = g1[1];
+        while (end < len) {
+          if (s[end] === "'") {
+            end++;
+          } else if (s[end] === '^' || s[end] === '_') {
+            const sg = readGroup(s, end + 1);
+            if (sg) end = sg[1];
+            else if (end + 1 < len && /[A-Za-z0-9]/.test(s[end + 1])) end += 2;
+            else break;
+          } else {
+            break;
+          }
+        }
+        out += `$${s.slice(i, end)}$`;
+        i = end;
+        continue;
+      } else if (cmd === 'vec' || cmd === 'hat' || cmd === 'bar' || cmd === 'tilde') {
+        // Support unbraced single-letter form like "\vec u"
+        const mSingle = s.slice(nameEnd).match(/^\s+([A-Za-z])(?![A-Za-z])/);
+        if (mSingle) {
+          out += `$\\${cmd}{${mSingle[1]}}$`;
+          i = nameEnd + mSingle[0].length;
+          continue;
+        }
+      }
+    } else if (TWO_ARG_MATH_CMDS.has(cmd)) {
+      const g1 = readGroup(s, nameEnd);
+      const g2 = g1 ? readGroup(s, g1[1]) : null;
+      if (g1 && g2) {
+        let end = g2[1];
+        while (end < len) {
+          if (s[end] === "'") {
+            end++;
+          } else if (s[end] === '^' || s[end] === '_') {
+            const sg = readGroup(s, end + 1);
+            if (sg) end = sg[1];
+            else if (end + 1 < len && /[A-Za-z0-9]/.test(s[end + 1])) end += 2;
+            else break;
+          } else {
+            break;
+          }
+        }
+        out += `$${s.slice(i, end)}$`;
+        i = end;
+        continue;
+      }
+    }
+
+    out += s.slice(i, nameEnd || i + 1);
+    i = nameEnd > i ? nameEnd : i + 1;
+  }
+
+  // Wrap any remaining standalone math operator commands AND inline algebraic formulas outside $...$
+  const protectedInline = /(\$(?:\\.|[^$\\])+\$)/g;
+  const parts = out.split(protectedInline);
+  out = parts
+    .map((p, idx) =>
+      idx % 2 === 1
+        ? p
+        : wrapInlineAlgebraicFormulas(p.replace(STANDALONE_MATH_CMD_RX, (tok) => `$${tok}$`)),
+    )
+    .join('');
+
+  // Merge adjacent math expressions connected directly by simple math operators (+, -, =, <, >)
+  let prev = '';
+  let guard = 0;
+  while (out !== prev && guard++ < 10) {
+    prev = out;
+    out = out.replace(
+      /\$([^$\n]+)\$(\s*[+\-=<>]\s*)\$([^$\n]+)\$/g,
+      (_, left: string, op: string, right: string) => `$${left}${op}${right}$`,
+    );
+  }
+
+  return out;
+}
+
+/**
+ * Safely wraps bare LaTeX math commands (like `\overrightarrow{B'C'}`, `\vec{u}`, `\dfrac{1}{2}`, `\sqrt{3}`)
+ * AND bare algebraic expressions (like `y = x^3 - 3x + 1`, `y = -x^4 + 2x^2 + 1`, `x^2 + 1`)
+ * that accidentally appear outside `$ ... $` delimiters, without touching existing math spans or figure blocks.
+ */
+export function wrapBareLatexMathCommands(text: string): string {
+  if (!text) return text;
+
+  const protectedRx =
+    /(\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]|\\\([\s\S]*?\\\)|\$(?:\\.|[^$\\])+\$|\\hinh\{[^}]*\}|\\dothi(?:\[[^\]]*\])?(?:\{[^}]*\}){3}|\\bieudo(?:\[[^\]]*\])?(?:\{[^}]*\}){2}|\\begin\{(?:tabular|tikzpicture)\}[\s\S]*?\\end\{(?:tabular|tikzpicture)\})/g;
+
+  let result = '';
+  let lastIndex = 0;
+  let m: RegExpExecArray | null;
+
+  while ((m = protectedRx.exec(text))) {
+    if (m.index > lastIndex) {
+      result += wrapBareMathInPlainGap(text.slice(lastIndex, m.index));
+    }
+    result += m[0];
+    lastIndex = m.index + m[0].length;
+  }
+
+  if (lastIndex < text.length) {
+    result += wrapBareMathInPlainGap(text.slice(lastIndex));
+  }
+
+  return result;
+}
+
 export function renderRichMathHtml(source: string): string {
   return source
     .split(FIG_REGEX)
-    .map((part, idx) => (idx % 2 === 1 ? renderFigureStrict(part).html : escapeHtml(part)))
+    .map((part, idx) =>
+      idx % 2 === 1 ? renderFigureStrict(part).html : escapeHtml(wrapBareLatexMathCommands(part)),
+    )
     .join('');
 }
 
@@ -2220,7 +2537,7 @@ function parseLatexExamFromBlocks(
 }
 
 /** Checks balance of curly braces `{ }` and `$` math delimiters while respecting escaped `\{`, `\}`, `\$`. */
-function checkSyntaxBalance(text: string): { braceError?: string; mathError?: string } {
+export function checkSyntaxBalance(text: string): { braceError?: string; mathError?: string } {
   let braceDepth = 0;
   let inlineDollarOpen = false;
   let displayDollarOpen = false;
@@ -2518,6 +2835,70 @@ export function auditExam(draft: Pick<ExamDraft, 'name' | 'minutes' | 'src'>): E
     }
 
     const allParts = [q.t, ...q.o];
+    const combinedText = allParts.join('\n');
+
+    // Completeness check A: Unresolved Word image placeholder
+    if (/\[\[IMG_\d+\]\]/.test(combinedText)) {
+      pushIssue(
+        'error',
+        idx,
+        line,
+        `${qLabel}: Còn mã ảnh nhúng chưa khôi phục ([[IMG_...]])`,
+        'Ảnh nhúng từ file Word chưa được khôi phục hoàn chỉnh. Hãy bấm "Quét lại câu này" hoặc tải lại file Word.',
+        endLine,
+      );
+    }
+
+    // Completeness check B: Garbled MathType/PDF font characters
+    if (/[\uF000-\uF8FF\uFFFD]/.test(combinedText)) {
+      pushIssue(
+        'error',
+        idx,
+        line,
+        `${qLabel}: Phát hiện ký tự lỗi font công thức toán`,
+        'Câu hỏi còn sót ký tự lỗi font từ Word/MathType. Hãy bấm "Quét lại câu này" để chuẩn hóa sang LaTeX sạch.',
+        endLine,
+      );
+    }
+
+    // Completeness check C: Explicit reference to figure / graph / BBT / chart / data table without any figure present
+    const referencesVisual =
+      /(?:như\s+hình(?:\s+vẽ)?(?:\s+(?:bên|dưới|trên|sau))?|hình\s+(?:vẽ\s+)?(?:bên|dưới\s+đây|trên|sau)|đồ\s+thị\s+(?:như\s+hình|hình\s+bên|bên\s+dưới|dưới\s+đây|sau)|bảng\s+(?:biến\s+thiên|xét\s+dấu)\s+(?:như\s+sau|sau|dưới\s+đây|bên\s+dưới|hình\s+bên)|bảng\s+(?:số\s+liệu|thống\s+kê|tần\s+số|giá\s+trị)\s+(?:như\s+sau|sau|dưới\s+đây|bên)|biểu\s+đồ\s+(?:bên|dưới\s+đây|sau|như\s+hình|cột\s+bên|tròn\s+bên))/i.test(
+        q.t.normalize('NFC'),
+      );
+    const hasVisual =
+      /\\hinh\{|\\begin\{tikzpicture\}|\\dothi\{|\\bieudo\{|\\begin\{tabular\}/.test(combinedText);
+    if (referencesVisual && !hasVisual) {
+      pushIssue(
+        'error',
+        idx,
+        line,
+        `${qLabel}: Thiếu hình vẽ / bảng biểu được nhắc trong đề bài`,
+        'Câu dẫn có nhắc đến hình vẽ, đồ thị, bảng biến thiên hoặc bảng số liệu nhưng nội dung hiện chưa có hình/bảng kèm theo. Hãy bấm "Quét lại câu này" hoặc bổ sung trước khi xuất bản.',
+        endLine,
+      );
+    }
+
+    // Completeness check D: Unsplit options leaked into stem on sa/tl questions
+    if (q.type === 'sa' || q.type === 'tl') {
+      const leakedMc =
+        /(?:^|\s)A\s*[.)]\s+\S+[\s\S]*?(?:^|\s)B\s*[.)]\s+\S+[\s\S]*?(?:^|\s)C\s*[.)]\s+\S+/.test(
+          q.t,
+        );
+      const leakedTf =
+        /(?:^|\n)\s*a\)\s+\S+[\s\S]*?(?:^|\n)\s*b\)\s+\S+[\s\S]*?(?:^|\n)\s*c\)\s+\S+/.test(q.t);
+      if (leakedMc || leakedTf) {
+        pushIssue(
+          'error',
+          idx,
+          line,
+          `${qLabel}: Các phương án bị dính vào câu dẫn chưa tách riêng`,
+          'Nội dung câu dẫn đang chứa các phương án A/B/C/D hoặc a/b/c/d. Hãy bấm "Quét lại câu này" để tách chuẩn câu dẫn và phương án.',
+          endLine,
+        );
+      }
+    }
+
     allParts.forEach((segment) => {
       const pieces = segment.split(FIG_REGEX);
       for (let i = 1; i < pieces.length; i += 2) {
@@ -3089,13 +3470,73 @@ export function calculateExamScore(
   return total ? Math.round((earned / total) * 1000) / 100 : 0;
 }
 
-export function typesetMathJax(container?: HTMLElement | null): void {
+const pendingMathJaxContainers = new Set<HTMLElement>();
+let mathJaxRetryTimer: ReturnType<typeof setInterval> | null = null;
+
+function flushPendingMathJax(): void {
   const mj = (
-    window as unknown as { MathJax?: { typesetPromise?: (els?: HTMLElement[]) => Promise<void> } }
+    window as unknown as {
+      MathJax?: {
+        typesetClear?: (els?: HTMLElement[]) => void;
+        typesetPromise?: (els?: HTMLElement[]) => Promise<void>;
+      };
+    }
   ).MathJax;
   if (!mj?.typesetPromise) return;
+  const targets = Array.from(pendingMathJaxContainers).filter((el) => el.isConnected);
+  pendingMathJaxContainers.clear();
+  if (mathJaxRetryTimer) {
+    clearInterval(mathJaxRetryTimer);
+    mathJaxRetryTimer = null;
+  }
+  if (targets.length === 0) return;
+  try {
+    mj.typesetClear?.(targets);
+    mj.typesetPromise(targets).catch(() => {});
+  } catch {
+    // Ignore MathJax readiness race
+  }
+}
+
+export function typesetMathJax(container?: HTMLElement | null): void {
+  if (typeof window === 'undefined') return;
+  const mj = (
+    window as unknown as {
+      MathJax?: {
+        typesetClear?: (els?: HTMLElement[]) => void;
+        typesetPromise?: (els?: HTMLElement[]) => Promise<void>;
+      };
+    }
+  ).MathJax;
+
+  if (!mj?.typesetPromise) {
+    if (container) {
+      pendingMathJaxContainers.add(container);
+      if (!mathJaxRetryTimer) {
+        let attempts = 0;
+        mathJaxRetryTimer = setInterval(() => {
+          attempts++;
+          const readyMj = (
+            window as unknown as { MathJax?: { typesetPromise?: unknown } }
+          ).MathJax;
+          if (readyMj?.typesetPromise) {
+            flushPendingMathJax();
+          } else if (attempts >= 40) {
+            if (mathJaxRetryTimer) {
+              clearInterval(mathJaxRetryTimer);
+              mathJaxRetryTimer = null;
+            }
+            pendingMathJaxContainers.clear();
+          }
+        }, 200);
+      }
+    }
+    return;
+  }
+
   try {
     if (container) {
+      mj.typesetClear?.([container]);
       mj.typesetPromise([container]).catch(() => {});
     } else {
       mj.typesetPromise().catch(() => {});

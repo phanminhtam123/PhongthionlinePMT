@@ -106,29 +106,31 @@ export function QuestionCard({
                 >
                   {letter}
                 </span>
-                <div className="flex-1 min-w-0 pt-0.5">
-                  <MathContent source={opt} className="text-[15px]" />
+                <div className="flex-1 min-w-0 flex flex-col sm:flex-row sm:items-start justify-between gap-1 sm:gap-3 pt-0.5">
+                  <div className="min-w-0 overflow-x-auto break-words">
+                    <MathContent source={opt} className="text-[15px]" />
+                  </div>
+                  {mode === 'preview' && isKey && (
+                    <span className="shrink-0 whitespace-nowrap text-xs font-semibold text-[#14503c] dark:text-[#8fd3b6] sm:pt-0.5">
+                      Đáp án đúng
+                    </span>
+                  )}
+                  {mode === 'review' && (isKey || isPicked) && (
+                    <span
+                      className={`shrink-0 whitespace-nowrap text-xs font-semibold sm:pt-0.5 ${
+                        isKey
+                          ? 'text-[#0f6b4b] dark:text-[#7ee0b8]'
+                          : 'text-[#b42318] dark:text-[#fda29b]'
+                      }`}
+                    >
+                      {isKey && isPicked
+                        ? 'Em chọn đúng'
+                        : isKey
+                          ? 'Đáp án đúng'
+                          : 'Em đã chọn'}
+                    </span>
+                  )}
                 </div>
-                {mode === 'preview' && isKey && (
-                  <span className="shrink-0 text-xs font-semibold text-[#14503c] dark:text-[#8fd3b6] pt-1">
-                    Đáp án đúng
-                  </span>
-                )}
-                {mode === 'review' && (isKey || isPicked) && (
-                  <span
-                    className={`shrink-0 text-xs font-semibold pt-1 ${
-                      isKey
-                        ? 'text-[#0f6b4b] dark:text-[#7ee0b8]'
-                        : 'text-[#b42318] dark:text-[#fda29b]'
-                    }`}
-                  >
-                    {isKey && isPicked
-                      ? 'Em chọn đúng'
-                      : isKey
-                        ? 'Đáp án đúng'
-                        : 'Em đã chọn'}
-                  </span>
-                )}
               </label>
             );
           })}

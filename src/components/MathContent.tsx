@@ -20,7 +20,7 @@ export function MathContent({ source, className = '' }: MathContentProps) {
   return (
     <div
       ref={containerRef}
-      className={`whitespace-pre-line leading-relaxed ${className}`}
+      className={`whitespace-pre-line leading-[1.85] ${className}`}
     />
   );
 }

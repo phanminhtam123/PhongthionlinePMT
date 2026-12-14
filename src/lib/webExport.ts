@@ -18,9 +18,14 @@ import {
   extractWordHeaderMetadata,
   parseDocxAnswerKey,
   parseDocxExam,
+  splitWordTextIntoRawQuestions,
 } from './docxParser';
 import { formatExamToExTestLatex } from './exTestConverter';
 import { tryConvertTableToTkzTab, type BbtTableCell } from './bbtTableConverter';
+import {
+  runPerQuestionWordPipeline,
+  type WordPipelineProgress,
+} from './wordQuestionPipeline';
 
 const PUBLIC_BASE_URL_KEY = 'math_exam_public_base_url';
 
@@ -250,9 +255,10 @@ img.math-fig{stroke:none;background:#fff;border-radius:6px;padding:4px}
 .math-tb{width:auto;margin:10px auto;border-collapse:collapse}
 .math-tb td{padding:6px 14px}
 .math-tb.bd td{border:1.5px solid currentColor}
-mjx-container[jax="SVG"]{display:inline-block;max-width:100%;vertical-align:middle}
-mjx-container[jax="SVG"]>svg{display:inline!important;vertical-align:middle}
-mjx-container[jax="SVG"][display="true"]{display:block;overflow-x:auto;margin:.6em 0;text-align:center}
+mjx-container[jax="SVG"]{display:inline;line-height:0;vertical-align:baseline}
+mjx-container[jax="SVG"]>svg{display:inline!important;vertical-align:baseline;max-width:100%;overflow:visible}
+mjx-container[jax="SVG"][display="true"]{display:block;line-height:normal;overflow-x:auto;overflow-y:hidden;margin:.65em 0;text-align:center}
+mjx-container[jax="SVG"][display="true"]>svg{display:inline-block!important}
 .ok{color:#0f766e;font-weight:600}.bad{color:#b91c1c;font-weight:600}
 </style>
 <script>window.MathJax={tex:{inlineMath:[['$','$'],['\\\\(','\\\\)']],macros:{heva:['\\\\left\\\\{\\\\begin{aligned}#1\\\\end{aligned}\\\\right.',1],hoac:['\\\\left[\\\\begin{aligned}#1\\\\end{aligned}\\\\right.',1],vv:['\\\\overrightarrow{#1}',1]}},startup:{typeset:false}};</script>
@@ -667,7 +673,10 @@ function restoreImagePlaceholders(text: string, images: string[]): string {
   });
 }
 
-export async function extractUploadedExamFile(file: File): Promise<FileImportSummary> {
+export async function extractUploadedExamFile(
+  file: File,
+  onProgress?: (progress: WordPipelineProgress) => void,
+): Promise<FileImportSummary> {
   const lower = file.name.toLowerCase();
   if (lower.endsWith('.doc')) {
     throw new Error(
@@ -789,10 +798,19 @@ export async function extractUploadedExamFile(file: File): Promise<FileImportSum
     }
     notes.push('Đang dùng chế độ đọc PDF cục bộ — hãy rà soát kỹ công thức tại tab Kiểm duyệt đề.');
   } else if (fileType === 'docx') {
+    onProgress?.({
+      step: 1,
+      label: 'Bước 1/4: Đang đọc file Word và tách riêng từng câu hỏi độc lập...',
+    });
     const arrayBuffer = await file.arrayBuffer();
+    let preSplitQuestions: import('../types/exam').WordRawQuestion[] = [];
+    let imagesById: Record<string, string> = {};
+
     try {
       const docxRes = await parseDocxExam(arrayBuffer);
       rawText = docxRes.text;
+      preSplitQuestions = docxRes.rawQuestions;
+      imagesById = docxRes.imagesById;
       extractedImages = docxRes.imageCount;
       extractedTables = docxRes.tableCount;
       wordMeta = Object.keys(docxRes.detectedMeta).length > 0 ? docxRes.detectedMeta : undefined;
@@ -803,6 +821,12 @@ export async function extractUploadedExamFile(file: File): Promise<FileImportSum
       rawText = converted.text;
       extractedImages = converted.imageCount;
       extractedTables = converted.tableCount;
+      const { masked, images } = replaceInlineImagesWithPlaceholders(rawText);
+      images.forEach((hinhToken, i) => {
+        const urlMatch = hinhToken.match(/^\\hinh\{([\s\S]+)\}$/);
+        if (urlMatch) imagesById[`IMG_${i + 1}`] = urlMatch[1];
+      });
+      preSplitQuestions = splitWordTextIntoRawQuestions(masked);
       if (extractedImages > 0) {
         notes.push(`Đã giữ nguyên ${extractedImages} hình ảnh nhúng từ file Word.`);
       }
@@ -811,7 +835,49 @@ export async function extractUploadedExamFile(file: File): Promise<FileImportSum
       }
     }
 
-    // Hybrid AI refinement for Word (.docx): polish ALL math formulas & options into exact ex_test while keeping embedded images 100% lossless!
+    // NEW PIPELINE: Split into individual questions FIRST -> analyze stem/options/figures per question -> audit completeness -> auto re-scan incomplete questions!
+    if (preSplitQuestions.length > 0) {
+      const pipelineRes = await runPerQuestionWordPipeline(
+        preSplitQuestions,
+        imagesById,
+        file.name,
+        onProgress,
+      );
+      const verified = parsePlainTextExam(pipelineRes.latex);
+      const detectedAnswerCount = pipelineRes.analyzed.filter(
+        (q) =>
+          (q.type === 'mc' && q.trueIndices.length === 1) ||
+          (q.type === 'tf' && q.trueIndices.length > 0) ||
+          (q.type === 'sa' && Boolean(q.shortAnswer.trim())),
+      ).length;
+
+      return {
+        fileName: file.name,
+        fileType: 'docx',
+        latex: pipelineRes.latex,
+        questionCount: pipelineRes.analyzed.length || verified.questionCount,
+        detectedAnswerCount: Math.max(detectedAnswerCount, verified.detectedAnswerCount),
+        extractedImages,
+        extractedTables: Math.max(
+          extractedTables,
+          (pipelineRes.latex.match(/\\begin\{tabular\}/g) || []).length,
+        ),
+        notes: [
+          ...notes,
+          ...pipelineRes.notes,
+        ],
+        convertedToExTest: true,
+        autoRescannedCount: pipelineRes.autoRescannedCount,
+        wordContext: {
+          fileName: file.name,
+          questions: preSplitQuestions,
+          imagesById,
+        },
+        detectedMeta: wordMeta,
+      };
+    }
+
+    // Fallback when Word file didn't have standard question headings: full-document AI extraction
     const { masked, images } = replaceInlineImagesWithPlaceholders(rawText);
     const aiWord = await callServerConvertExTest({
       mode: 'word_text',

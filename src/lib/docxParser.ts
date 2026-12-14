@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import type { QuestionType, WordRawQuestion } from '../types/exam';
 import { CHOICE_LETTERS, readGroup } from './mathParser';
 import { tryConvertTableToTkzTab } from './bbtTableConverter';
 
@@ -464,8 +465,21 @@ function convertOmmlNode(node: XmlNode): string {
     const accPr = childByLocal(node, 'accPr');
     const chr = getAttr(childByLocal(accPr, 'chr'), 'val');
     const body = convertOmmlChildren(childByLocal(node, 'e')).trim();
-    if (chr === '\u20D7' || chr === '\u2192' || chr === '→') {
+    if (
+      chr === '\u20D7' ||
+      chr === '\u2192' ||
+      chr === '\u27F6' ||
+      chr === '\u21C0' ||
+      chr === '\u21C1' ||
+      chr === '→'
+    ) {
       return `\\overrightarrow{${body}}`;
+    }
+    if (chr === '\u20D6' || chr === '\u2190' || chr === '\u27F5' || chr === '←') {
+      return `\\overleftarrow{${body}}`;
+    }
+    if (chr === '\u20E1' || chr === '\u2194' || chr === '\u27F7' || chr === '↔') {
+      return `\\overleftrightarrow{${body}}`;
     }
     if (chr === '\u0302' || chr === '\u02C6' || chr === '^') {
       return `\\widehat{${body}}`;
@@ -536,10 +550,19 @@ function convertOmmlNode(node: XmlNode): string {
     return `${fn}_{${lim}}`;
   }
 
-  // Upper limit: m:limUpp
+  // Upper limit: m:limUpp (Word often uses limUpp with → for multi-letter vectors!)
   if (name === 'limUpp') {
     const base = convertOmmlChildren(childByLocal(node, 'e')).trim();
     const lim = convertOmmlChildren(childByLocal(node, 'lim')).trim();
+    if (lim === '\\to' || lim === '\\rightarrow' || lim === '→' || lim === '\u20D7' || lim === '\u27F6') {
+      return `\\overrightarrow{${base}}`;
+    }
+    if (lim === '\\leftarrow' || lim === '←' || lim === '\u20D6') {
+      return `\\overleftarrow{${base}}`;
+    }
+    if (lim === '\\leftrightarrow' || lim === '↔' || lim === '\u20E1') {
+      return `\\overleftrightarrow{${base}}`;
+    }
     return `\\overset{${lim}}{${base}}`;
   }
 
@@ -566,11 +589,21 @@ function convertOmmlNode(node: XmlNode): string {
     return `\\begin{aligned}${rows.join(' \\\\ ')}\\end{aligned}`;
   }
 
-  // Group character (underbrace / overbrace)
+  // Group character (Word uses groupChr with → for stretchy multi-letter vectors, or braces for over/underbrace)
   if (name === 'groupChr') {
     const pr = childByLocal(node, 'groupChrPr');
+    const chr = getAttr(childByLocal(pr, 'chr'), 'val');
     const pos = getAttr(childByLocal(pr, 'pos'), 'val');
     const body = convertOmmlChildren(childByLocal(node, 'e')).trim();
+    if (chr === '\u2192' || chr === '\u27F6' || chr === '\u20D7' || chr === '→') {
+      return `\\overrightarrow{${body}}`;
+    }
+    if (chr === '\u2190' || chr === '\u27F5' || chr === '\u20D6' || chr === '←') {
+      return `\\overleftarrow{${body}}`;
+    }
+    if (chr === '\u2194' || chr === '\u27F7' || chr === '\u20E1' || chr === '↔') {
+      return `\\overleftrightarrow{${body}}`;
+    }
     return pos === 'top' ? `\\overbrace{${body}}` : `\\underbrace{${body}}`;
   }
 
@@ -822,6 +855,7 @@ interface DocxExtractionState {
   legacyRIds: Set<string>;
   numbering: NumberingMap;
   counters: Map<string, Map<number, number>>;
+  imagesById: Record<string, string>;
   equationCount: number;
   imageCount: number;
   tableCount: number;
@@ -833,34 +867,81 @@ interface DocxExtractionState {
   extractedSaTableKeys: Map<number, string>;
 }
 
+function registerExtractedImage(dataUrl: string, state: DocxExtractionState): string {
+  state.imageCount++;
+  const imgId = `IMG_${state.imageCount}`;
+  state.imagesById[imgId] = dataUrl;
+  return `\n[[${imgId}]]\n`;
+}
+
 function extractImageRefFromNode(
   node: XmlNode,
   state: DocxExtractionState,
-): { token: string; foundRenderable: boolean } {
-  // DrawingML: a:blip r:embed="..."
+): { token: string; foundRenderable: boolean; foundLegacyOle: boolean } {
+  const tokens: string[] = [];
+  const seenRIds = new Set<string>();
+  let foundLegacyOle = false;
+
+  // DrawingML: a:blip r:embed="..." or r:link="..."
   const blips = descendantsByLocal(node, 'blip');
   for (const b of blips) {
-    const rId = getAttr(b, 'r:embed') || getAttr(b, 'embed');
-    if (rId && state.dataUrls.has(rId)) {
-      state.imageCount++;
-      return { token: `\n\\hinh{${state.dataUrls.get(rId)}}\n`, foundRenderable: true };
+    const rId = getAttr(b, 'r:embed') || getAttr(b, 'embed') || getAttr(b, 'r:link') || getAttr(b, 'link');
+    if (!rId || seenRIds.has(rId)) continue;
+    seenRIds.add(rId);
+    if (state.dataUrls.has(rId)) {
+      tokens.push(registerExtractedImage(state.dataUrls.get(rId)!, state));
+    } else if (state.legacyRIds.has(rId)) {
+      state.legacyOleCount++;
+      foundLegacyOle = true;
     }
   }
 
-  // VML: v:imagedata r:id="..."
+  // VML: v:imagedata r:id="..." or o:relid="..."
   const vmlImgs = descendantsByLocal(node, 'imagedata');
   for (const v of vmlImgs) {
-    const rId = getAttr(v, 'r:id') || getAttr(v, 'id');
-    if (rId && state.dataUrls.has(rId)) {
-      state.imageCount++;
-      return { token: `\n\\hinh{${state.dataUrls.get(rId)}}\n`, foundRenderable: true };
-    }
-    if (rId && state.legacyRIds.has(rId)) {
+    const rId = getAttr(v, 'r:id') || getAttr(v, 'id') || getAttr(v, 'o:relid') || getAttr(v, 'relid');
+    if (!rId || seenRIds.has(rId)) continue;
+    seenRIds.add(rId);
+    if (state.dataUrls.has(rId)) {
+      tokens.push(registerExtractedImage(state.dataUrls.get(rId)!, state));
+    } else if (state.legacyRIds.has(rId)) {
       state.legacyOleCount++;
+      foundLegacyOle = true;
     }
   }
 
-  return { token: '', foundRenderable: false };
+  // Also extract text/equations inside Word Text Boxes (w:txbxContent) if present inside drawings/shapes
+  const txbxNodes = descendantsByLocal(node, 'txbxContent');
+  if (txbxNodes.length > 0 && tokens.length === 0) {
+    const boxLines: string[] = [];
+    for (const box of txbxNodes) {
+      for (const boxChild of box.children) {
+        if (boxChild.localName === 'p') {
+          const line = serializeParagraph(boxChild, state);
+          if (line) boxLines.push(line);
+        } else if (boxChild.localName === 'tbl') {
+          const rows = readTableMatrix(boxChild, state);
+          const bbt = tryConvertTableToTkzTab(rows);
+          if (bbt) {
+            state.bbtTableCount++;
+            boxLines.push(bbt);
+          } else if (rows.length > 0) {
+            boxLines.push(rows.map((r) => r.map((c) => c.text).filter(Boolean).join(' ')).join('\n'));
+          }
+        }
+      }
+    }
+    if (boxLines.length > 0) {
+      tokens.push(`\n${boxLines.join('\n')}\n`);
+    }
+  }
+
+  const oleMarker = foundLegacyOle && tokens.length === 0 ? ' [[OLE_LEGACY]] ' : '';
+  return {
+    token: tokens.join('') + oleMarker,
+    foundRenderable: tokens.length > 0,
+    foundLegacyOle,
+  };
 }
 
 function serializeRun(runNode: XmlNode, state: DocxExtractionState): string {
@@ -897,11 +978,15 @@ function serializeRun(runNode: XmlNode, state: DocxExtractionState): string {
     } else if (ln === 'AlternateContent') {
       const choice = childByLocal(child, 'Choice');
       const fallback = childByLocal(child, 'Fallback');
-      const cImg = choice ? extractImageRefFromNode(choice, state) : { token: '', foundRenderable: false };
+      const cImg = choice
+        ? extractImageRefFromNode(choice, state)
+        : { token: '', foundRenderable: false, foundLegacyOle: false };
       if (cImg.foundRenderable) {
         content += cImg.token;
       } else if (fallback) {
         content += extractImageRefFromNode(fallback, state).token;
+      } else if (cImg.token) {
+        content += cImg.token;
       }
     }
   }
@@ -1375,18 +1460,245 @@ export function cleanWordPageNoise(text: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// 7. Public API A: Parse Word Exam (.docx) -> Structured Text + Metadata
+// 7. Split Word Document Into Individual Questions FIRST (Before Content Analysis)
+// ---------------------------------------------------------------------------
+
+function extractImageIdsFromText(text: string): string[] {
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (const m of text.matchAll(/\[\[(IMG_\d+)\]\]/g)) {
+    const id = m[1];
+    if (!seen.has(id)) {
+      seen.add(id);
+      ids.push(id);
+    }
+  }
+  return ids;
+}
+
+function detectSectionFromHeading(line: string): { type: QuestionType | 'auto'; label: string } | null {
+  const trimmed = line.trim();
+  const m = trimmed.match(/^(?:PHẦN|Phần)\s+(I{1,3}|IV|[1-4])\b(.*)$/);
+  if (!m) return null;
+  const tag = m[1].toUpperCase();
+  const desc = m[2].toLowerCase();
+
+  if (desc.includes('tự luận') || tag === 'IV' || tag === '4') {
+    return { type: 'tl', label: 'Phần IV (Tự luận)' };
+  }
+  if (desc.includes('đúng') || desc.includes('sai') || tag === 'II' || tag === '2') {
+    return { type: 'tf', label: 'Phần II (Đúng/Sai)' };
+  }
+  if (desc.includes('ngắn') || desc.includes('điền') || tag === 'III' || tag === '3') {
+    return { type: 'sa', label: 'Phần III (Trả lời ngắn)' };
+  }
+  if (tag === 'I' || tag === '1') {
+    return { type: 'mc', label: 'Phần I (Trắc nghiệm 4 phương án)' };
+  }
+  return null;
+}
+
+function isAnswerOrSolutionCutoffLine(line: string): boolean {
+  const t = line.trim();
+  return /^(?:BẢNG\s+ĐÁP\s+ÁN|ĐÁP\s+ÁN(?:\s+CHI\s+TIẾT|\s+VÀ\s+HƯỚNG\s+DẪN|\s+THAM\s+KHẢO)?|HƯỚNG\s+DẪN\s+GIẢI|LỜI\s+GIẢI\s+CHI\s+TIẾT)\s*[:.]?\s*$/i.test(
+    t,
+  );
+}
+
+/**
+ * Splits cleaned Word text (with [[IMG_k]] placeholders) strictly at question boundaries FIRST,
+ * locking each question's stem, options, figures, BBT, and data tables into an isolated block
+ * BEFORE running stem/option/figure analysis.
+ */
+export function splitWordTextIntoRawQuestions(
+  cleanedTextWithImgIds: string,
+  embeddedKeys?: {
+    mc?: Map<number, string>;
+    tf?: Map<number, string>;
+    sa?: Map<number, string>;
+  },
+): WordRawQuestion[] {
+  const lines = cleanedTextWithImgIds.replace(/\r\n?/g, '\n').split('\n');
+  const hasExplicitCauHeading = lines.some((l) =>
+    /^\s*(?:Câu|Bài|Question|Problem)\s*\d{1,3}\s*[.:)\-–]/i.test(l),
+  );
+
+  let currentSection: QuestionType | 'auto' = 'auto';
+  let currentSectionLabel = 'Tự động';
+
+  interface AccQuestion {
+    sourceNumber: number;
+    sectionType: QuestionType | 'auto';
+    sectionLabel: string;
+    lines: string[];
+  }
+
+  const acc: AccQuestion[] = [];
+  let active: AccQuestion | null = null;
+  let pendingOrphanImages: string[] = [];
+  let inTikzOrTabular = false;
+
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i];
+    const trimmed = rawLine.trim();
+
+    if (/\\begin\{(?:tikzpicture|tabular)\}/.test(trimmed)) {
+      inTikzOrTabular = true;
+    }
+    if (inTikzOrTabular) {
+      if (active) active.lines.push(rawLine);
+      if (/\\end\{(?:tikzpicture|tabular)\}/.test(trimmed)) {
+        inTikzOrTabular = false;
+      }
+      continue;
+    }
+
+    if (!trimmed) {
+      if (active) active.lines.push('');
+      continue;
+    }
+
+    // Stop collecting questions when reaching Answer Key / Detailed Solution sections at the bottom
+    if (acc.length > 0 && isAnswerOrSolutionCutoffLine(trimmed)) {
+      break;
+    }
+
+    // Section heading (PHẦN I / II / III)
+    const sec = detectSectionFromHeading(trimmed);
+    if (sec) {
+      currentSection = sec.type;
+      currentSectionLabel = sec.label;
+      // Flush current active question so section instructions don't leak into the previous question
+      active = null;
+      continue;
+    }
+
+    // Skip section instruction sentences right after PHẦN I/II/III before Câu 1
+    if (
+      !active &&
+      /^(?:Thí\s+sinh\s+trả\s+lời|Mỗi\s+câu\s+hỏi\s+thí\s+sinh|Trong\s+mỗi\s+ý\s+a\)|Học\s+sinh\s+trả\s+lời)/i.test(
+        trimmed,
+      )
+    ) {
+      continue;
+    }
+
+    // Detect explicit question start ("Câu 1.", "Bài 2:", "Question 3)", or "1." when doc has no "Câu")
+    const qMatch = hasExplicitCauHeading
+      ? trimmed.match(/^(?:Câu|Bài|Question|Problem)\s*(\d{1,3})\s*[.:)\-–]?\s*(.*)$/i)
+      : trimmed.match(/^(\d{1,3})\s*[.)]\s+(.*)$/);
+
+    // Guard against false match like "Câu trả lời..." or "Câu hỏi..."
+    if (qMatch) {
+      const qNum = Number(qMatch[1]);
+      if (qNum >= 1 && qNum <= 250) {
+        active = {
+          sourceNumber: qNum,
+          sectionType: currentSection,
+          sectionLabel: currentSectionLabel,
+          lines: [rawLine],
+        };
+        if (pendingOrphanImages.length > 0) {
+          active.lines.push(...pendingOrphanImages);
+          pendingOrphanImages = [];
+        }
+        acc.push(active);
+        continue;
+      }
+    }
+
+    if (active) {
+      active.lines.push(rawLine);
+    } else {
+      // Orphan image appearing right before Câu 1 (e.g. Word floating anchor shifted one paragraph up)
+      const orphanImgs = extractImageIdsFromText(trimmed);
+      if (orphanImgs.length > 0) {
+        pendingOrphanImages.push(...orphanImgs.map((id) => `[[${id}]]`));
+      }
+    }
+  }
+
+  let mcCounter = 0;
+  let tfCounter = 0;
+  let saCounter = 0;
+
+  return acc.map((item, idx) => {
+    const joined = item.lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+    const hasLegacyOle = joined.includes('[[OLE_LEGACY]]');
+    const cleanRaw = joined.replace(/\s*\[\[OLE_LEGACY\]\]\s*/g, ' ').trim();
+    const imageIds = extractImageIdsFromText(cleanRaw);
+    const hasBbtTikz = /\\tkzTabInit/.test(cleanRaw);
+    const hasDataTable = /\\begin\{tabular\}/.test(cleanRaw);
+
+    // Refine sectionType locally if still 'auto'
+    let effectiveType: QuestionType | 'auto' = item.sectionType;
+    if (effectiveType === 'auto') {
+      const hasUpperOpts =
+        /(?:^|\s)(?:\[\[TRUE\]\])?A\s*[.)]/.test(cleanRaw) &&
+        /(?:^|\s)(?:\[\[TRUE\]\])?B\s*[.)]/.test(cleanRaw);
+      const hasLowerOpts =
+        /(?:^|\n)\s*a\s*[).]/.test(cleanRaw) &&
+        /(?:^|\n)\s*b\s*[).]/.test(cleanRaw) &&
+        /(?:^|\n)\s*c\s*[).]/.test(cleanRaw);
+      if (hasLowerOpts && !hasUpperOpts) effectiveType = 'tf';
+      else if (hasUpperOpts) effectiveType = 'mc';
+    }
+
+    let embeddedAnswerKey: string | undefined;
+    if (effectiveType === 'mc') {
+      mcCounter++;
+      embeddedAnswerKey = embeddedKeys?.mc?.get(item.sourceNumber) || embeddedKeys?.mc?.get(mcCounter);
+    } else if (effectiveType === 'tf') {
+      tfCounter++;
+      embeddedAnswerKey = embeddedKeys?.tf?.get(item.sourceNumber) || embeddedKeys?.tf?.get(tfCounter);
+    } else if (effectiveType === 'sa') {
+      saCounter++;
+      embeddedAnswerKey = embeddedKeys?.sa?.get(item.sourceNumber) || embeddedKeys?.sa?.get(saCounter);
+    }
+
+    return {
+      index: idx,
+      sourceNumber: item.sourceNumber,
+      sectionType: effectiveType,
+      sectionLabel: item.sectionLabel,
+      rawText: cleanRaw,
+      imageIds,
+      hasBbtTikz,
+      hasDataTable,
+      hasLegacyOle,
+      embeddedAnswerKey,
+    };
+  });
+}
+
+// ---------------------------------------------------------------------------
+// 8. Public API A: Parse Word Exam (.docx) -> Pre-Split Questions + Structured Text + Metadata
 // ---------------------------------------------------------------------------
 
 export interface DocxExamParseResult {
+  /** Full text with \hinh{data:image/...} restored (for backward compatibility & plain fallback) */
   text: string;
+  /** Full text keeping [[IMG_k]] placeholders */
+  maskedText: string;
+  /** Pre-split individual question blocks isolated BEFORE content analysis */
+  rawQuestions: WordRawQuestion[];
+  /** Map from "IMG_1" -> data:image/... URL */
+  imagesById: Record<string, string>;
   equationCount: number;
   imageCount: number;
   tableCount: number;
+  bbtTableCount: number;
   legacyOleCount: number;
   redOrUnderlineAnswerCount: number;
   detectedMeta: WordMetadata;
   notes: string[];
+}
+
+export function restoreImgIdPlaceholders(text: string, imagesById: Record<string, string>): string {
+  return text.replace(/\[\[(IMG_\d+)\]\]/g, (full, id: string) => {
+    const dataUrl = imagesById[id];
+    return dataUrl ? `\\hinh{${dataUrl}}` : full;
+  });
 }
 
 export async function parseDocxExam(arrayBuffer: ArrayBuffer): Promise<DocxExamParseResult> {
@@ -1404,6 +1716,7 @@ export async function parseDocxExam(arrayBuffer: ArrayBuffer): Promise<DocxExamP
     legacyRIds,
     numbering: parseNumberingXml(numberingXml),
     counters: new Map(),
+    imagesById: {},
     equationCount: 0,
     imageCount: 0,
     tableCount: 0,
@@ -1505,6 +1818,11 @@ export async function parseDocxExam(arrayBuffer: ArrayBuffer): Promise<DocxExamP
       // Classic 2-row Answer Key table
       const twoRowPairs = tryExtractTwoRowKeyTable(rows);
       if (twoRowPairs.length >= 2) {
+        for (const p of twoRowPairs) {
+          if (/^[A-D]$/.test(p.val)) state.extractedShadedMcKeys.set(p.qNum, p.val);
+          else if (/^[DS]{4}$/.test(p.val)) state.extractedTfTableKeys.set(p.qNum, p.val);
+          else state.extractedSaTableKeys.set(p.qNum, p.val);
+        }
         blocks.push(twoRowPairs.map((p) => `${p.qNum}: ${p.val}`).join('  '));
         continue;
       }
@@ -1555,12 +1873,27 @@ export async function parseDocxExam(arrayBuffer: ArrayBuffer): Promise<DocxExamP
 
   const rawJoined = blocks.join('\n');
   const detectedMeta = extractWordHeaderMetadata(rawJoined);
-  let cleanedText = cleanWordPageNoise(rawJoined);
+  let cleanedMasked = cleanWordPageNoise(rawJoined);
   if (appendedKeyLines.length > 0) {
-    cleanedText = `${cleanedText}\n\nBẢNG ĐÁP ÁN\n${appendedKeyLines.join('\n')}`;
+    cleanedMasked = `${cleanedMasked}\n\nBẢNG ĐÁP ÁN\n${appendedKeyLines.join('\n')}`;
   }
 
+  // Split into isolated per-question blocks FIRST before any content analysis!
+  const rawQuestions = splitWordTextIntoRawQuestions(cleanedMasked, {
+    mc: state.extractedShadedMcKeys,
+    tf: state.extractedTfTableKeys,
+    sa: state.extractedSaTableKeys,
+  });
+
+  const restoredFullText = restoreImgIdPlaceholders(
+    cleanedMasked.replace(/\s*\[\[OLE_LEGACY\]\]\s*/g, ' '),
+    state.imagesById,
+  );
+
   const notes: string[] = [];
+  if (rawQuestions.length > 0) {
+    notes.push(`Bước 1: Đã tách trước file Word thành ${rawQuestions.length} câu hỏi độc lập rồi mới phân tích từng câu.`);
+  }
   if (state.equationCount > 0) {
     notes.push(`Đã chuyển đổi tự động ${state.equationCount} công thức toán Word Equation sang LaTeX.`);
   }
@@ -1587,10 +1920,14 @@ export async function parseDocxExam(arrayBuffer: ArrayBuffer): Promise<DocxExamP
   }
 
   return {
-    text: cleanedText,
+    text: restoredFullText,
+    maskedText: cleanedMasked.replace(/\s*\[\[OLE_LEGACY\]\]\s*/g, ' '),
+    rawQuestions,
+    imagesById: state.imagesById,
     equationCount: state.equationCount,
     imageCount: state.imageCount,
     tableCount: state.tableCount,
+    bbtTableCount: state.bbtTableCount,
     legacyOleCount: state.legacyOleCount,
     redOrUnderlineAnswerCount: state.redOrUnderlineAnswerCount,
     detectedMeta,
@@ -1624,6 +1961,7 @@ export async function parseDocxAnswerKey(arrayBuffer: ArrayBuffer): Promise<Extr
     legacyRIds: new Set(),
     numbering: parseNumberingXml(numberingXml),
     counters: new Map(),
+    imagesById: {},
     equationCount: 0,
     imageCount: 0,
     tableCount: 0,

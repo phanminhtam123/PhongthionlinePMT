@@ -114,6 +114,33 @@ export interface ExamAuditReport {
   issuesByQuestion: Record<number, AuditIssue[]>;
 }
 
+export interface WordRawQuestion {
+  /** 0-based sequential index across the entire exam */
+  index: number;
+  /** Question number printed in the Word document (e.g. Câu 1 -> 1) */
+  sourceNumber: number;
+  /** Detected section type from PHẦN I / II / III or local structure */
+  sectionType: QuestionType | 'auto';
+  /** Human-readable section label (e.g. "Phần I", "Phần II", "Phần III") */
+  sectionLabel: string;
+  /** Exact raw text of ONLY this question block (with [[IMG_k]] placeholders & [[TRUE]] markers) */
+  rawText: string;
+  /** Exact [[IMG_k]] IDs belonging to this question */
+  imageIds: string[];
+  hasBbtTikz: boolean;
+  hasDataTable: boolean;
+  hasLegacyOle: boolean;
+  /** Pre-extracted answer key from embedded answer tables in the same Word file, if any */
+  embeddedAnswerKey?: string;
+}
+
+export interface WordImportContext {
+  fileName: string;
+  questions: WordRawQuestion[];
+  /** Map from "IMG_1" -> data:image/... URL for lossless restoration & per-question rescan */
+  imagesById: Record<string, string>;
+}
+
 export interface FileImportSummary {
   fileName: string;
   fileType: 'tex' | 'docx' | 'pdf' | 'txt';
@@ -124,6 +151,8 @@ export interface FileImportSummary {
   extractedTables: number;
   notes: string[];
   convertedToExTest?: boolean;
+  autoRescannedCount?: number;
+  wordContext?: WordImportContext;
   detectedMeta?: {
     name?: string;
     school?: string;

@@ -6,6 +6,7 @@ import {
   FileCheck2,
   FileUp,
   Link2,
+  Loader2,
   PencilLine,
   RotateCcw,
   ShieldCheck,
@@ -17,6 +18,7 @@ import {
   type FileImportSummary,
 } from '../types/exam';
 import { extractUploadedExamFile, importWordAnswerKeyFile } from '../lib/webExport';
+import type { WordPipelineProgress } from '../lib/wordQuestionPipeline';
 import {
   DEFAULT_EXAM_SRC,
   extractCleanLatexQuestionBlocks,
@@ -57,6 +59,7 @@ export function ExamInfoTab({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const answerKeyInputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
+  const [importProgress, setImportProgress] = useState<WordPipelineProgress | null>(null);
   const [mergingKey, setMergingKey] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [keyMergeReport, setKeyMergeReport] = useState<string | null>(null);
@@ -72,10 +75,13 @@ export function ExamInfoTab({
 
   const handleFile = async (file: File) => {
     setUploading(true);
+    setImportProgress(null);
     setUploadError(null);
     setKeyMergeReport(null);
     try {
-      const summary = await extractUploadedExamFile(file);
+      const summary = await extractUploadedExamFile(file, (progress) => {
+        setImportProgress(progress);
+      });
       if (summary.questionCount === 0) {
         const msg = `Không nhận diện được câu hỏi nào từ tệp "${file.name}". Hãy kiểm tra định dạng (mỗi câu bắt đầu bằng "Câu 1.", "Bài 1." hoặc \\begin{ex}) hoặc thử dán trực tiếp nội dung văn bản vào khung bên dưới.`;
         setUploadError(msg);
@@ -83,8 +89,12 @@ export function ExamInfoTab({
         return;
       }
       onImportComplete(summary);
+      const rescanNote =
+        summary.autoRescannedCount && summary.autoRescannedCount > 0
+          ? ` · tự động quét lại ${summary.autoRescannedCount} câu chưa đầy đủ`
+          : '';
       onNotify(
-        `Đã đọc ${summary.fileName}: nhận diện ${summary.questionCount} câu hỏi (${summary.detectedAnswerCount} câu có sẵn đáp án). Hãy rà soát chi tiết trước khi xuất.`,
+        `Đã đọc ${summary.fileName}: nhận diện ${summary.questionCount} câu hỏi (${summary.detectedAnswerCount} câu có sẵn đáp án${rescanNote}). Hãy rà soát chi tiết trước khi xuất.`,
       );
     } catch (err) {
       const msg =
@@ -95,6 +105,7 @@ export function ExamInfoTab({
       onNotify(msg);
     } finally {
       setUploading(false);
+      setImportProgress(null);
     }
   };
 
@@ -379,6 +390,33 @@ export function ExamInfoTab({
               }}
             />
           </div>
+
+          {uploading && importProgress && (
+            <div className="rounded-lg border border-[#14503c]/30 dark:border-[#8fd3b6]/35 bg-[#edf6f1] dark:bg-[#142b22] px-4 py-3 space-y-2">
+              <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[#14503c] dark:text-[#8fd3b6]">
+                <span className="inline-flex items-center gap-2">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                  <span>{importProgress.label}</span>
+                </span>
+                <span className="font-mono tabular-nums shrink-0">
+                  Bước {importProgress.step}/4
+                </span>
+              </div>
+              {typeof importProgress.total === 'number' && importProgress.total > 0 && (
+                <div className="h-1.5 w-full rounded-full bg-[#d3e6dc] dark:bg-[#234337] overflow-hidden">
+                  <div
+                    className="h-full bg-[#14503c] dark:bg-[#8fd3b6] transition-all duration-300"
+                    style={{
+                      width: `${Math.min(
+                        100,
+                        Math.max(8, Math.round(((importProgress.done ?? 0) / importProgress.total) * 100)),
+                      )}%`,
+                    }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
 
           {showPasteBox && (
             <div className="pt-3 border-t border-[#dde6e1] dark:border-[#2a3a33] space-y-2.5">

@@ -28,6 +28,10 @@ import {
   parsePlainTextExam,
 } from './lib/mathParser';
 import { decodePortableExamFromHash } from './lib/webExport';
+import {
+  recreateQuestionFromImageInExam,
+  rescanSingleQuestionInExam,
+} from './lib/wordQuestionPipeline';
 import { ExamInfoTab } from './components/ExamInfoTab';
 import { ExamEditorTab } from './components/ExamEditorTab';
 import { ExamAuditTab, questionFingerprint } from './components/ExamAuditTab';
@@ -119,6 +123,8 @@ export default function App() {
   const [cloudExams, setCloudExams] = useState<ExamKeyRecord[]>([]);
   const [loadingExams, setLoadingExams] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [rescanningIndices, setRescanningIndices] = useState<number[]>([]);
+  const [rescanningAll, setRescanningAll] = useState(false);
   const [toast, setToast] = useState('');
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -543,6 +549,137 @@ export default function App() {
     );
   };
 
+  const handleRescanQuestion = async (questionIndex: number) => {
+    if (rescanningAll || rescanningIndices.includes(questionIndex)) return;
+    setRescanningIndices((prev) => [...prev, questionIndex]);
+    try {
+      const currentIssues = (draftAudit.issuesByQuestion[questionIndex] || []).map(
+        (iss) => `${iss.title}: ${iss.detail}`,
+      );
+      const res = await rescanSingleQuestionInExam(
+        draft.src,
+        questionIndex,
+        currentIssues,
+        lastImport?.wordContext,
+      );
+      setDraft((prev) => ({ ...prev, src: res.latex }));
+      setVerifiedMap((prev) => {
+        const next = { ...prev };
+        delete next[questionIndex];
+        return next;
+      });
+      if (res.remainingDefects.length === 0) {
+        notify(`Đã quét lại Câu ${questionIndex + 1}: nội dung, phương án và hình vẽ đã đầy đủ.`);
+      } else {
+        notify(
+          `Đã quét lại Câu ${questionIndex + 1}, còn ${res.remainingDefects.length} lưu ý cần kiểm tra thêm.`,
+        );
+      }
+    } catch (err) {
+      notify(
+        err instanceof Error
+          ? err.message
+          : `Không thể quét lại Câu ${questionIndex + 1} lúc này.`,
+      );
+    } finally {
+      setRescanningIndices((prev) => prev.filter((i) => i !== questionIndex));
+    }
+  };
+
+  const handleRescanAllIncomplete = async (indices: number[]) => {
+    if (rescanningAll || indices.length === 0) return;
+    setRescanningAll(true);
+    let workingLatex = draft.src;
+    let successCount = 0;
+    let failCount = 0;
+
+    try {
+      for (const idx of indices) {
+        setRescanningIndices([idx]);
+        try {
+          const currentAudit = auditExam({ ...draft, src: workingLatex });
+          const currentIssues = (currentAudit.issuesByQuestion[idx] || []).map(
+            (iss) => `${iss.title}: ${iss.detail}`,
+          );
+          const res = await rescanSingleQuestionInExam(
+            workingLatex,
+            idx,
+            currentIssues,
+            lastImport?.wordContext,
+          );
+          workingLatex = res.latex;
+          setDraft((prev) => ({ ...prev, src: workingLatex }));
+          setVerifiedMap((prev) => {
+            const next = { ...prev };
+            delete next[idx];
+            return next;
+          });
+          successCount++;
+        } catch {
+          failCount++;
+        }
+      }
+      if (successCount > 0) {
+        notify(
+          failCount > 0
+            ? `Đã quét lại ${successCount}/${indices.length} câu chưa đầy đủ (${failCount} câu cần sửa tay).`
+            : `Đã quét lại xong toàn bộ ${successCount} câu chưa đầy đủ. Hãy kiểm tra lại trước khi xuất bản.`,
+        );
+      } else {
+        notify('Chưa thể quét lại các câu hỏi lúc này. Hãy thử lại sau vài giây.');
+      }
+    } finally {
+      setRescanningIndices([]);
+      setRescanningAll(false);
+    }
+  };
+
+  const handleRecreateQuestionFromImage = async (
+    questionIndex: number,
+    imageDataUrl: string,
+    attachImageAsFigure: boolean,
+  ) => {
+    if (rescanningAll || rescanningIndices.includes(questionIndex)) return;
+    setRescanningIndices((prev) => [...prev, questionIndex]);
+    try {
+      const currentIssues = (draftAudit.issuesByQuestion[questionIndex] || []).map(
+        (iss) => `${iss.title}: ${iss.detail}`,
+      );
+      const res = await recreateQuestionFromImageInExam(
+        draft.src,
+        questionIndex,
+        imageDataUrl,
+        {
+          attachImageAsFigure,
+          currentIssues,
+          wordContext: lastImport?.wordContext,
+        },
+      );
+      setDraft((prev) => ({ ...prev, src: res.latex }));
+      setVerifiedMap((prev) => {
+        const next = { ...prev };
+        delete next[questionIndex];
+        return next;
+      });
+      if (res.remainingDefects.length === 0) {
+        notify(`Đã tạo lại Câu ${questionIndex + 1} từ ảnh: đầy đủ câu dẫn, phương án và hình vẽ.`);
+      } else {
+        notify(
+          `Đã tạo lại Câu ${questionIndex + 1} từ ảnh, còn ${res.remainingDefects.length} lưu ý cần rà soát thêm.`,
+        );
+      }
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : `Không thể tạo lại Câu ${questionIndex + 1} từ ảnh lúc này.`;
+      notify(msg);
+      throw err;
+    } finally {
+      setRescanningIndices((prev) => prev.filter((i) => i !== questionIndex));
+    }
+  };
+
   const teacherNavItems: Array<{ id: TeacherTab; label: string }> = [
     { id: 0, label: 'Thông tin đề' },
     { id: 1, label: 'Nội dung đề' },
@@ -725,17 +862,28 @@ export default function App() {
             onUpdateDraft={(patch) => setDraft((prev) => ({ ...prev, ...patch }))}
             onImportComplete={(summary) => {
               setLastImport(summary);
-              setDraft((prev) => ({
-                ...prev,
+              const nextDraft: ExamDraft = {
+                ...draft,
                 src: summary.latex,
                 code: '',
-                name: summary.detectedMeta?.name || prev.name,
-                school: summary.detectedMeta?.school || prev.school,
-                cls: summary.detectedMeta?.cls || prev.cls,
-                minutes: summary.detectedMeta?.minutes || prev.minutes,
-              }));
+                name: summary.detectedMeta?.name || draft.name,
+                school: summary.detectedMeta?.school || draft.school,
+                cls: summary.detectedMeta?.cls || draft.cls,
+                minutes: summary.detectedMeta?.minutes || draft.minutes,
+              };
+              setDraft(nextDraft);
               setVerifiedMap({});
-              setTab(summary.convertedToExTest ? 1 : 2);
+              // For Word imports or whenever issues exist, open Kiểm duyệt đề immediately so the teacher can verify completeness & rescan before publishing
+              const nextAudit = auditExam(nextDraft);
+              if (
+                summary.fileType === 'docx' ||
+                nextAudit.errors.length > 0 ||
+                nextAudit.warnings.length > 0
+              ) {
+                setTab(2);
+              } else {
+                setTab(summary.convertedToExTest ? 1 : 2);
+              }
             }}
             onResetDraft={() => {
               setDraft(createInitialDraft());
@@ -760,12 +908,16 @@ export default function App() {
             lastImport={lastImport}
             focusLine={focusLine}
             saving={saving}
+            rescanningIndices={rescanningIndices}
+            rescanningAll={rescanningAll}
             onChangeSrc={(src) => setDraft((prev) => ({ ...prev, src }))}
             onSave={async () => {
               await handleSaveExam();
             }}
             onGoToAudit={() => setTab(2)}
             onGoToExport={() => setTab(3)}
+            onRescanQuestion={handleRescanQuestion}
+            onRecreateQuestionFromImage={handleRecreateQuestionFromImage}
             onNotify={notify}
           />
         )}
@@ -775,10 +927,16 @@ export default function App() {
             draft={draft}
             audit={draftAudit}
             verifiedMap={verifiedMap}
+            hasWordSource={Boolean(lastImport?.wordContext)}
+            rescanningIndices={rescanningIndices}
+            rescanningAll={rescanningAll}
             onToggleVerifyQuestion={handleToggleVerifyQuestion}
             onVerifyAllClean={handleVerifyAllClean}
             onJumpToLine={jumpToEditorLine}
             onProceedToExport={() => setTab(3)}
+            onRescanQuestion={handleRescanQuestion}
+            onRescanAllIncomplete={handleRescanAllIncomplete}
+            onRecreateQuestionFromImage={handleRecreateQuestionFromImage}
           />
         )}
 

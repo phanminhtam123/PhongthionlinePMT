@@ -7,6 +7,7 @@ import {
   ImagePlus,
   Link2,
   Plus,
+  RefreshCw,
   Save,
   ShieldCheck,
   Wand2,
@@ -27,6 +28,7 @@ import {
   triggerFileDownload,
 } from '../lib/webExport';
 import { QuestionCard } from './QuestionCard';
+import { QuestionImageRecreateModal } from './QuestionImageRecreateModal';
 
 interface ExamEditorTabProps {
   draft: ExamDraft;
@@ -34,10 +36,18 @@ interface ExamEditorTabProps {
   lastImport: FileImportSummary | null;
   focusLine: { line: number; seq: number } | null;
   saving: boolean;
+  rescanningIndices?: number[];
+  rescanningAll?: boolean;
   onChangeSrc: (src: string) => void;
   onSave: () => Promise<void>;
   onGoToAudit: () => void;
   onGoToExport: () => void;
+  onRescanQuestion?: (questionIndex: number) => Promise<void>;
+  onRecreateQuestionFromImage?: (
+    questionIndex: number,
+    imageDataUrl: string,
+    attachImageAsFigure: boolean,
+  ) => Promise<void>;
   onNotify: (msg: string) => void;
 }
 
@@ -108,10 +118,14 @@ export function ExamEditorTab({
   lastImport,
   focusLine,
   saving,
+  rescanningIndices = [],
+  rescanningAll = false,
   onChangeSrc,
   onSave,
   onGoToAudit,
   onGoToExport,
+  onRescanQuestion,
+  onRecreateQuestionFromImage,
   onNotify,
 }: ExamEditorTabProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -119,6 +133,7 @@ export function ExamEditorTab({
   const answerKeyInputRef = useRef<HTMLInputElement>(null);
   const [insertingImg, setInsertingImg] = useState(false);
   const [mergingKey, setMergingKey] = useState(false);
+  const [imageModalIndex, setImageModalIndex] = useState<number | null>(null);
   const questions = audit.questions;
 
   const hasEnvs = useMemo(() => hasLatexQuestionEnvironments(draft.src), [draft.src]);
@@ -472,19 +487,85 @@ export function ExamEditorTab({
                 <code className="font-mono">\begin&#123;vd&#125;…\end&#123;vd&#125;</code>.
               </div>
             ) : (
-              questions.map((q, idx) => (
-                <QuestionCard
-                  key={idx}
-                  question={q}
-                  index={idx}
-                  mode="preview"
-                  answerKey={q.a}
-                />
-              ))
+              questions.map((q, idx) => {
+                const qIssues = audit.issuesByQuestion[idx] || [];
+                const hasIssue = qIssues.length > 0;
+                const hasErr = qIssues.some((i) => i.severity === 'error');
+                const isRescanning = rescanningIndices.includes(idx);
+
+                return (
+                  <div key={idx} className="space-y-1.5">
+                    {hasIssue && (
+                      <div
+                        className={`rounded-lg border px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs ${
+                          hasErr
+                            ? 'border-[#f04438]/50 bg-[#fef3f2] dark:bg-[#2b1414] text-[#912018] dark:text-[#fda29b]'
+                            : 'border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/30 text-[#93370d] dark:text-[#fec84b]'
+                        }`}
+                      >
+                        <span className="font-semibold">
+                          Câu {idx + 1}: {qIssues[0].title}
+                          {qIssues.length > 1 ? ` (+${qIssues.length - 1})` : ''}
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          {onRescanQuestion && (
+                            <button
+                              type="button"
+                              disabled={isRescanning || rescanningAll}
+                              onClick={() => onRescanQuestion(idx)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-current/40 bg-white/80 dark:bg-black/20 font-semibold hover:bg-white dark:hover:bg-black/35 disabled:opacity-50 transition-colors whitespace-nowrap"
+                            >
+                              <RefreshCw
+                                className={`w-3 h-3 ${isRescanning ? 'animate-spin' : ''}`}
+                              />
+                              <span>{isRescanning ? 'Đang quét...' : 'Quét lại câu'}</span>
+                            </button>
+                          )}
+                          {onRecreateQuestionFromImage && (
+                            <button
+                              type="button"
+                              disabled={isRescanning || rescanningAll}
+                              onClick={() => setImageModalIndex(idx)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#14503c] dark:border-[#8fd3b6] bg-white dark:bg-[#142b22] text-[#14503c] dark:text-[#8fd3b6] font-semibold hover:bg-[#edf6f1] dark:hover:bg-[#1b3a2e] disabled:opacity-50 transition-colors whitespace-nowrap"
+                            >
+                              <ImagePlus className="w-3 h-3" />
+                              <span>Dán ảnh tạo lại</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                    <QuestionCard
+                      question={q}
+                      index={idx}
+                      mode="preview"
+                      answerKey={q.a}
+                    />
+                  </div>
+                );
+              })
             )}
           </div>
         </div>
       </div>
+
+      {onRecreateQuestionFromImage && (
+        <QuestionImageRecreateModal
+          open={imageModalIndex !== null}
+          questionIndex={imageModalIndex ?? 0}
+          issues={imageModalIndex !== null ? audit.issuesByQuestion[imageModalIndex] || [] : []}
+          busy={imageModalIndex !== null && rescanningIndices.includes(imageModalIndex)}
+          onClose={() => setImageModalIndex(null)}
+          onSubmitImage={async (imageDataUrl, attachImageAsFigure) => {
+            if (imageModalIndex === null) return;
+            await onRecreateQuestionFromImage(
+              imageModalIndex,
+              imageDataUrl,
+              attachImageAsFigure,
+            );
+          }}
+        />
+      )}
     </div>
   );
 }

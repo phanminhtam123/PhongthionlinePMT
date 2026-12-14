@@ -103,23 +103,92 @@ QUY TẮC:
 - BỎ QUA hoàn toàn trang MA TRẬN ĐỀ (Nhận biết, Thông hiểu, Vận dụng, Tỉ lệ %).
 - ĐỐI CHIẾU chéo bảng đáp án với phần Đáp án chi tiết (nếu có trong tệp) để đảm bảo 100% không lệch cột hay nhầm số!`;
 
-function extractGeminiError(err: unknown): { status: number; message: string } {
+function isQuotaOrRateLimitError(err: unknown): boolean {
+  const raw = err instanceof Error ? err.message : String(err);
+  return raw.includes('RESOURCE_EXHAUSTED') || raw.includes('"code":429') || raw.includes('429');
+}
+
+function isDailyQuotaExhausted(err: unknown): boolean {
+  const raw = err instanceof Error ? err.message : String(err);
+  return (
+    isQuotaOrRateLimitError(err) &&
+    (raw.includes('PerDay') || raw.includes('free_tier_requests') || raw.includes('per day'))
+  );
+}
+
+// Remember when primary Free-Tier model hits its daily cap so we don't repeatedly trigger 429 errors
+let primaryModelCooldownUntil = 0;
+
+async function generateContentWithFallback(
+  ai: GoogleGenAI,
+  params: {
+    contents: Parameters<GoogleGenAI['models']['generateContent']>[0]['contents'];
+    systemInstruction: string;
+    thinkingLevel: ThinkingLevel;
+    responseMimeType?: string;
+    responseSchema?: Record<string, unknown>;
+  },
+) {
+  const baseConfig: Record<string, unknown> = {
+    systemInstruction: params.systemInstruction,
+    ...(params.responseMimeType ? { responseMimeType: params.responseMimeType } : {}),
+    ...(params.responseSchema ? { responseSchema: params.responseSchema } : {}),
+  };
+
+  const now = Date.now();
+  const skipPrimary = now < primaryModelCooldownUntil;
+
+  if (!skipPrimary) {
+    try {
+      return await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: params.contents,
+        config: {
+          ...baseConfig,
+          thinkingConfig: { thinkingLevel: params.thinkingLevel },
+        },
+      });
+    } catch (err) {
+      if (!isQuotaOrRateLimitError(err)) {
+        throw err;
+      }
+      // Cooldown primary model so subsequent requests route straight to fallback without failing 429 first
+      primaryModelCooldownUntil = Date.now() + (isDailyQuotaExhausted(err) ? 30 * 60_000 : 60_000);
+      console.warn(
+        '[gemini] Primary model gemini-4-hydrogen hit 429 quota limit — falling back to gemini-3.5-flash-lite.',
+      );
+    }
+  }
+
+  // Fallback to free-tier gemini-3.5-flash-lite (separate quota pool, omit thinkingConfig for compatibility)
+  return await ai.models.generateContent({
+    model: 'gemini-3.5-flash-lite',
+    contents: params.contents,
+    config: baseConfig,
+  });
+}
+
+function extractGeminiError(err: unknown): { status: number; message: string; isQuota: boolean } {
   const raw = err instanceof Error ? err.message : String(err);
   if (raw.includes('PERMISSION_DENIED') || raw.includes('API_KEY_INVALID') || raw.includes('403')) {
     return {
       status: 403,
+      isQuota: false,
       message:
         'Khóa GEMINI_API_KEY không hợp lệ hoặc bị từ chối quyền. Hãy kiểm tra lại trong Settings > Secrets.',
     };
   }
-  if (raw.includes('RESOURCE_EXHAUSTED') || raw.includes('429')) {
+  if (isQuotaOrRateLimitError(err)) {
     return {
       status: 429,
-      message: 'Hệ thống nhận diện AI tạm thời chạm giới hạn hạn mức (429). Hãy thử lại sau ít giây.',
+      isQuota: true,
+      message:
+        'Đã hết hạn mức miễn phí Gemini API trong ngày (429). Bạn có thể đợi hạn mức làm mới hoặc gắn khóa API trả phí trong Settings > Secrets.',
     };
   }
   return {
     status: 500,
+    isQuota: false,
     message: `Lỗi nhận diện chuyển sang LaTeX: ${raw.slice(0, 260)}`,
   };
 }
@@ -167,39 +236,36 @@ async function startServer() {
         return;
       }
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const response = await generateContentWithFallback(ai, {
         contents: { parts },
-        config: {
-          systemInstruction: EXTEST_CONVERSION_SYSTEM_INSTRUCTION,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              name: {
-                type: Type.STRING,
-                description: 'Tên kỳ thi trích từ đầu đề',
-              },
-              school: {
-                type: Type.STRING,
-                description: 'Tên trường trích từ đầu đề',
-              },
-              cls: {
-                type: Type.STRING,
-                description: 'Lớp / khối (ví dụ 12)',
-              },
-              minutes: {
-                type: Type.INTEGER,
-                description: 'Thời gian làm bài tính bằng phút (ví dụ 90), 0 nếu không ghi',
-              },
-              latex: {
-                type: Type.STRING,
-                description: 'Toàn bộ nội dung đề thi chuẩn gói ex_test (\\begin{ex}...\\end{ex})',
-              },
+        systemInstruction: EXTEST_CONVERSION_SYSTEM_INSTRUCTION,
+        thinkingLevel: ThinkingLevel.MEDIUM,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            name: {
+              type: Type.STRING,
+              description: 'Tên kỳ thi trích từ đầu đề',
             },
-            required: ['latex'],
+            school: {
+              type: Type.STRING,
+              description: 'Tên trường trích từ đầu đề',
+            },
+            cls: {
+              type: Type.STRING,
+              description: 'Lớp / khối (ví dụ 12)',
+            },
+            minutes: {
+              type: Type.INTEGER,
+              description: 'Thời gian làm bài tính bằng phút (ví dụ 90), 0 nếu không ghi',
+            },
+            latex: {
+              type: Type.STRING,
+              description: 'Toàn bộ nội dung đề thi chuẩn gói ex_test (\\begin{ex}...\\end{ex})',
+            },
           },
+          required: ['latex'],
         },
       });
 
@@ -229,9 +295,13 @@ async function startServer() {
         },
       });
     } catch (err) {
-      const { status, message } = extractGeminiError(err);
-      console.error('[convert-extest]', err);
-      res.status(status).json({ error: message });
+      const { status, message, isQuota } = extractGeminiError(err);
+      if (isQuota) {
+        console.warn('[convert-extest] Gemini quota exceeded (429).');
+      } else {
+        console.error('[convert-extest]', err);
+      }
+      res.status(status).json({ error: message, quotaExceeded: isQuota });
     }
   });
 
@@ -264,52 +334,49 @@ async function startServer() {
         return;
       }
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const response = await generateContentWithFallback(ai, {
         contents: { parts },
-        config: {
-          systemInstruction: ANSWER_KEY_SYSTEM_INSTRUCTION,
-          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              mc: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    q: { type: Type.INTEGER },
-                    ans: { type: Type.STRING },
-                  },
-                  required: ['q', 'ans'],
+        systemInstruction: ANSWER_KEY_SYSTEM_INSTRUCTION,
+        thinkingLevel: ThinkingLevel.MEDIUM,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            mc: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  q: { type: Type.INTEGER },
+                  ans: { type: Type.STRING },
                 },
-              },
-              tf: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    q: { type: Type.INTEGER },
-                    ans: { type: Type.STRING },
-                  },
-                  required: ['q', 'ans'],
-                },
-              },
-              sa: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    q: { type: Type.INTEGER },
-                    ans: { type: Type.STRING },
-                  },
-                  required: ['q', 'ans'],
-                },
+                required: ['q', 'ans'],
               },
             },
-            required: ['mc', 'tf', 'sa'],
+            tf: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  q: { type: Type.INTEGER },
+                  ans: { type: Type.STRING },
+                },
+                required: ['q', 'ans'],
+              },
+            },
+            sa: {
+              type: Type.ARRAY,
+              items: {
+                type: Type.OBJECT,
+                properties: {
+                  q: { type: Type.INTEGER },
+                  ans: { type: Type.STRING },
+                },
+                required: ['q', 'ans'],
+              },
+            },
           },
+          required: ['mc', 'tf', 'sa'],
         },
       });
 
@@ -325,9 +392,322 @@ async function startServer() {
         sa: Array.isArray(parsed.sa) ? parsed.sa : [],
       });
     } catch (err) {
-      const { status, message } = extractGeminiError(err);
-      console.error('[extract-answer-key]', err);
-      res.status(status).json({ error: message });
+      const { status, message, isQuota } = extractGeminiError(err);
+      if (isQuota) {
+        console.warn('[extract-answer-key] Gemini quota exceeded (429).');
+      } else {
+        console.error('[extract-answer-key]', err);
+      }
+      res.status(status).json({ error: message, quotaExceeded: isQuota });
+    }
+  });
+
+  // 3. Per-Question Structured Word Analyzer (receives pre-split isolated questions)
+  const WORD_PER_QUESTION_INSTRUCTION = `Bạn là chuyên gia phân tích ĐỘC LẬP TỪNG CÂU HỎI trích từ tệp Word (.docx) đề thi Toán THPT Việt Nam.
+Mỗi câu hỏi đã được tách sẵn thành từng khối riêng biệt theo đúng chỉ số "index".
+
+NHIỆM VỤ CHO TỪNG CÂU (TRẢ VỀ ĐÚNG SỐ LƯỢNG CÂU VÀ ĐÚNG CHỈ SỐ index):
+1. Phân loại chính xác "type":
+   - "mc": Trắc nghiệm 4 phương án A, B, C, D.
+   - "tf": Trắc nghiệm Đúng/Sai gồm 4 mệnh đề a), b), c), d).
+   - "sa": Trả lời ngắn (không có 4 phương án A-D hay a-d).
+   - "tl": Tự luận (chỉ dùng nếu đề ghi rõ Tự luận / yêu cầu chứng minh / giải chi tiết).
+2. Phân tích "stem" (CÂU DẪN):
+   - Bỏ nhãn "Câu 1.", "Câu 2:", "Bài 1." ở đầu câu dẫn.
+   - Viết câu dẫn LIỀN MẠCH thành đoạn văn tự nhiên, KHÔNG xuống dòng vụn vặt trước/sau công thức toán $...$.
+   - BẮT BUỘC bọc MỌI biểu thức toán học, phương trình, hàm số, số mũ, vectơ, phân số, tọa độ, khoảng, ký hiệu trong cặp $...$ cân bằng tuyệt đối (KHÔNG BAO GIỜ để trần như y = x^3 - 3x + 1 hay \\overrightarrow{B'C'} mà PHẢI viết "$y = x^3 - 3x + 1$", "$\\overrightarrow{B'C'}$", "$\\dfrac{a}{b}$", "$\\sqrt{x}$", "$\\widehat{ABC}$", "$\\mathbb{R}$").
+   - TUYỆT ĐỐI KHÔNG để lọt nội dung phương án A., B., C., D. hoặc a), b), c), d) nằm trong stem!
+3. Phân tích "options" (PHƯƠNG ÁN):
+   - Với "mc" và "tf": BẮT BUỘC trả về mảng ĐÚNG 4 phần tử theo đúng thứ tự A, B, C, D (hoặc a, b, c, d).
+   - Mọi phương án là công thức/phương trình/vectơ/tọa độ ĐỀU PHẢI bọc trong $...$ (ví dụ "$y = -x^4 + 2x^2 + 1$", "$\\overrightarrow{BC}$", "$(2;-3;5)$"). Bỏ hoàn toàn nhãn đầu phương án ("A.", "B)", "a)", "b.") và bỏ dấu chấm/phẩy/chấm phẩy thừa ở cuối phương án (ví dụ "$2$." -> "$2$", "$(2;-3;5)$." -> "$(2;-3;5)$").
+   - Với "sa" và "tl": trả về mảng rỗng [].
+4. Phân tích "Hình vẽ & Bảng biểu" (CHUẨN XÁC 100%):
+   - Nếu đầu vào câu hỏi có bất kỳ mã ảnh nhúng [[IMG_1]], [[IMG_2]], ... nào thì BẮT BUỘC GIỮ NGUYÊN CHÍNH XÁC từng mã [[IMG_k]] đó tại đúng vị trí (thường ở cuối câu dẫn stem, hoặc trong từng phương án nếu mỗi phương án là 1 ảnh). TUYỆT ĐỐI KHÔNG xóa, không đổi tên [[IMG_k]]!
+   - Nếu có khối \\begin{tikzpicture}...\\end{tikzpicture} (như tkz-tab Bảng biến thiên) thì GIỮ NGUYÊN chuẩn xác trong stem.
+   - Nếu có bảng biến thiên / bảng xét dấu đang ở dạng \\begin{tabular}, BẮT BUỘC chuyển sang \\begin{tikzpicture} dùng tkz-tab (\\tkzTabInit, \\tkzTabLine, \\tkzTabVar), KHÔNG giữ dạng tabular cho BBT.
+   - Bảng số liệu thống kê thì giữ nguyên \\begin{tabular}...\\end{tabular} chuẩn LaTeX.
+5. Đáp án ("trueIndices" và "shortAnswer"):
+   - CHỈ điền "trueIndices" (chỉ số 0..3) nếu đầu vào có dấu [[TRUE]] hoặc có "embeddedAnswerKey" đi kèm (ví dụ "B" -> [1], "DSDD" -> [0,2,3]). Nếu không có sẵn đáp án thì trả về [].
+   - Với "sa": chỉ điền "shortAnswer" nếu có sẵn "embeddedAnswerKey" hoặc đáp án ghi rõ trong khối câu hỏi; nếu không thì "".
+6. Bảo đảm mọi cặp $...$ và {...} đều cân bằng 100%, không còn ký tự lỗi font.`;
+
+  const ANALYZED_QUESTION_SCHEMA = {
+    type: Type.OBJECT,
+    properties: {
+      index: { type: Type.INTEGER, description: 'Chỉ số index gốc của câu hỏi' },
+      type: { type: Type.STRING, description: 'Một trong 4 giá trị: mc, tf, sa, tl' },
+      stem: {
+        type: Type.STRING,
+        description: 'Câu dẫn đã chuẩn hóa LaTeX liền mạch, giữ nguyên [[IMG_k]] và hình/bảng',
+      },
+      options: {
+        type: Type.ARRAY,
+        items: { type: Type.STRING },
+        description: 'Đúng 4 phương án cho mc/tf (bỏ nhãn A./a) và dấu thừa cuối), rỗng cho sa/tl',
+      },
+      trueIndices: {
+        type: Type.ARRAY,
+        items: { type: Type.INTEGER },
+        description: 'Chỉ số 0..3 của phương án đúng nếu đề gốc có đánh dấu sẵn',
+      },
+      shortAnswer: {
+        type: Type.STRING,
+        description: 'Đáp án trả lời ngắn nếu có sẵn, ngược lại rỗng',
+      },
+    },
+    required: ['index', 'type', 'stem', 'options', 'trueIndices', 'shortAnswer'],
+  };
+
+  app.post('/api/analyze-word-questions', async (req, res) => {
+    try {
+      const { questions, fileName } = req.body as {
+        questions?: Array<{
+          index: number;
+          sourceNumber: number;
+          sectionType: string;
+          sectionLabel?: string;
+          rawText: string;
+          imageIds: string[];
+          embeddedAnswerKey?: string;
+        }>;
+        fileName?: string;
+      };
+
+      if (!Array.isArray(questions) || questions.length === 0) {
+        res.status(400).json({ error: 'Thiếu danh sách câu hỏi đã tách để phân tích.' });
+        return;
+      }
+
+      const ai = createGeminiClient();
+      const formattedInput = questions
+        .map((q) =>
+          [
+            `=== CÂU INDEX ${q.index} (Số gốc: Câu ${q.sourceNumber} · Loại gợi ý: ${q.sectionType}${q.sectionLabel ? ` · ${q.sectionLabel}` : ''}) ===`,
+            q.imageIds.length > 0 ? `Ảnh nhúng BẮT BUỘC giữ nguyên: ${q.imageIds.map((id) => `[[${id}]]`).join(', ')}` : '',
+            q.embeddedAnswerKey ? `Đáp án sẵn có từ file Word: ${q.embeddedAnswerKey}` : '',
+            q.rawText,
+          ]
+            .filter(Boolean)
+            .join('\n'),
+        )
+        .join('\n\n');
+
+      const response = await generateContentWithFallback(ai, {
+        contents: `Phân tích độc lập từng câu hỏi trong nhóm ${questions.length} câu đã tách từ file Word "${fileName || 'de-thi.docx'}". Trả về đầy đủ ${questions.length} phần tử khớp chính xác từng "index":\n\n${formattedInput}`,
+        systemInstruction: WORD_PER_QUESTION_INSTRUCTION,
+        thinkingLevel: ThinkingLevel.MEDIUM,
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            questions: {
+              type: Type.ARRAY,
+              items: ANALYZED_QUESTION_SCHEMA,
+            },
+          },
+          required: ['questions'],
+        },
+      });
+
+      const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+        questions?: Array<{
+          index: number;
+          type: string;
+          stem: string;
+          options: string[];
+          trueIndices: number[];
+          shortAnswer: string;
+        }>;
+      };
+
+      res.json({
+        questions: Array.isArray(parsed.questions) ? parsed.questions : [],
+      });
+    } catch (err) {
+      const { status, message, isQuota } = extractGeminiError(err);
+      if (isQuota) {
+        console.warn('[analyze-word-questions] Gemini quota exceeded (429).');
+      } else {
+        console.error('[analyze-word-questions]', err);
+      }
+      res.status(status).json({ error: message, quotaExceeded: isQuota });
+    }
+  });
+
+  // 4. Deep Single-Question Re-Scan (Auto-repair incomplete questions & manual "Quét lại câu này")
+  app.post('/api/rescan-word-question', async (req, res) => {
+    try {
+      const { question, currentIssues, attachedImages } = req.body as {
+        question?: {
+          index: number;
+          sourceNumber: number;
+          sectionType: string;
+          sectionLabel?: string;
+          rawText: string;
+          imageIds: string[];
+          embeddedAnswerKey?: string;
+        };
+        currentIssues?: string[];
+        attachedImages?: Array<{
+          id: string;
+          mimeType: string;
+          dataBase64: string;
+        }>;
+      };
+
+      if (!question || !question.rawText?.trim()) {
+        res.status(400).json({ error: 'Thiếu nội dung câu hỏi cần quét lại.' });
+        return;
+      }
+
+      const ai = createGeminiClient();
+      const parts: Array<
+        { inlineData: { mimeType: string; data: string } } | { text: string }
+      > = [];
+
+      // Attach any embedded images from this specific question so Gemini can inspect formulas/BBT/figures visually!
+      if (Array.isArray(attachedImages)) {
+        for (const img of attachedImages.slice(0, 6)) {
+          if (img.dataBase64 && img.mimeType) {
+            parts.push({
+              text: `[Ảnh đính kèm của câu hỏi này có mã [[${img.id}]]]:`,
+            });
+            parts.push({
+              inlineData: {
+                mimeType: img.mimeType,
+                data: img.dataBase64,
+              },
+            });
+          }
+        }
+      }
+
+      const issuesList =
+        Array.isArray(currentIssues) && currentIssues.length > 0
+          ? `\nCác lỗi/thiếu sót phát hiện cần KHẮC PHỤC TRIỆT ĐỂ trong lần quét lại này:\n${currentIssues.map((s) => `- ${s}`).join('\n')}`
+          : '';
+
+      parts.push({
+        text: `QUÉT LẠI CHUYÊN SÂU 1 CÂU HỎI ĐỘC LẬP (index=${question.index}, số gốc Câu ${question.sourceNumber}, loại gợi ý: ${question.sectionType}):
+${question.imageIds.length > 0 ? `Các mã ảnh gốc của câu này: ${question.imageIds.map((id) => `[[${id}]]`).join(', ')} — PHẢI giữ đúng các mã [[IMG_k]] cần hiển thị trong stem hoặc phương án tương ứng (trừ khi ảnh đó là ảnh chụp Bảng biến thiên thuần túy và bạn chuyển nó thành \\begin{tikzpicture}\\tkzTabInit...\\end{tikzpicture} đầy đủ 100%, nếu là hình hình học / đồ thị / biểu đồ thì BẮT BUỘC giữ nguyên [[IMG_k]]!).` : ''}
+${question.embeddedAnswerKey ? `Đáp án có sẵn từ file Word: ${question.embeddedAnswerKey}` : ''}${issuesList}
+
+NỘI DUNG GỐC CỦA CÂU HỎI:
+${question.rawText}`,
+      });
+
+      const response = await generateContentWithFallback(ai, {
+        contents: { parts },
+        systemInstruction: WORD_PER_QUESTION_INSTRUCTION,
+        thinkingLevel: ThinkingLevel.HIGH,
+        responseMimeType: 'application/json',
+        responseSchema: ANALYZED_QUESTION_SCHEMA,
+      });
+
+      const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+        index: number;
+        type: string;
+        stem: string;
+        options: string[];
+        trueIndices: number[];
+        shortAnswer: string;
+      };
+
+      res.json({ question: parsed });
+    } catch (err) {
+      const { status, message, isQuota } = extractGeminiError(err);
+      if (isQuota) {
+        console.warn('[rescan-word-question] Gemini quota exceeded (429).');
+      } else {
+        console.error('[rescan-word-question]', err);
+      }
+      res.status(status).json({ error: message, quotaExceeded: isQuota });
+    }
+  });
+
+  // 5. Recreate Single Question from Pasted/Uploaded Screenshot Image
+  app.post('/api/recreate-question-from-image', async (req, res) => {
+    try {
+      const {
+        questionIndex,
+        suggestedType,
+        currentAnswerKey,
+        existingImageIds,
+        currentIssues,
+        image,
+        attachImageAsFigure,
+      } = req.body as {
+        questionIndex?: number;
+        suggestedType?: string;
+        currentAnswerKey?: string;
+        existingImageIds?: string[];
+        currentIssues?: string[];
+        image?: { mimeType?: string; dataBase64?: string };
+        attachImageAsFigure?: boolean;
+      };
+
+      if (!image?.dataBase64 || !image?.mimeType) {
+        res.status(400).json({ error: 'Vui lòng dán hoặc chọn ảnh chụp câu hỏi cần tạo lại.' });
+        return;
+      }
+
+      const idx = typeof questionIndex === 'number' && Number.isInteger(questionIndex) ? questionIndex : 0;
+      const ai = createGeminiClient();
+
+      const issuesBlock =
+        Array.isArray(currentIssues) && currentIssues.length > 0
+          ? `\nCác lỗi ở bản cũ cần khắc phục hoàn toàn:\n${currentIssues.map((s) => `- ${s}`).join('\n')}`
+          : '';
+
+      const figureInstruction = attachImageAsFigure
+        ? `\nQUAN TRỌNG VỀ HÌNH MINH HỌA: Giáo viên đã chọn đính kèm ảnh này làm hình vẽ minh họa cho câu hỏi. Hãy chèn chính xác mã [[PASTED_IMG]] vào vị trí phù hợp trong "stem" (thường ở cuối câu dẫn trước các phương án).`
+        : Array.isArray(existingImageIds) && existingImageIds.length > 0
+          ? `\nLưu ý: Câu hỏi gốc trong file Word có sẵn các mã ảnh ${existingImageIds.map((id) => `[[${id}]]`).join(', ')}. Nếu ảnh chụp cho thấy đây là câu có hình vẽ/đồ thị cần giữ lại (không phải Bảng biến thiên đã vẽ bằng tkz-tab), hãy đặt lại đúng mã [[IMG_k]] đó vào vị trí phù hợp trong "stem".`
+          : '';
+
+      const promptText = `TẠO LẠI CHÍNH XÁC 100% NỘI DUNG 1 CÂU HỎI TOÁN HỌC TỪ ẢNH CHỤP ĐÍNH KÈM (index=${idx}, loại gợi ý=${suggestedType || 'auto'}):
+- Đọc TRUNG THỰC từng chữ tiếng Việt, từng công thức toán học (bọc trong $...$), số mũ, phân số \\dfrac{a}{b}, căn thức \\sqrt{...}, tích phân \\displaystyle\\int, giới hạn \\lim, vectơ \\overrightarrow{...}, tọa độ (x; y; z), dấu âm/dương.
+- Tách tách bạch "stem" (câu dẫn KHÔNG kèm chữ "Câu N." ở đầu) và mảng "options" (đủ đúng 4 phần tử cho trắc nghiệm A/B/C/D hoặc Đúng/Sai a/b/c/d; bỏ tiền tố A./B./C./D. hay a)/b)/c)/d) và bỏ dấu chấm/chấm phẩy thừa ở cuối phương án).
+- Nếu trong ảnh có Bảng biến thiên / Bảng xét dấu: BẮT BUỘC chuyển sang môi trường \\begin{tikzpicture}...\\tkzTabInit...\\end{tikzpicture} (gói tkz-tab), TUYỆT ĐỐI KHÔNG dùng tabular.
+- Nếu trong ảnh có bảng số liệu / bảng tần số: chuyển sang \\begin{tabular} chuẩn với từng ô số bọc $...$.
+- Nếu ảnh có đánh dấu đáp án đúng (gạch chân, tô đậm/đỏ, khoanh tròn, chữ "Đáp án"): điền đúng "trueIndices" (0..3) hoặc "shortAnswer". Nếu ảnh không đánh dấu đáp án, để trueIndices=[] và shortAnswer="" (hệ thống sẽ giữ đáp án cũ nếu có).${currentAnswerKey ? `\nĐáp án hiện tại đang có của câu này: ${currentAnswerKey}` : ''}${figureInstruction}${issuesBlock}`;
+
+      const response = await generateContentWithFallback(ai, {
+        contents: {
+          parts: [
+            {
+              inlineData: {
+                mimeType: image.mimeType,
+                data: image.dataBase64,
+              },
+            },
+            { text: promptText },
+          ],
+        },
+        systemInstruction: WORD_PER_QUESTION_INSTRUCTION,
+        thinkingLevel: ThinkingLevel.HIGH,
+        responseMimeType: 'application/json',
+        responseSchema: ANALYZED_QUESTION_SCHEMA,
+      });
+
+      const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+        index: number;
+        type: string;
+        stem: string;
+        options: string[];
+        trueIndices: number[];
+        shortAnswer: string;
+      };
+
+      res.json({ question: { ...parsed, index: idx } });
+    } catch (err) {
+      const { status, message, isQuota } = extractGeminiError(err);
+      if (isQuota) {
+        console.warn('[recreate-question-from-image] Gemini quota exceeded (429).');
+      } else {
+        console.error('[recreate-question-from-image]', err);
+      }
+      res.status(status).json({ error: message, quotaExceeded: isQuota });
     }
   });
 

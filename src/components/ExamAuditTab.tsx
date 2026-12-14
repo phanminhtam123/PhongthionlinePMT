@@ -5,21 +5,38 @@ import {
   Check,
   CheckCheck,
   FileWarning,
+  ImagePlus,
   Pencil,
+  RefreshCw,
   ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
 import type { ExamAuditReport, ExamDraft } from '../types/exam';
+import {
+  hasVisualFigure,
+  promptExplicitlyReferencesFigure,
+} from '../lib/wordQuestionPipeline';
 import { QuestionCard } from './QuestionCard';
+import { QuestionImageRecreateModal } from './QuestionImageRecreateModal';
 
 interface ExamAuditTabProps {
   draft: ExamDraft;
   audit: ExamAuditReport;
   verifiedMap: Record<number, string>;
+  hasWordSource?: boolean;
+  rescanningIndices?: number[];
+  rescanningAll?: boolean;
   onToggleVerifyQuestion: (index: number, fingerprint: string) => void;
   onVerifyAllClean: () => void;
   onJumpToLine: (line: number) => void;
   onProceedToExport: () => void;
+  onRescanQuestion?: (questionIndex: number) => Promise<void>;
+  onRescanAllIncomplete?: (indices: number[]) => Promise<void>;
+  onRecreateQuestionFromImage?: (
+    questionIndex: number,
+    imageDataUrl: string,
+    attachImageAsFigure: boolean,
+  ) => Promise<void>;
 }
 
 type AuditFilter = 'all' | 'issues' | 'unverified' | 'verified';
@@ -32,12 +49,19 @@ export function ExamAuditTab({
   draft,
   audit,
   verifiedMap,
+  hasWordSource = false,
+  rescanningIndices = [],
+  rescanningAll = false,
   onToggleVerifyQuestion,
   onVerifyAllClean,
   onJumpToLine,
   onProceedToExport,
+  onRescanQuestion,
+  onRescanAllIncomplete,
+  onRecreateQuestionFromImage,
 }: ExamAuditTabProps) {
   const [filter, setFilter] = useState<AuditFilter>('all');
+  const [imageModalIndex, setImageModalIndex] = useState<number | null>(null);
 
   const verifiedCount = useMemo(
     () =>
@@ -48,6 +72,21 @@ export function ExamAuditTab({
 
   const allQuestionsVerified =
     audit.questions.length > 0 && verifiedCount === audit.questions.length;
+
+  const incompleteQuestionIndices = useMemo(() => {
+    const withErrors: number[] = [];
+    const withWarningsOnly: number[] = [];
+    audit.questions.forEach((_, idx) => {
+      const qIssues = audit.issuesByQuestion[idx] || [];
+      if (qIssues.length === 0) return;
+      if (qIssues.some((i) => i.severity === 'error')) {
+        withErrors.push(idx);
+      } else {
+        withWarningsOnly.push(idx);
+      }
+    });
+    return [...withErrors, ...withWarningsOnly];
+  }, [audit.questions, audit.issuesByQuestion]);
 
   const filteredQuestions = useMemo(() => {
     return audit.questions
@@ -80,14 +119,30 @@ export function ExamAuditTab({
               Kiểm duyệt &amp; rà soát chi tiết trước khi xuất đề
             </h2>
             <p className="text-sm text-[#546960] dark:text-[#98aea3]">
-              Đối chiếu nguyên văn từng câu giữa mã gốc nhập vào và bản hiển thị MathJax, kiểm tra cú pháp, đáp án và nội dung bỏ sót.
+              Đối chiếu nguyên văn từng câu giữa mã gốc nhập vào và bản hiển thị MathJax, kiểm tra đầy đủ câu dẫn, phương án, hình vẽ và quét lại ngay những câu còn thiếu.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {onRescanAllIncomplete && incompleteQuestionIndices.length > 0 && (
+              <button
+                type="button"
+                disabled={rescanningAll || rescanningIndices.length > 0}
+                onClick={() => onRescanAllIncomplete(incompleteQuestionIndices)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#b54708] dark:border-[#fec84b] bg-amber-50 dark:bg-amber-950/30 text-[#93370d] dark:text-[#fec84b] text-xs font-semibold hover:bg-amber-100/80 dark:hover:bg-amber-950/50 disabled:opacity-50 transition-colors whitespace-nowrap"
+              >
+                <RefreshCw className={`w-4 h-4 ${rescanningAll ? 'animate-spin' : ''}`} />
+                <span>
+                  {rescanningAll
+                    ? 'Đang quét lại các câu chưa đầy đủ...'
+                    : `Quét lại câu chưa đầy đủ (${incompleteQuestionIndices.length} câu)`}
+                </span>
+              </button>
+            )}
+
             <button
               type="button"
-              disabled={audit.questions.length === 0}
+              disabled={audit.questions.length === 0 || rescanningAll}
               onClick={onVerifyAllClean}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold hover:border-[#14503c] dark:hover:border-[#8fd3b6] disabled:opacity-50 transition-colors whitespace-nowrap"
             >
@@ -97,7 +152,7 @@ export function ExamAuditTab({
 
             <button
               type="button"
-              disabled={!audit.canExport}
+              disabled={!audit.canExport || rescanningAll}
               onClick={onProceedToExport}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#14503c] text-white text-xs font-semibold hover:bg-[#0f3f2f] disabled:opacity-50 transition-colors whitespace-nowrap"
             >
@@ -204,41 +259,71 @@ export function ExamAuditTab({
           </div>
 
           <div className="divide-y divide-[#e5ede8] dark:divide-[#26352e] border-t border-[#e5ede8] dark:border-[#26352e]">
-            {audit.issues.map((iss) => (
-              <div
-                key={iss.id}
-                className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-              >
-                <div className="space-y-0.5 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2 text-sm font-semibold">
-                    <span
-                      className={
-                        iss.severity === 'error'
-                          ? 'text-[#b42318] dark:text-[#fda29b]'
-                          : 'text-[#b54708] dark:text-[#fec84b]'
-                      }
-                    >
-                      {iss.severity === 'error' ? '[Lỗi nghiêm trọng]' : '[Cảnh báo]'}
-                    </span>
-                    <span className="text-[#17231e] dark:text-[#e6eee9]">{iss.title}</span>
-                    <span className="text-xs font-mono font-normal text-[#546960] dark:text-[#98aea3]">
-                      · Dòng {iss.line}
-                      {iss.endLine && iss.endLine > iss.line ? `–${iss.endLine}` : ''}
-                    </span>
-                  </div>
-                  <p className="text-xs text-[#546960] dark:text-[#98aea3]">{iss.detail}</p>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => onJumpToLine(iss.line)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap shrink-0"
+            {audit.issues.map((iss) => {
+              const qIdx = iss.questionIndex;
+              const isRowRescanning = qIdx !== null && rescanningIndices.includes(qIdx);
+              return (
+                <div
+                  key={iss.id}
+                  className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                 >
-                  <Pencil className="w-3.5 h-3.5" />
-                  <span>Sửa dòng {iss.line}</span>
-                </button>
-              </div>
-            ))}
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2 text-sm font-semibold">
+                      <span
+                        className={
+                          iss.severity === 'error'
+                            ? 'text-[#b42318] dark:text-[#fda29b]'
+                            : 'text-[#b54708] dark:text-[#fec84b]'
+                        }
+                      >
+                        {iss.severity === 'error' ? '[Lỗi nghiêm trọng]' : '[Cảnh báo]'}
+                      </span>
+                      <span className="text-[#17231e] dark:text-[#e6eee9]">{iss.title}</span>
+                      <span className="text-xs font-mono font-normal text-[#546960] dark:text-[#98aea3]">
+                        · Dòng {iss.line}
+                        {iss.endLine && iss.endLine > iss.line ? `–${iss.endLine}` : ''}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#546960] dark:text-[#98aea3]">{iss.detail}</p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {qIdx !== null && onRescanQuestion && (
+                      <button
+                        type="button"
+                        disabled={isRowRescanning || rescanningAll}
+                        onClick={() => onRescanQuestion(qIdx)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#b54708] dark:border-[#fec84b] bg-amber-50 dark:bg-amber-950/30 text-[#93370d] dark:text-[#fec84b] text-xs font-semibold hover:bg-amber-100/80 dark:hover:bg-amber-950/50 disabled:opacity-50 transition-colors whitespace-nowrap"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${isRowRescanning ? 'animate-spin' : ''}`} />
+                        <span>{isRowRescanning ? 'Đang quét lại...' : 'Quét lại câu'}</span>
+                      </button>
+                    )}
+
+                    {qIdx !== null && onRecreateQuestionFromImage && (
+                      <button
+                        type="button"
+                        disabled={isRowRescanning || rescanningAll}
+                        onClick={() => setImageModalIndex(qIdx)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#14503c] dark:border-[#8fd3b6] text-[#14503c] dark:text-[#8fd3b6] text-xs font-semibold hover:bg-[#edf6f1] dark:hover:bg-[#163026] disabled:opacity-50 transition-colors whitespace-nowrap"
+                      >
+                        <ImagePlus className="w-3.5 h-3.5" />
+                        <span>Dán ảnh tạo lại</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => onJumpToLine(iss.line)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      <span>Sửa dòng {iss.line}</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
           </div>
 
           {audit.unparsedSegments.length > 0 && (
@@ -380,6 +465,21 @@ export function ExamAuditTab({
               const hasErr = issues.some((i) => i.severity === 'error');
               const lines = (q.rawBlock || '').split('\n');
               const startLn = q.startLine ?? 1;
+              const isRescanning = rescanningIndices.includes(idx);
+
+              const stemTextOnly = q.t
+                .replace(/\\hinh\{[^}]*\}/g, '')
+                .replace(/\\begin\{(?:tikzpicture|tabular)\}[\s\S]*?\\end\{(?:tikzpicture|tabular)\}/g, '')
+                .trim();
+              const stemOk = stemTextOnly.length >= 4;
+              const filledOptions =
+                q.type === 'mc' || q.type === 'tf'
+                  ? q.o.filter((opt) => opt.trim().length > 0).length
+                  : 0;
+              const combinedVisualSource = `${q.t}\n${q.o.join('\n')}`;
+              const hasFigure = hasVisualFigure(combinedVisualSource);
+              const needsFigure = promptExplicitlyReferencesFigure(q.t);
+              const figureMissing = needsFigure && !hasFigure;
 
               return (
                 <div
@@ -394,30 +494,106 @@ export function ExamAuditTab({
                 >
                   {/* Card Bar */}
                   <div className="px-5 py-3 bg-[#f8faf9] dark:bg-[#131c18] border-b border-[#e5ede8] dark:border-[#26352e] flex flex-wrap items-center justify-between gap-3">
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="font-bold text-sm text-[#17231e] dark:text-[#e6eee9] tabular-nums">
-                        Câu {idx + 1}
-                      </span>
-                      <span className="text-[#546960] dark:text-[#98aea3] font-mono">
-                        · Dòng {startLn}–{q.endLine ?? startLn}
-                      </span>
-                      <span className="text-[#546960] dark:text-[#98aea3]">
-                        · Đáp án nhận diện:{' '}
-                        <strong className="font-mono text-[#14503c] dark:text-[#8fd3b6]">
-                          {q.type === 'tf'
-                            ? q.a.replace(/D/g, 'Đ') || '(thiếu)'
-                            : q.type === 'tl'
-                              ? 'Tự luận'
-                              : q.a || '(thiếu)'}
-                        </strong>
-                      </span>
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="font-bold text-sm text-[#17231e] dark:text-[#e6eee9] tabular-nums">
+                          Câu {idx + 1}
+                        </span>
+                        <span className="text-[#546960] dark:text-[#98aea3] font-mono">
+                          · Dòng {startLn}–{q.endLine ?? startLn}
+                        </span>
+                        <span className="text-[#546960] dark:text-[#98aea3]">
+                          · Đáp án nhận diện:{' '}
+                          <strong className="font-mono text-[#14503c] dark:text-[#8fd3b6]">
+                            {q.type === 'tf'
+                              ? q.a.replace(/D/g, 'Đ') || '(thiếu)'
+                              : q.type === 'tl'
+                                ? 'Tự luận'
+                                : q.a || '(thiếu)'}
+                          </strong>
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[#546960] dark:text-[#98aea3]">
+                        <span
+                          className={
+                            stemOk
+                              ? 'text-[#0f6b4b] dark:text-[#7ee0b8]'
+                              : 'text-[#b42318] dark:text-[#fda29b] font-semibold'
+                          }
+                        >
+                          Câu dẫn: {stemOk ? 'Đầy đủ' : 'Thiếu'}
+                        </span>
+                        {(q.type === 'mc' || q.type === 'tf') && (
+                          <span
+                            className={
+                              filledOptions === 4
+                                ? 'text-[#0f6b4b] dark:text-[#7ee0b8]'
+                                : 'text-[#b42318] dark:text-[#fda29b] font-semibold'
+                            }
+                          >
+                            Phương án: {filledOptions}/4
+                          </span>
+                        )}
+                        {(hasFigure || needsFigure) && (
+                          <span
+                            className={
+                              figureMissing
+                                ? 'text-[#b42318] dark:text-[#fda29b] font-semibold'
+                                : 'text-[#0f6b4b] dark:text-[#7ee0b8]'
+                            }
+                          >
+                            Hình/Bảng: {figureMissing ? 'Đang thiếu' : 'Có kèm theo'}
+                          </span>
+                        )}
+                      </div>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {onRescanQuestion && (
+                        <button
+                          type="button"
+                          disabled={isRescanning || rescanningAll}
+                          onClick={() => onRescanQuestion(idx)}
+                          title={
+                            hasWordSource
+                              ? 'Quét lại chuyên sâu câu này từ dữ liệu & hình ảnh gốc của file Word'
+                              : 'Quét lại chuyên sâu câu này để chuẩn hóa câu dẫn, phương án và công thức'
+                          }
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
+                            hasErr || issues.length > 0
+                              ? 'border border-[#b54708] dark:border-[#fec84b] bg-amber-50 dark:bg-amber-950/30 text-[#93370d] dark:text-[#fec84b] hover:bg-amber-100/80 dark:hover:bg-amber-950/50'
+                              : 'border border-[#cdd9d2] dark:border-[#34463d] text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6]'
+                          }`}
+                        >
+                          <RefreshCw
+                            className={`w-3.5 h-3.5 ${isRescanning ? 'animate-spin' : ''}`}
+                          />
+                          <span>{isRescanning ? 'Đang quét lại...' : 'Quét lại câu này'}</span>
+                        </button>
+                      )}
+
+                      {onRecreateQuestionFromImage && (
+                        <button
+                          type="button"
+                          disabled={isRescanning || rescanningAll}
+                          onClick={() => setImageModalIndex(idx)}
+                          title="Dán ảnh chụp câu này (Ctrl+V) hoặc chọn tệp ảnh để tạo lại chuẩn xác"
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-50 ${
+                            hasErr || issues.length > 0
+                              ? 'border border-[#14503c] dark:border-[#8fd3b6] bg-[#edf6f1] dark:bg-[#142b22] text-[#14503c] dark:text-[#8fd3b6] hover:bg-[#dfeee6] dark:hover:bg-[#1b3a2e]'
+                              : 'border border-[#cdd9d2] dark:border-[#34463d] text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6]'
+                          }`}
+                        >
+                          <ImagePlus className="w-3.5 h-3.5" />
+                          <span>Dán ảnh tạo lại</span>
+                        </button>
+                      )}
+
                       <button
                         type="button"
+                        disabled={isRescanning || rescanningAll}
                         onClick={() => onJumpToLine(startLn)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold hover:border-[#14503c] dark:hover:border-[#8fd3b6] disabled:opacity-50 transition-colors whitespace-nowrap"
                       >
                         <Pencil className="w-3.5 h-3.5" />
                         <span>Sửa câu này</span>
@@ -425,7 +601,7 @@ export function ExamAuditTab({
 
                       <button
                         type="button"
-                        disabled={hasErr}
+                        disabled={hasErr || isRescanning || rescanningAll}
                         onClick={() => onToggleVerifyQuestion(idx, fp)}
                         className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-45 ${
                           isVerified
@@ -504,6 +680,24 @@ export function ExamAuditTab({
         <div className="text-xs text-[#546960] dark:text-[#98aea3]">
           Hãy kiểm tra mã nguồn ở tab Nội dung đề để bổ sung thẻ câu hỏi hợp lệ.
         </div>
+      )}
+
+      {onRecreateQuestionFromImage && (
+        <QuestionImageRecreateModal
+          open={imageModalIndex !== null}
+          questionIndex={imageModalIndex ?? 0}
+          issues={imageModalIndex !== null ? audit.issuesByQuestion[imageModalIndex] || [] : []}
+          busy={imageModalIndex !== null && rescanningIndices.includes(imageModalIndex)}
+          onClose={() => setImageModalIndex(null)}
+          onSubmitImage={async (imageDataUrl, attachImageAsFigure) => {
+            if (imageModalIndex === null) return;
+            await onRecreateQuestionFromImage(
+              imageModalIndex,
+              imageDataUrl,
+              attachImageAsFigure,
+            );
+          }}
+        />
       )}
     </div>
   );

@@ -1,5 +1,9 @@
 import type { ExamDraft } from '../types/exam';
-import { parseLatexExam, stripTrailingOptionPunctuation } from './mathParser';
+import {
+  parseLatexExam,
+  stripTrailingOptionPunctuation,
+  wrapBareLatexMathCommands,
+} from './mathParser';
 import { convertBbtTabularsToTkzTab } from './bbtTableConverter';
 
 const UNICODE_TO_LATEX: Array<[RegExp, string]> = [
@@ -117,6 +121,8 @@ function convertPlainSegmentToLatex(segment: string): string {
  * or `\begin{tikzpicture}...\end{tikzpicture}` segments.
  */
 export function normalizeMathTextForExTest(text: string): string {
+  const preWrapped = wrapBareLatexMathCommands(text);
+
   // Tokenize protected spans: display math, inline math, \hinh{...}, tabular/tikzpicture environments
   const protectedRx =
     /(\$\$[\s\S]*?\$\$|\$(?:\\.|[^$\\])+\$|\\hinh\{[^}]*\}|\\begin\{(?:tabular|tikzpicture)\}[\s\S]*?\\end\{(?:tabular|tikzpicture)\})/g;
@@ -125,16 +131,16 @@ export function normalizeMathTextForExTest(text: string): string {
   let lastIndex = 0;
   let m: RegExpExecArray | null;
 
-  while ((m = protectedRx.exec(text))) {
+  while ((m = protectedRx.exec(preWrapped))) {
     if (m.index > lastIndex) {
-      result += convertPlainSegmentToLatex(text.slice(lastIndex, m.index));
+      result += convertPlainSegmentToLatex(preWrapped.slice(lastIndex, m.index));
     }
     result += m[0];
     lastIndex = m.index + m[0].length;
   }
 
-  if (lastIndex < text.length) {
-    result += convertPlainSegmentToLatex(text.slice(lastIndex));
+  if (lastIndex < preWrapped.length) {
+    result += convertPlainSegmentToLatex(preWrapped.slice(lastIndex));
   }
 
   return result;
