@@ -11,6 +11,7 @@ import {
 import {
   fetchMySubmission,
   fetchPublishedExam,
+  formatFirestoreErrorForUser,
   submitExamAnswers,
 } from '../lib/firebase';
 import { calculateExamScore } from '../lib/mathParser';
@@ -198,9 +199,7 @@ export function StudentExamView({
       }
     } catch (err) {
       onNotify(
-        err instanceof Error
-          ? err.message
-          : 'Chưa nộp được bài. Vui lòng thử lại.',
+        formatFirestoreErrorForUser(err, 'Chưa nộp được bài. Vui lòng thử lại.'),
       );
       setConfirmSubmit(false);
     } finally {

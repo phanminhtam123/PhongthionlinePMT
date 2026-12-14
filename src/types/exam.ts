@@ -185,30 +185,30 @@ export interface TeacherAllowlistEntry {
   updatedAt?: Timestamp | null;
 }
 
-/** Validation constants synchronized verbatim with firebase-blueprint.json and firestore.rules */
+/** Validation constants (UTF-8 byte ceilings) synchronized verbatim with firebase-blueprint.json and firestore.rules */
 export const FIELD_LIMITS = {
   CODE_MIN: 4,
   CODE_MAX: 32,
   CODE_PATTERN: /^[a-z0-9_-]+$/,
   NAME_MIN: 1,
-  NAME_MAX: 120,
-  SCHOOL_MAX: 120,
-  CLS_MAX: 60,
+  NAME_MAX: 240,
+  SCHOOL_MAX: 240,
+  CLS_MAX: 120,
   MINUTES_MIN: 0,
   MINUTES_MAX: 300,
   SRC_MIN: 1,
-  SRC_MAX: 200000,
+  SRC_MAX: 750000,
   MAX_QUESTIONS: 120,
   STUDENT_NAME_MIN: 1,
-  STUDENT_NAME_MAX: 100,
-  STUDENT_CLASS_MAX: 60,
+  STUDENT_NAME_MAX: 200,
+  STUDENT_CLASS_MAX: 120,
   EMAIL_MIN: 5,
   EMAIL_MAX: 120,
   EMAIL_PATTERN: /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/,
   PHONE_MIN: 9,
   PHONE_MAX: 11,
   PHONE_PATTERN: /^0[0-9]{8,10}$/,
-  FULLNAME_MAX: 100,
+  FULLNAME_MAX: 200,
 } as const;
 
 export function normalizeExamMinutes(value: unknown): number {

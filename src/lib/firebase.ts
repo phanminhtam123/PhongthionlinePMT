@@ -97,6 +97,51 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+export function formatFirestoreErrorForUser(error: unknown, fallback: string): string {
+  const rawMessage = error instanceof Error ? error.message : String(error ?? '');
+  let parsed: Partial<FirestoreErrorInfo> | null = null;
+  if (rawMessage.trim().startsWith('{')) {
+    try {
+      const obj = JSON.parse(rawMessage);
+      if (obj && typeof obj === 'object' && typeof obj.error === 'string') {
+        parsed = obj as Partial<FirestoreErrorInfo>;
+      }
+    } catch {
+      parsed = null;
+    }
+  }
+
+  const underlying = (parsed?.error || rawMessage).toLowerCase();
+  const path = String(parsed?.path || '');
+
+  if (underlying.includes('exceeds the maximum allowed size') || underlying.includes('too large')) {
+    return 'Nội dung đề thi hoặc ảnh nhúng vượt quá giới hạn 1 MB của máy chủ. Hãy nén nhỏ hoặc bớt ảnh trong đề rồi lưu lại.';
+  }
+  if (underlying.includes('quota') || underlying.includes('resource-exhausted')) {
+    return 'Hệ thống đã chạm giới hạn lưu trữ tạm thời. Vui lòng thử lại sau.';
+  }
+  if (underlying.includes('offline') || underlying.includes('unavailable') || underlying.includes('network')) {
+    return 'Không thể kết nối máy chủ. Hãy kiểm tra kết nối mạng và thử lại.';
+  }
+  if (underlying.includes('permission') || underlying.includes('insufficient')) {
+    if (path.includes('/submissions')) {
+      return 'Không thể ghi nhận bài nộp (có thể em đã nộp đề này trước đó hoặc phiên đăng nhập đã hết hạn). Hãy tải lại trang.';
+    }
+    if (path.startsWith('teacherAllowlist')) {
+      return 'Chỉ tài khoản Quản trị viên mới có quyền quản lý danh sách Giáo viên.';
+    }
+    if (path.startsWith('keys/') || path.startsWith('exams/')) {
+      return 'Không có quyền lưu hoặc cập nhật đề thi này. Hãy kiểm tra tài khoản Giáo viên đã xác thực, hoặc đăng xuất rồi đăng nhập lại.';
+    }
+    return 'Tài khoản hiện tại không đủ quyền thực hiện thao tác này. Hãy thử đăng xuất và đăng nhập lại.';
+  }
+
+  if (!parsed && rawMessage.trim()) {
+    return rawMessage.trim();
+  }
+  return fallback;
+}
+
 async function testConnection() {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
@@ -134,12 +179,33 @@ export async function logoutUser(): Promise<void> {
   await signOut(auth);
 }
 
-function clampString(val: string, max: number): string {
-  return String(val ?? '').trim().slice(0, max);
+const utf8Encoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+
+export function utf8ByteLength(val: string): number {
+  const str = String(val ?? '');
+  if (utf8Encoder) {
+    return utf8Encoder.encode(str).length;
+  }
+  return unescape(encodeURIComponent(str)).length;
+}
+
+/** Clamp a string so its UTF-8 byte length (used by Firestore Rules string.size()) never exceeds maxBytes. */
+function clampUtf8Bytes(val: string, maxBytes: number): string {
+  const trimmed = String(val ?? '').trim();
+  if (utf8ByteLength(trimmed) <= maxBytes) return trimmed;
+  let bytes = 0;
+  let end = 0;
+  for (const ch of trimmed) {
+    const chBytes = utf8ByteLength(ch);
+    if (bytes + chBytes > maxBytes) break;
+    bytes += chBytes;
+    end += ch.length;
+  }
+  return trimmed.slice(0, end).trim();
 }
 
 export function normalizeEmail(raw: string): string {
-  return String(raw ?? '').trim().toLowerCase().slice(0, FIELD_LIMITS.EMAIL_MAX);
+  return clampUtf8Bytes(String(raw ?? '').toLowerCase(), FIELD_LIMITS.EMAIL_MAX);
 }
 
 export function normalizeVietnamPhone(raw: string): string {
@@ -171,7 +237,7 @@ export async function fetchUserProfile(uid: string): Promise<UserProfile | null>
 
 export async function ensureAdminProfile(user: User): Promise<UserProfile> {
   const email = normalizeEmail(user.email || '');
-  const displayName = clampString(user.displayName || 'Quản trị viên', FIELD_LIMITS.FULLNAME_MAX);
+  const displayName = clampUtf8Bytes(user.displayName || 'Quản trị viên', FIELD_LIMITS.FULLNAME_MAX);
   const userRef = doc(db, 'users', user.uid);
   const path = `users/${user.uid}`;
 
@@ -229,7 +295,7 @@ export async function ensureStudentProfile(user: User): Promise<UserProfile> {
   }
 
   const email = normalizeEmail(user.email || '');
-  const displayName = clampString(user.displayName || 'Học sinh', FIELD_LIMITS.FULLNAME_MAX);
+  const displayName = clampUtf8Bytes(user.displayName || 'Học sinh', FIELD_LIMITS.FULLNAME_MAX);
   const userRef = doc(db, 'users', user.uid);
   const path = `users/${user.uid}`;
 
@@ -294,7 +360,7 @@ export async function activateTeacherWithPhone(
   }
 
   const email = normalizeEmail(user.email || '');
-  const displayName = clampString(user.displayName || 'Giáo viên', FIELD_LIMITS.FULLNAME_MAX);
+  const displayName = clampUtf8Bytes(user.displayName || 'Giáo viên', FIELD_LIMITS.FULLNAME_MAX);
   const userRef = doc(db, 'users', user.uid);
 
   try {
@@ -382,8 +448,8 @@ export async function grantTeacherAccess(input: {
     throw new Error('Số điện thoại giáo viên không hợp lệ (9–11 chữ số, bắt đầu bằng 0).');
   }
 
-  const fullName = clampString(input.fullName || '', FIELD_LIMITS.FULLNAME_MAX);
-  const school = clampString(input.school || '', FIELD_LIMITS.SCHOOL_MAX);
+  const fullName = clampUtf8Bytes(input.fullName || '', FIELD_LIMITS.FULLNAME_MAX);
+  const school = clampUtf8Bytes(input.school || '', FIELD_LIMITS.SCHOOL_MAX);
   const active = input.active !== false;
 
   const ref = doc(db, 'teacherAllowlist', email);
@@ -476,22 +542,29 @@ export async function saveExamToCloud(
     throw new Error('Tài khoản Google chưa xác thực email.');
   }
 
-  const trimmedName = clampString(draft.name, FIELD_LIMITS.NAME_MAX);
+  const trimmedName = clampUtf8Bytes(draft.name, FIELD_LIMITS.NAME_MAX);
   if (trimmedName.length < FIELD_LIMITS.NAME_MIN) {
     throw new Error('Tên kỳ thi không được để trống.');
   }
-  const trimmedSrc = draft.src.slice(0, FIELD_LIMITS.SRC_MAX);
-  if (trimmedSrc.length < FIELD_LIMITS.SRC_MIN) {
+  const rawSrc = String(draft.src ?? '');
+  if (rawSrc.trim().length < FIELD_LIMITS.SRC_MIN) {
     throw new Error('Nội dung đề thi không được để trống.');
   }
+  const srcBytes = utf8ByteLength(rawSrc);
+  if (srcBytes > FIELD_LIMITS.SRC_MAX) {
+    throw new Error(
+      `Nội dung đề thi (${Math.round(srcBytes / 1024)} KB) vượt giới hạn ${Math.round(FIELD_LIMITS.SRC_MAX / 1024)} KB của đám mây (thường do nhiều ảnh độ phân giải cao). Hãy giảm bớt ảnh hoặc xuất file HTML rời.`,
+    );
+  }
+  const trimmedSrc = rawSrc;
   const boundedQs = parsedQuestions.slice(0, FIELD_LIMITS.MAX_QUESTIONS);
   if (boundedQs.length === 0) {
     throw new Error('Đề thi chưa có câu hỏi hợp lệ.');
   }
 
   const minutes = normalizeExamMinutes(draft.minutes);
-  const school = clampString(draft.school, FIELD_LIMITS.SCHOOL_MAX);
-  const cls = clampString(draft.cls, FIELD_LIMITS.CLS_MAX);
+  const school = clampUtf8Bytes(draft.school, FIELD_LIMITS.SCHOOL_MAX);
+  const cls = clampUtf8Bytes(draft.cls, FIELD_LIMITS.CLS_MAX);
 
   let code = draft.code.trim().toLowerCase();
   if (!code || !FIELD_LIMITS.CODE_PATTERN.test(code) || code.length < FIELD_LIMITS.CODE_MIN) {
@@ -502,38 +575,74 @@ export async function saveExamToCloud(
   const keyRef = doc(db, 'keys', code);
   const examRef = doc(db, 'exams', code);
 
-  let existsAlready = false;
+  let keyExists = false;
+  let examExists = false;
+  let needFreshCode = false;
+
   try {
-    const existingSnap = await getDoc(keyRef);
-    if (existingSnap.exists()) {
-      const existingData = existingSnap.data() as Partial<ExamKeyRecord>;
+    const existingKeySnap = await getDoc(keyRef);
+    if (existingKeySnap.exists()) {
+      const existingData = existingKeySnap.data() as Partial<ExamKeyRecord>;
       if (existingData.ownerId && existingData.ownerId !== user.uid) {
-        // Never touch another account's exam code — allocate a fresh unique code
-        code = generateExamCode() + Math.floor(Math.random() * 90 + 10);
-        existsAlready = false;
+        needFreshCode = true;
       } else {
-        existsAlready = true;
+        keyExists = true;
       }
     }
   } catch (error) {
-    // If permission denied on get because someone else owns that random code, regenerate
-    if (error instanceof Error && error.message.toLowerCase().includes('permission')) {
-      code = generateExamCode() + Math.floor(Math.random() * 90 + 10);
-      existsAlready = false;
+    const errMsg = error instanceof Error ? error.message.toLowerCase() : '';
+    const errCode = (error as { code?: string })?.code || '';
+    if (errCode === 'permission-denied' || errMsg.includes('permission') || errMsg.includes('insufficient')) {
+      // Another account may own this code — allocate a fresh unique code
+      needFreshCode = true;
     } else {
       handleFirestoreError(error, OperationType.GET, `keys/${code}`);
     }
   }
 
+  if (!needFreshCode) {
+    try {
+      const existingExamSnap = await getDoc(examRef);
+      if (existingExamSnap.exists()) {
+        const existingExamData = existingExamSnap.data() as Partial<PublishedExam>;
+        if (existingExamData.ownerId && existingExamData.ownerId !== user.uid) {
+          needFreshCode = true;
+        } else {
+          examExists = true;
+        }
+      }
+    } catch {
+      // Ignore transient read error on exams/{code}; treat as not existing if key also didn't exist
+      examExists = keyExists;
+    }
+  }
+
+  if (needFreshCode) {
+    code = generateExamCode() + Math.floor(Math.random() * 90 + 10);
+    keyExists = false;
+    examExists = false;
+  }
+
   const finalKeyRef = doc(db, 'keys', code);
   const finalExamRef = doc(db, 'exams', code);
 
-  const studentQuestions = boundedQs.map(({ type, t, o }) => ({ type, t, o }));
-  const answerKeys = draft.show ? boundedQs.map((q) => q.a) : [];
+  const studentQuestions = boundedQs.map(({ type, t, o }) => ({
+    type: type || 'mc',
+    t: String(t ?? ''),
+    o: Array.isArray(o) ? o.map((opt) => String(opt ?? '')) : [],
+  }));
+  const answerKeys = draft.show ? boundedQs.map((q) => String(q.a ?? '')) : [];
+
+  const publishedPayloadBytes = utf8ByteLength(JSON.stringify({ qs: studentQuestions, ans: answerKeys }));
+  if (publishedPayloadBytes > 880000) {
+    throw new Error(
+      `Dung lượng đề thi xuất bản (${Math.round(publishedPayloadBytes / 1024)} KB) vượt giới hạn lưu trữ đám mây (do ảnh minh họa quá lớn). Hãy nén ảnh hoặc xuất file HTML rời.`,
+    );
+  }
 
   try {
     const batch = writeBatch(db);
-    if (existsAlready) {
+    if (keyExists) {
       batch.update(finalKeyRef, {
         name: trimmedName,
         school,
@@ -542,16 +651,6 @@ export async function saveExamToCloud(
         show: Boolean(draft.show),
         src: trimmedSrc,
         questionCount: boundedQs.length,
-        updatedAt: serverTimestamp(),
-      });
-      batch.update(finalExamRef, {
-        name: trimmedName,
-        school,
-        cls,
-        minutes,
-        show: Boolean(draft.show),
-        qs: studentQuestions,
-        ans: answerKeys,
         updatedAt: serverTimestamp(),
       });
     } else {
@@ -568,6 +667,20 @@ export async function saveExamToCloud(
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+    }
+
+    if (examExists) {
+      batch.update(finalExamRef, {
+        name: trimmedName,
+        school,
+        cls,
+        minutes,
+        show: Boolean(draft.show),
+        qs: studentQuestions,
+        ans: answerKeys,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
       batch.set(finalExamRef, {
         code,
         ownerId: user.uid,
@@ -582,11 +695,12 @@ export async function saveExamToCloud(
         updatedAt: serverTimestamp(),
       });
     }
+
     await batch.commit();
   } catch (error) {
     handleFirestoreError(
       error,
-      existsAlready ? OperationType.UPDATE : OperationType.CREATE,
+      keyExists || examExists ? OperationType.UPDATE : OperationType.CREATE,
       `keys/${code}`,
     );
   }
@@ -678,26 +792,31 @@ export async function submitExamAnswers(
   if (!user) {
     throw new Error('Em hãy đăng nhập Google để nộp bài cho giáo viên.');
   }
-  const cleanName = clampString(studentName, FIELD_LIMITS.STUDENT_NAME_MAX);
+  if (!user.emailVerified) {
+    throw new Error('Tài khoản Google chưa xác thực email.');
+  }
+  const cleanName = clampUtf8Bytes(studentName, FIELD_LIMITS.STUDENT_NAME_MAX);
   if (cleanName.length < FIELD_LIMITS.STUDENT_NAME_MIN) {
     throw new Error('Em hãy nhập họ và tên.');
   }
-  const cleanClass = clampString(studentClass, FIELD_LIMITS.STUDENT_CLASS_MAX);
+  const cleanClass = clampUtf8Bytes(studentClass, FIELD_LIMITS.STUDENT_CLASS_MAX);
   const cleanAnswers = answers
     .slice(0, FIELD_LIMITS.MAX_QUESTIONS)
-    .map((a) => String(a ?? '').slice(0, 120));
+    .map((a) => clampUtf8Bytes(String(a ?? ''), 120));
 
   const subRef = doc(db, 'exams', examCode, 'submissions', user.uid);
   const path = `exams/${examCode}/submissions/${user.uid}`;
 
   let existingSub = false;
-  if (isExamOwnerPreview) {
-    try {
-      const snap = await getDoc(subRef);
-      existingSub = snap.exists();
-    } catch {
-      existingSub = false;
-    }
+  try {
+    const snap = await getDoc(subRef);
+    existingSub = snap.exists();
+  } catch {
+    existingSub = false;
+  }
+
+  if (existingSub && !isExamOwnerPreview) {
+    throw new Error('Em đã nộp bài thi này trước đó rồi. Mỗi tài khoản học sinh chỉ được nộp một lần.');
   }
 
   try {

@@ -78,7 +78,7 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/exams/$(examCode)).data.ownerId == request.auth.uid;
     }
 
-    // --- Validation Blueprints ---
+    // --- Validation Blueprints (UTF-8 byte limits synchronized with firebase-blueprint.json) ---
     function isValidUserProfile(data) {
       return data.keys().hasAll([
           'uid', 'email', 'displayName', 'phone',
@@ -93,7 +93,7 @@ service cloud.firestore {
         && isValidEmail(data.email)
         && request.auth.token.email is string
         && data.email == request.auth.token.email.lower()
-        && data.displayName is string && data.displayName.size() <= 100
+        && data.displayName is string && data.displayName.size() <= 200
         && data.phone is string && (data.phone == '' || isValidPhone(data.phone))
         && data.role is string && data.role in ['student', 'teacher', 'admin']
         && data.verifiedTeacher is bool
@@ -112,8 +112,8 @@ service cloud.firestore {
         ])
         && isValidEmail(data.email)
         && isValidPhone(data.phone)
-        && data.fullName is string && data.fullName.size() <= 100
-        && data.school is string && data.school.size() <= 120
+        && data.fullName is string && data.fullName.size() <= 200
+        && data.school is string && data.school.size() <= 240
         && data.active is bool
         && data.grantedBy is string && data.grantedBy.size() >= 1 && data.grantedBy.size() <= 128
         && data.createdAt is timestamp
@@ -134,12 +134,12 @@ service cloud.firestore {
         && isValidExamCode(data.code)
         && isValidId(data.ownerId)
         && data.ownerId == request.auth.uid
-        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
-        && data.school is string && data.school.size() <= 120
-        && data.cls is string && data.cls.size() <= 60
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 240
+        && data.school is string && data.school.size() <= 240
+        && data.cls is string && data.cls.size() <= 120
         && data.minutes is number && data.minutes >= 0 && data.minutes <= 300
         && data.show is bool
-        && data.src is string && data.src.size() >= 1 && data.src.size() <= 200000
+        && data.src is string && data.src.size() >= 1 && data.src.size() <= 750000
         && data.questionCount is number && data.questionCount >= 1 && data.questionCount <= 120
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -159,9 +159,9 @@ service cloud.firestore {
         && isValidExamCode(data.code)
         && isValidId(data.ownerId)
         && data.ownerId == request.auth.uid
-        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
-        && data.school is string && data.school.size() <= 120
-        && data.cls is string && data.cls.size() <= 60
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 240
+        && data.school is string && data.school.size() <= 240
+        && data.cls is string && data.cls.size() <= 120
         && data.minutes is number && data.minutes >= 0 && data.minutes <= 300
         && data.show is bool
         && data.qs is list && data.qs.size() >= 1 && data.qs.size() <= 120
@@ -185,8 +185,8 @@ service cloud.firestore {
         && isValidExamCode(data.examCode)
         && isValidId(data.studentUid)
         && data.studentUid == request.auth.uid
-        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 100
-        && data.studentClass is string && data.studentClass.size() <= 60
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 200
+        && data.studentClass is string && data.studentClass.size() <= 120
         && data.answers is list && data.answers.size() <= 120
         && (data.answers.size() == 0 || data.answers[0] is string)
         && data.status is string && data.status == 'submitted'
@@ -289,21 +289,24 @@ service cloud.firestore {
 
     // --- Collection: /keys/{examCode} (Private Teacher Exam Keys & Sources) ---
     match /keys/{examCode} {
-      allow get: if isApprovedTeacher()
+      // Allow checking existence of a brand-new examCode (resource == null) while strictly isolating existing keys to ownerId
+      allow get: if isVerifiedUser()
         && isValidExamCode(examCode)
-        && existing().ownerId == request.auth.uid;
+        && isApprovedTeacher()
+        && (resource == null || existing().ownerId == request.auth.uid);
 
       allow list: if isApprovedTeacher()
         && existing().ownerId == request.auth.uid;
 
-      allow create: if isApprovedTeacher()
+      allow create: if isVerifiedUser()
         && isValidExamCode(examCode)
         && isValidExamKey(incoming())
         && incoming().code == examCode
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && isApprovedTeacher();
 
-      allow update: if isApprovedTeacher()
+      allow update: if isVerifiedUser()
         && isValidExamCode(examCode)
         && isValidExamKey(incoming())
         && existing().ownerId == request.auth.uid
@@ -313,11 +316,13 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'name', 'school', 'cls', 'minutes', 'show', 'src', 'questionCount', 'updatedAt'
-        ]);
+        ])
+        && isApprovedTeacher();
 
-      allow delete: if isApprovedTeacher()
+      allow delete: if isVerifiedUser()
         && isValidExamCode(examCode)
-        && existing().ownerId == request.auth.uid;
+        && isApprovedTeacher()
+        && (resource == null || existing().ownerId == request.auth.uid);
     }
 
     // --- Collection: /exams/{examCode} (Published Student Exams) ---
@@ -329,14 +334,15 @@ service cloud.firestore {
       allow list: if isApprovedTeacher()
         && existing().ownerId == request.auth.uid;
 
-      allow create: if isApprovedTeacher()
+      allow create: if isVerifiedUser()
         && isValidExamCode(examCode)
         && isValidPublishedExam(incoming())
         && incoming().code == examCode
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && isApprovedTeacher();
 
-      allow update: if isApprovedTeacher()
+      allow update: if isVerifiedUser()
         && isValidExamCode(examCode)
         && isValidPublishedExam(incoming())
         && existing().ownerId == request.auth.uid
@@ -346,11 +352,13 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'name', 'school', 'cls', 'minutes', 'show', 'qs', 'ans', 'updatedAt'
-        ]);
+        ])
+        && isApprovedTeacher();
 
-      allow delete: if isApprovedTeacher()
+      allow delete: if isVerifiedUser()
         && isValidExamCode(examCode)
-        && existing().ownerId == request.auth.uid;
+        && isApprovedTeacher()
+        && (resource == null || existing().ownerId == request.auth.uid);
 
       // --- Subcollection: /exams/{examCode}/submissions/{studentUid} ---
       match /submissions/{studentUid} {

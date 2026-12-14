@@ -14,6 +14,7 @@ import {
   ensureAdminProfile,
   ensureStudentProfile,
   fetchUserProfile,
+  formatFirestoreErrorForUser,
   isAdminEmail,
   listTeacherExams,
   loginWithGoogle,
@@ -389,7 +390,7 @@ export default function App() {
         setVerifyError(result.message || 'Email hoặc SĐT chưa khớp với danh sách đã cấp quyền.');
       }
     } catch (err) {
-      setVerifyError(err instanceof Error ? err.message : 'Không thể xác thực lúc này.');
+      setVerifyError(formatFirestoreErrorForUser(err, 'Không thể xác thực lúc này.'));
     } finally {
       setAuthBusy(false);
     }
@@ -435,7 +436,7 @@ export default function App() {
       setPendingTeacherVerify(false);
       notify('Đã chuyển sang vai trò Học sinh.');
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Không thể chuyển vai trò.');
+      notify(formatFirestoreErrorForUser(err, 'Không thể chuyển vai trò.'));
     } finally {
       setAuthBusy(false);
     }
@@ -479,7 +480,7 @@ export default function App() {
       notify(`Đã lưu kỳ thi trực tuyến, mã đề: ${saved.code}`);
       return saved;
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Không lưu được kỳ thi.');
+      notify(formatFirestoreErrorForUser(err, 'Không lưu được kỳ thi.'));
       return null;
     } finally {
       setSaving(false);
@@ -496,7 +497,7 @@ export default function App() {
       await refreshCloudExams(user.uid);
       notify(`Đã xóa đề thi mã ${code}.`);
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Không xóa được kỳ thi.');
+      notify(formatFirestoreErrorForUser(err, 'Không xóa được kỳ thi.'));
     }
   };
 
@@ -1161,7 +1162,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-4 left-4 right-4 sm:left-auto sm:right-6 sm:max-w-md z-50 bg-[#f2c14e] text-[#17231e] px-4 py-3 rounded-lg text-sm font-semibold shadow-md"
+          className="fixed bottom-4 left-4 right-4 sm:left-auto sm:right-6 sm:max-w-md z-50 bg-[#f2c14e] text-[#17231e] px-4 py-3 rounded-lg text-sm font-semibold shadow-md break-words"
         >
           {toast}
         </div>

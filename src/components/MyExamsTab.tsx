@@ -36,7 +36,7 @@ import {
   extractUploadedExamFile,
   getBaseWebUrl,
 } from '../lib/webExport';
-import { saveExamToCloud } from '../lib/firebase';
+import { formatFirestoreErrorForUser, saveExamToCloud, utf8ByteLength } from '../lib/firebase';
 
 export type BatchItemStatus =
   | 'queued'
@@ -208,10 +208,11 @@ export function MyExamsTab({
     if (!item.summary || !item.audit || !item.audit.canExport) {
       return null;
     }
-    if (item.summary.latex.length > FIELD_LIMITS.SRC_MAX) {
+    const srcBytes = utf8ByteLength(item.summary.latex);
+    if (srcBytes > FIELD_LIMITS.SRC_MAX) {
       updateQueueItem(item.id, {
         status: 'error',
-        errorMessage: `Nội dung đề vượt quá giới hạn ${FIELD_LIMITS.SRC_MAX.toLocaleString('vi-VN')} ký tự (có thể do ảnh quá lớn).`,
+        errorMessage: `Nội dung đề (${Math.round(srcBytes / 1024)} KB) vượt quá giới hạn ${Math.round(FIELD_LIMITS.SRC_MAX / 1024)} KB (có thể do ảnh quá lớn).`,
       });
       return null;
     }
@@ -237,7 +238,7 @@ export function MyExamsTab({
       });
       return saved;
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Không lưu được đề lên đám mây.';
+      const msg = formatFirestoreErrorForUser(err, 'Không lưu được đề lên đám mây.');
       updateQueueItem(item.id, {
         status: 'error',
         progressLabel: undefined,

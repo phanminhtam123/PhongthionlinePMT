@@ -2,7 +2,11 @@ import { useEffect, useMemo, useState } from 'react';
 import { Download, RefreshCw, Trash2 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type { ExamKeyRecord, SubmissionRecord } from '../types/exam';
-import { deleteSubmission, listExamSubmissions } from '../lib/firebase';
+import {
+  deleteSubmission,
+  formatFirestoreErrorForUser,
+  listExamSubmissions,
+} from '../lib/firebase';
 import { calculateExamScore, gradeQuestionPart, parseLatexExam } from '../lib/mathParser';
 import { triggerFileDownload } from '../lib/webExport';
 
@@ -59,7 +63,7 @@ export function StatsTab({
       const list = await listExamSubmissions(code);
       setSubmissions(list);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Không tải được danh sách bài nộp.');
+      onNotify(formatFirestoreErrorForUser(err, 'Không tải được danh sách bài nộp.'));
     } finally {
       setLoading(false);
     }
@@ -312,10 +316,14 @@ export function StatsTab({
                         <button
                           type="button"
                           onClick={async () => {
-                            await deleteSubmission(activeExam.code, row.studentUid);
-                            setConfirmDeleteUid(null);
-                            onNotify(`Đã xóa bài nộp của ${row.studentName}.`);
-                            loadSubs(activeExam.code);
+                            try {
+                              await deleteSubmission(activeExam.code, row.studentUid);
+                              setConfirmDeleteUid(null);
+                              onNotify(`Đã xóa bài nộp của ${row.studentName}.`);
+                              loadSubs(activeExam.code);
+                            } catch (err) {
+                              onNotify(formatFirestoreErrorForUser(err, 'Không xóa được bài nộp.'));
+                            }
                           }}
                           className="text-xs font-semibold text-[#b42318] dark:text-[#fda29b] hover:underline"
                         >

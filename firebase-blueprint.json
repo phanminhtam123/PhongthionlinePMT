@@ -20,7 +20,7 @@
         "displayName": {
           "type": "string",
           "minLength": 0,
-          "maxLength": 100
+          "maxLength": 200
         },
         "phone": {
           "type": "string",
@@ -75,12 +75,12 @@
         "fullName": {
           "type": "string",
           "minLength": 0,
-          "maxLength": 100
+          "maxLength": 200
         },
         "school": {
           "type": "string",
           "minLength": 0,
-          "maxLength": 120
+          "maxLength": 240
         },
         "active": {
           "type": "boolean"
@@ -130,17 +130,17 @@
         "name": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 120
+          "maxLength": 240
         },
         "school": {
           "type": "string",
           "minLength": 0,
-          "maxLength": 120
+          "maxLength": 240
         },
         "cls": {
           "type": "string",
           "minLength": 0,
-          "maxLength": 60
+          "maxLength": 120
         },
         "minutes": {
           "type": "number",
@@ -152,7 +152,7 @@
         "src": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 200000
+          "maxLength": 750000
         },
         "questionCount": {
           "type": "number"
@@ -200,17 +200,17 @@
         "name": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 120
+          "maxLength": 240
         },
         "school": {
           "type": "string",
           "minLength": 0,
-          "maxLength": 120
+          "maxLength": 240
         },
         "cls": {
           "type": "string",
           "minLength": 0,
-          "maxLength": 60
+          "maxLength": 120
         },
         "minutes": {
           "type": "number",
@@ -270,12 +270,12 @@
         "studentName": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 100
+          "maxLength": 200
         },
         "studentClass": {
           "type": "string",
           "minLength": 0,
-          "maxLength": 60
+          "maxLength": 120
         },
         "answers": {
           "type": "array",

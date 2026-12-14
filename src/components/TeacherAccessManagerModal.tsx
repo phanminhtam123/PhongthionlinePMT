@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { CheckCircle2, Lock, Mail, Phone, Plus, ShieldCheck, Trash2, Unlock, X } from 'lucide-react';
 import type { TeacherAllowlistEntry } from '../types/exam';
 import {
+  formatFirestoreErrorForUser,
   grantTeacherAccess,
   listTeacherAllowlist,
   normalizeVietnamPhone,
@@ -68,7 +69,7 @@ export function TeacherAccessManagerModal({
       await loadList();
       onNotify(`Đã cấp quyền Giáo viên cho ${saved.email} (SĐT: ${saved.phone}).`);
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : 'Không thể cấp quyền Giáo viên.');
+      onNotify(formatFirestoreErrorForUser(err, 'Không thể cấp quyền Giáo viên.'));
     } finally {
       setSaving(false);
     }
