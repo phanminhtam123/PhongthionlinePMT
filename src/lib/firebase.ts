@@ -32,11 +32,15 @@ import firebaseConfig from '../../firebase-applet-config.json';
 import {
   FIELD_LIMITS,
   normalizeExamMinutes,
+  type ClassroomMemberRecord,
+  type ClassroomRecord,
+  type ClassroomStudentSession,
   type ExamDraft,
   type ExamKeyRecord,
   type ParsedQuestion,
   type PublishedExam,
   type StudentRegistrationRecord,
+  type StudentRegistrationSettings,
   type StudentRegistrationStatus,
   type SubmissionRecord,
   type TeacherAllowlistEntry,
@@ -135,6 +139,9 @@ export function formatFirestoreErrorForUser(error: unknown, fallback: string): s
     }
     if (path.startsWith('teacherAllowlist')) {
       return 'Chỉ tài khoản Quản trị viên mới có quyền quản lý danh sách Giáo viên.';
+    }
+    if (path.startsWith('appSettings')) {
+      return 'Chỉ tài khoản Quản trị viên mới có quyền thay đổi cài đặt đăng ký Học sinh.';
     }
     if (path.startsWith('keys/') || path.startsWith('exams/')) {
       return 'Không có quyền lưu hoặc cập nhật đề thi này. Hãy kiểm tra tài khoản Giáo viên đã xác thực, hoặc đăng xuất rồi đăng nhập lại.';
@@ -434,10 +441,7 @@ export async function ensureAdminProfile(user: User): Promise<UserProfile> {
 }
 
 export async function ensureStudentProfile(user: User): Promise<UserProfile> {
-  if (!user.emailVerified) {
-    throw new Error('Tài khoản Google chưa xác thực email.');
-  }
-  if (isAdminEmail(user.email)) {
+  if (user.emailVerified && isAdminEmail(user.email)) {
     return ensureAdminProfile(user);
   }
 
@@ -446,7 +450,9 @@ export async function ensureStudentProfile(user: User): Promise<UserProfile> {
     return existing;
   }
 
-  const email = normalizeEmail(user.email || '');
+  const rawEmail = user.email || user.providerData?.[0]?.email || '';
+  const normalizedEmail = normalizeEmail(rawEmail);
+  const email = FIELD_LIMITS.EMAIL_PATTERN.test(normalizedEmail) ? normalizedEmail : '';
   const displayName = clampUtf8Bytes(user.displayName || 'Học sinh', FIELD_LIMITS.FULLNAME_MAX);
   const userRef = doc(db, 'users', user.uid);
   const path = `users/${user.uid}`;
@@ -673,6 +679,82 @@ export async function revokeTeacherAllowlist(emailRaw: string): Promise<void> {
   }
 }
 
+export const DEFAULT_STUDENT_REG_SETTINGS: StudentRegistrationSettings = {
+  autoApprove: true,
+  registrationOpen: true,
+};
+
+export async function fetchStudentRegistrationSettings(): Promise<StudentRegistrationSettings> {
+  const path = 'appSettings/studentRegistration';
+  try {
+    const snap = await getDoc(doc(db, 'appSettings', 'studentRegistration'));
+    if (!snap.exists()) {
+      return { ...DEFAULT_STUDENT_REG_SETTINGS };
+    }
+    const data = snap.data() as Partial<StudentRegistrationSettings>;
+    return {
+      autoApprove: data.autoApprove !== false,
+      registrationOpen: data.registrationOpen !== false,
+      updatedBy: data.updatedBy,
+      createdAt: data.createdAt ?? null,
+      updatedAt: data.updatedAt ?? null,
+    };
+  } catch (error) {
+    console.warn(`Could not read ${path}, falling back to default settings:`, error);
+    return { ...DEFAULT_STUDENT_REG_SETTINGS };
+  }
+}
+
+export async function updateStudentRegistrationSettings(input: {
+  autoApprove: boolean;
+  registrationOpen: boolean;
+}): Promise<StudentRegistrationSettings> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified || !isAdminEmail(user.email)) {
+    throw new Error('Chỉ quản trị viên mới có quyền thay đổi cài đặt đăng ký Học sinh.');
+  }
+
+  const ref = doc(db, 'appSettings', 'studentRegistration');
+  const path = 'appSettings/studentRegistration';
+  const autoApprove = Boolean(input.autoApprove);
+  const registrationOpen = Boolean(input.registrationOpen);
+
+  let existsAlready = false;
+  try {
+    const snap = await getDoc(ref);
+    existsAlready = snap.exists();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  try {
+    if (existsAlready) {
+      await updateDoc(ref, {
+        autoApprove,
+        registrationOpen,
+        updatedBy: user.uid,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        autoApprove,
+        registrationOpen,
+        updatedBy: user.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, existsAlready ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+
+  return {
+    autoApprove,
+    registrationOpen,
+    updatedBy: user.uid,
+  };
+}
+
 export async function submitStudentRegistration(input: {
   email: string;
   phone: string;
@@ -705,6 +787,14 @@ export async function submitStudentRegistration(input: {
     throw new Error('Vui lòng nhập Tên trường.');
   }
 
+  const settings = await fetchStudentRegistrationSettings();
+  if (!settings.registrationOpen) {
+    throw new Error('Quản trị viên hiện đã khóa chức năng đăng ký tài khoản Học sinh.');
+  }
+
+  const status: StudentRegistrationStatus = settings.autoApprove ? 'approved' : 'pending';
+  const reviewedBy = settings.autoApprove ? 'auto' : '';
+
   const ref = doc(db, 'studentRegistrations', email);
   const path = `studentRegistrations/${email}`;
 
@@ -715,8 +805,8 @@ export async function submitStudentRegistration(input: {
       fullName,
       cls,
       school,
-      status: 'pending',
-      reviewedBy: '',
+      status,
+      reviewedBy,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -724,8 +814,15 @@ export async function submitStudentRegistration(input: {
     const code = (error as { code?: string })?.code || '';
     const msg = error instanceof Error ? error.message.toLowerCase() : '';
     if (code === 'permission-denied' || msg.includes('permission') || msg.includes('insufficient')) {
+      const latest = await fetchStudentRegistrationSettings().catch(() => settings);
+      if (!latest.registrationOpen) {
+        throw new Error('Quản trị viên hiện đã khóa chức năng đăng ký tài khoản Học sinh.');
+      }
+      if (latest.autoApprove !== settings.autoApprove) {
+        throw new Error('Chế độ xác nhận đăng ký vừa được quản trị viên cập nhật. Em hãy bấm đăng ký lại.');
+      }
       throw new Error(
-        'Email này đã gửi đăng ký trước đó rồi. Yêu cầu đang nằm trong trang quản trị chờ duyệt — em hãy chờ quản trị viên duyệt hoặc liên hệ giáo viên.',
+        'Email này đã được đăng ký trước đó rồi. Em có thể đăng nhập bằng tài khoản của mình hoặc liên hệ giáo viên nếu cần hỗ trợ.',
       );
     }
     handleFirestoreError(error, OperationType.CREATE, path);
@@ -737,8 +834,8 @@ export async function submitStudentRegistration(input: {
     fullName,
     cls,
     school,
-    status: 'pending',
-    reviewedBy: '',
+    status,
+    reviewedBy,
   };
 }
 
@@ -808,6 +905,475 @@ export async function deleteStudentRegistration(emailRaw: string): Promise<void>
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
+}
+
+// --- Classrooms (6-character code e.g. CL11A7) & Expanded Student Class Login ---
+
+export function normalizeClassCode(raw: string): string {
+  return String(raw ?? '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, FIELD_LIMITS.CLASS_CODE_LENGTH);
+}
+
+export function generateClassCode(prefixHint?: string): string {
+  const cleanHint = String(prefixHint ?? '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '')
+    .slice(0, 4);
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let out = cleanHint;
+  while (out.length < FIELD_LIMITS.CLASS_CODE_LENGTH) {
+    out += alphabet[Math.floor(Math.random() * alphabet.length)];
+  }
+  return out.slice(0, FIELD_LIMITS.CLASS_CODE_LENGTH);
+}
+
+export async function fetchClassroomByCode(codeRaw: string): Promise<ClassroomRecord | null> {
+  const code = normalizeClassCode(codeRaw);
+  if (!FIELD_LIMITS.CLASS_CODE_PATTERN.test(code)) return null;
+  const path = `classrooms/${code}`;
+  try {
+    const snap = await getDoc(doc(db, 'classrooms', code));
+    if (!snap.exists()) return null;
+    return snap.data() as ClassroomRecord;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function listTeacherClassrooms(ownerId: string): Promise<ClassroomRecord[]> {
+  const currentUser = auth.currentUser;
+  if (!currentUser || !ownerId || currentUser.uid !== ownerId) {
+    return [];
+  }
+  const path = 'classrooms';
+  try {
+    const q = query(collection(db, path), where('ownerId', '==', ownerId), limit(100));
+    const snap = await getDocs(q);
+    const items = snap.docs
+      .map((d) => d.data() as ClassroomRecord)
+      .filter((item) => item.ownerId === ownerId);
+    return items.sort((a, b) => {
+      const ta = a.updatedAt?.toMillis?.() ?? 0;
+      const tb = b.updatedAt?.toMillis?.() ?? 0;
+      return tb - ta;
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function createClassroom(input: {
+  code?: string;
+  name: string;
+  grade?: string;
+  school?: string;
+  description?: string;
+  examCodes?: string[];
+}): Promise<ClassroomRecord> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    throw new Error('Vui lòng đăng nhập tài khoản Giáo viên để tạo lớp học.');
+  }
+
+  const name = clampUtf8Bytes(input.name, FIELD_LIMITS.CLASS_NAME_MAX);
+  if (!name) {
+    throw new Error('Vui lòng nhập Tên lớp học (VD: Lớp 11A7 - Toán).');
+  }
+  const grade = clampUtf8Bytes(input.grade || '', FIELD_LIMITS.CLASS_GRADE_MAX);
+  const school = clampUtf8Bytes(input.school || '', FIELD_LIMITS.SCHOOL_MAX);
+  const description = clampUtf8Bytes(input.description || '', FIELD_LIMITS.CLASS_DESC_MAX);
+  const teacherName = clampUtf8Bytes(user.displayName || user.email || 'Giáo viên', FIELD_LIMITS.FULLNAME_MAX);
+
+  let code = normalizeClassCode(input.code || '');
+  if (input.code && input.code.trim()) {
+    if (!FIELD_LIMITS.CLASS_CODE_PATTERN.test(code)) {
+      throw new Error('Mã lớp phải gồm đúng 6 ký tự chữ in hoa và chữ số (VD: CL11A7).');
+    }
+  } else {
+    code = generateClassCode('CL');
+  }
+
+  const cleanExamCodes = Array.from(
+    new Set(
+      (input.examCodes || [])
+        .map((c) => String(c || '').trim().toLowerCase())
+        .filter((c) => c.length >= FIELD_LIMITS.CODE_MIN && FIELD_LIMITS.CODE_PATTERN.test(c)),
+    ),
+  ).slice(0, FIELD_LIMITS.CLASS_MAX_EXAMS);
+
+  const ref = doc(db, 'classrooms', code);
+  const path = `classrooms/${code}`;
+  try {
+    const existingSnap = await getDoc(ref);
+    if (existingSnap.exists()) {
+      throw new Error(`Mã lớp "${code}" đã được sử dụng. Hãy chọn mã 6 ký tự khác (VD: ${generateClassCode()}).`);
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('đã được sử dụng')) {
+      throw err;
+    }
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+
+  try {
+    await setDoc(ref, {
+      code,
+      ownerId: user.uid,
+      teacherName,
+      name,
+      grade,
+      school,
+      description,
+      examCodes: cleanExamCodes,
+      active: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+
+  return {
+    code,
+    ownerId: user.uid,
+    teacherName,
+    name,
+    grade,
+    school,
+    description,
+    examCodes: cleanExamCodes,
+    active: true,
+  };
+}
+
+export async function updateClassroom(
+  codeRaw: string,
+  patch: {
+    name?: string;
+    grade?: string;
+    school?: string;
+    description?: string;
+    examCodes?: string[];
+    active?: boolean;
+  },
+): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    throw new Error('Vui lòng đăng nhập tài khoản Giáo viên.');
+  }
+  const code = normalizeClassCode(codeRaw);
+  const path = `classrooms/${code}`;
+  const updates: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (patch.name !== undefined) {
+    const name = clampUtf8Bytes(patch.name, FIELD_LIMITS.CLASS_NAME_MAX);
+    if (!name) throw new Error('Tên lớp không được để trống.');
+    updates.name = name;
+  }
+  if (patch.grade !== undefined) {
+    updates.grade = clampUtf8Bytes(patch.grade, FIELD_LIMITS.CLASS_GRADE_MAX);
+  }
+  if (patch.school !== undefined) {
+    updates.school = clampUtf8Bytes(patch.school, FIELD_LIMITS.SCHOOL_MAX);
+  }
+  if (patch.description !== undefined) {
+    updates.description = clampUtf8Bytes(patch.description, FIELD_LIMITS.CLASS_DESC_MAX);
+  }
+  if (patch.examCodes !== undefined) {
+    updates.examCodes = Array.from(
+      new Set(
+        patch.examCodes
+          .map((c) => String(c || '').trim().toLowerCase())
+          .filter((c) => c.length >= FIELD_LIMITS.CODE_MIN && FIELD_LIMITS.CODE_PATTERN.test(c)),
+      ),
+    ).slice(0, FIELD_LIMITS.CLASS_MAX_EXAMS);
+  }
+  if (patch.active !== undefined) {
+    updates.active = Boolean(patch.active);
+  }
+
+  try {
+    await updateDoc(doc(db, 'classrooms', code), updates);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function listClassroomMembers(codeRaw: string): Promise<ClassroomMemberRecord[]> {
+  const code = normalizeClassCode(codeRaw);
+  const path = `classrooms/${code}/members`;
+  try {
+    const q = query(collection(db, 'classrooms', code, 'members'), limit(200));
+    const snap = await getDocs(q);
+    const items = snap.docs.map((d) => d.data() as ClassroomMemberRecord);
+    return items.sort((a, b) => {
+      const ta = a.createdAt?.toMillis?.() ?? 0;
+      const tb = b.createdAt?.toMillis?.() ?? 0;
+      return tb - ta;
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function removeClassroomMember(
+  codeRaw: string,
+  member: Pick<ClassroomMemberRecord, 'authKey' | 'accountHash'>,
+): Promise<void> {
+  const code = normalizeClassCode(codeRaw);
+  const path = `classrooms/${code}/members/${member.authKey}`;
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'classrooms', code, 'members', member.authKey));
+    batch.delete(doc(db, 'classrooms', code, 'salts', member.accountHash));
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function deleteClassroom(codeRaw: string): Promise<void> {
+  const code = normalizeClassCode(codeRaw);
+  const path = `classrooms/${code}`;
+  try {
+    const [membersSnap, saltsSnap] = await Promise.all([
+      getDocs(query(collection(db, 'classrooms', code, 'members'), limit(200))),
+      getDocs(query(collection(db, 'classrooms', code, 'salts'), limit(200))),
+    ]);
+
+    const refs = [...membersSnap.docs.map((d) => d.ref), ...saltsSnap.docs.map((d) => d.ref)];
+    for (let i = 0; i < refs.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const r of refs.slice(i, i + 400)) {
+        batch.delete(r);
+      }
+      await batch.commit();
+    }
+
+    await deleteDoc(doc(db, 'classrooms', code));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+async function callStudentAuthApi<T>(
+  endpoint: string,
+  body: Record<string, unknown>,
+): Promise<T> {
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || 'Không thể kết nối máy chủ xác thực lớp học.');
+  }
+  return data;
+}
+
+export async function registerAndEnterClassroom(input: {
+  classCode: string;
+  accountId: string;
+  fullName: string;
+  phone?: string;
+  email?: string;
+  school?: string;
+  password: string;
+}): Promise<ClassroomStudentSession> {
+  const classCode = normalizeClassCode(input.classCode);
+  if (!FIELD_LIMITS.CLASS_CODE_PATTERN.test(classCode)) {
+    throw new Error('Mã lớp phải gồm đúng 6 ký tự chữ và số (VD: CL11A7).');
+  }
+
+  const fullName = clampUtf8Bytes(input.fullName, FIELD_LIMITS.FULLNAME_MAX);
+  if (!fullName) {
+    throw new Error('Vui lòng nhập Họ và tên của em.');
+  }
+
+  const rawAccount = String(input.accountId || '').trim();
+  if (rawAccount.length < FIELD_LIMITS.ACCOUNT_ID_MIN) {
+    throw new Error('Vui lòng nhập SĐT, Email hoặc tên đăng nhập (tối thiểu 3 ký tự).');
+  }
+
+  if (input.password.length < FIELD_LIMITS.PASSWORD_MIN) {
+    throw new Error(`Mật khẩu phải có ít nhất ${FIELD_LIMITS.PASSWORD_MIN} ký tự.`);
+  }
+
+  const classroom = await fetchClassroomByCode(classCode);
+  if (!classroom) {
+    throw new Error(`Không tìm thấy lớp học với mã "${classCode}". Em hãy kiểm tra lại mã lớp 6 ký tự từ giáo viên.`);
+  }
+  if (!classroom.active) {
+    throw new Error(`Lớp "${classroom.name}" (${classCode}) hiện đang tạm khóa nhận học sinh mới.`);
+  }
+
+  const prepared = await callStudentAuthApi<{
+    classCode: string;
+    accountId: string;
+    accountHash: string;
+    salt: string;
+    authKey: string;
+    sessionToken: string;
+  }>('/api/student-auth/prepare-register', {
+    classCode,
+    accountId: rawAccount,
+    password: input.password,
+  });
+
+  const saltRef = doc(db, 'classrooms', classCode, 'salts', prepared.accountHash);
+  const existingSalt = await getDoc(saltRef);
+  if (existingSalt.exists()) {
+    throw new Error(
+      `Tài khoản "${prepared.accountId}" đã tham gia lớp ${classCode} trước đó. Em hãy chuyển sang mục "Đã có tài khoản" và nhập mật khẩu để vào lớp.`,
+    );
+  }
+
+  const normalizedPhone = input.phone?.trim()
+    ? normalizeVietnamPhone(input.phone)
+    : /^0[0-9]{8,10}$/.test(prepared.accountId)
+      ? prepared.accountId
+      : '';
+  const normalizedEmail = input.email?.trim()
+    ? normalizeEmail(input.email)
+    : prepared.accountId.includes('@')
+      ? normalizeEmail(prepared.accountId)
+      : '';
+  const school = clampUtf8Bytes(input.school || classroom.school || '', FIELD_LIMITS.SCHOOL_MAX);
+
+  const memberRef = doc(db, 'classrooms', classCode, 'members', prepared.authKey);
+  try {
+    const batch = writeBatch(db);
+    batch.set(saltRef, {
+      classCode,
+      accountHash: prepared.accountHash,
+      salt: prepared.salt,
+      createdAt: serverTimestamp(),
+    });
+    batch.set(memberRef, {
+      classCode,
+      authKey: prepared.authKey,
+      accountHash: prepared.accountHash,
+      accountId: clampUtf8Bytes(prepared.accountId, FIELD_LIMITS.ACCOUNT_ID_MAX),
+      fullName,
+      phone: clampUtf8Bytes(normalizedPhone, 20),
+      email: clampUtf8Bytes(normalizedEmail, FIELD_LIMITS.EMAIL_MAX),
+      school,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `classrooms/${classCode}/members/${prepared.authKey}`);
+  }
+
+  return {
+    classroom,
+    member: {
+      classCode,
+      authKey: prepared.authKey,
+      accountHash: prepared.accountHash,
+      accountId: prepared.accountId,
+      fullName,
+      phone: normalizedPhone,
+      email: normalizedEmail,
+      school,
+    },
+    sessionToken: prepared.sessionToken,
+  };
+}
+
+export async function loginToClassroom(input: {
+  classCode: string;
+  accountId: string;
+  password: string;
+}): Promise<ClassroomStudentSession> {
+  const classCode = normalizeClassCode(input.classCode);
+  if (!FIELD_LIMITS.CLASS_CODE_PATTERN.test(classCode)) {
+    throw new Error('Mã lớp phải gồm đúng 6 ký tự chữ và số (VD: CL11A7).');
+  }
+  const rawAccount = String(input.accountId || '').trim();
+  if (rawAccount.length < FIELD_LIMITS.ACCOUNT_ID_MIN) {
+    throw new Error('Vui lòng nhập SĐT, Email hoặc tên đăng nhập đã tạo trong lớp.');
+  }
+  if (!input.password) {
+    throw new Error('Vui lòng nhập mật khẩu của em.');
+  }
+
+  const classroom = await fetchClassroomByCode(classCode);
+  if (!classroom) {
+    throw new Error(`Không tìm thấy lớp học với mã "${classCode}". Em hãy kiểm tra lại mã lớp 6 ký tự từ giáo viên.`);
+  }
+  if (!classroom.active) {
+    throw new Error(`Lớp "${classroom.name}" (${classCode}) hiện đang tạm khóa.`);
+  }
+
+  const { accountHash } = await callStudentAuthApi<{
+    classCode: string;
+    accountId: string;
+    accountHash: string;
+  }>('/api/student-auth/account-hash', {
+    classCode,
+    accountId: rawAccount,
+  });
+
+  const saltSnap = await getDoc(doc(db, 'classrooms', classCode, 'salts', accountHash));
+  if (!saltSnap.exists()) {
+    throw new Error(
+      `Tài khoản này chưa đăng ký trong lớp ${classCode}. Nếu đây là lần đầu vào lớp, hãy chọn "Lần đầu vào lớp" để tạo thông tin & mật khẩu.`,
+    );
+  }
+  const saltData = saltSnap.data() as { salt?: string };
+  if (!saltData?.salt) {
+    throw new Error('Dữ liệu xác thực lớp học không hợp lệ. Hãy liên hệ giáo viên.');
+  }
+
+  const derived = await callStudentAuthApi<{
+    classCode: string;
+    accountId: string;
+    accountHash: string;
+    authKey: string;
+    sessionToken: string;
+  }>('/api/student-auth/derive-login', {
+    classCode,
+    accountId: rawAccount,
+    password: input.password,
+    salt: saltData.salt,
+  });
+
+  const memberSnap = await getDoc(doc(db, 'classrooms', classCode, 'members', derived.authKey));
+  if (!memberSnap.exists()) {
+    throw new Error(
+      'Mật khẩu không đúng. Em hãy kiểm tra lại mật khẩu (hoặc nhờ giáo viên xóa tài khoản cũ trong lớp để đặt lại).',
+    );
+  }
+
+  return {
+    classroom,
+    member: memberSnap.data() as ClassroomMemberRecord,
+    sessionToken: derived.sessionToken,
+  };
+}
+
+export async function fetchClassroomAssignedExams(examCodes: string[]): Promise<PublishedExam[]> {
+  if (!Array.isArray(examCodes) || examCodes.length === 0) return [];
+  const uniqueCodes = Array.from(new Set(examCodes.map((c) => c.trim().toLowerCase()).filter(Boolean))).slice(
+    0,
+    FIELD_LIMITS.CLASS_MAX_EXAMS,
+  );
+  const results = await Promise.all(
+    uniqueCodes.map(async (code) => {
+      try {
+        return await fetchPublishedExam(code);
+      } catch {
+        return null;
+      }
+    }),
+  );
+  return results.filter((e): e is PublishedExam => Boolean(e));
 }
 
 function generateExamCode(): string {
@@ -1076,25 +1642,31 @@ export async function submitExamAnswers(
   studentClass: string,
   answers: string[],
   isExamOwnerPreview: boolean,
+  classroomSession?: ClassroomStudentSession | null,
 ): Promise<SubmissionRecord> {
   const user = auth.currentUser;
-  if (!user) {
-    throw new Error('Em hãy đăng nhập Google để nộp bài cho giáo viên.');
+  const useClassSession = !user && Boolean(classroomSession?.member?.authKey);
+  if (!user && !useClassSession) {
+    throw new Error('Em hãy đăng nhập Google hoặc vào lớp bằng mã lớp để nộp bài cho giáo viên.');
   }
-  if (!user.emailVerified) {
-    throw new Error('Tài khoản Google chưa xác thực email.');
-  }
+
+  const studentUid = user ? user.uid : classroomSession!.member.authKey;
+  const classCode = user ? '' : classroomSession!.classroom.code;
+
   const cleanName = clampUtf8Bytes(studentName, FIELD_LIMITS.STUDENT_NAME_MAX);
   if (cleanName.length < FIELD_LIMITS.STUDENT_NAME_MIN) {
     throw new Error('Em hãy nhập họ và tên.');
   }
-  const cleanClass = clampUtf8Bytes(studentClass, FIELD_LIMITS.STUDENT_CLASS_MAX);
+  const cleanClass = clampUtf8Bytes(
+    studentClass || (useClassSession ? classroomSession!.classroom.name : ''),
+    FIELD_LIMITS.STUDENT_CLASS_MAX,
+  );
   const cleanAnswers = answers
     .slice(0, FIELD_LIMITS.MAX_QUESTIONS)
     .map((a) => clampUtf8Bytes(String(a ?? ''), 120));
 
-  const subRef = doc(db, 'exams', examCode, 'submissions', user.uid);
-  const path = `exams/${examCode}/submissions/${user.uid}`;
+  const subRef = doc(db, 'exams', examCode, 'submissions', studentUid);
+  const path = `exams/${examCode}/submissions/${studentUid}`;
 
   let existingSub = false;
   try {
@@ -1109,7 +1681,7 @@ export async function submitExamAnswers(
   }
 
   try {
-    if (existingSub && isExamOwnerPreview) {
+    if (existingSub && isExamOwnerPreview && user) {
       await updateDoc(subRef, {
         studentName: cleanName,
         studentClass: cleanClass,
@@ -1119,9 +1691,10 @@ export async function submitExamAnswers(
     } else {
       await setDoc(subRef, {
         examCode,
-        studentUid: user.uid,
+        studentUid,
         studentName: cleanName,
         studentClass: cleanClass,
+        classCode,
         answers: cleanAnswers,
         status: 'submitted',
         submittedAt: serverTimestamp(),
@@ -1136,11 +1709,12 @@ export async function submitExamAnswers(
   }
 
   return {
-    id: user.uid,
+    id: studentUid,
     examCode,
-    studentUid: user.uid,
+    studentUid,
     studentName: cleanName,
     studentClass: cleanClass,
+    classCode,
     answers: cleanAnswers,
     status: 'submitted',
   };

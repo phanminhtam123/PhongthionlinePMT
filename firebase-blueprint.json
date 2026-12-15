@@ -277,6 +277,12 @@
           "minLength": 0,
           "maxLength": 120
         },
+        "classCode": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 6,
+          "pattern": "^(|[A-Z0-9]{6})$"
+        },
         "answers": {
           "type": "array",
           "description": "Student answers array matching question indices (max 120)."
@@ -295,6 +301,7 @@
         "studentUid",
         "studentName",
         "studentClass",
+        "classCode",
         "answers",
         "status",
         "submittedAt"
@@ -302,7 +309,7 @@
     },
     "StudentRegistration": {
       "title": "StudentRegistration",
-      "description": "Student account registration request containing email, phone, full name, class, and school submitted for admin approval.",
+      "description": "Student account registration containing email, phone, full name, class, and school; auto-approved by default while registration is open, or queued for manual admin review.",
       "type": "object",
       "properties": {
         "email": {
@@ -361,6 +368,217 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "StudentRegistrationSettings": {
+      "title": "StudentRegistrationSettings",
+      "description": "Admin-managed settings controlling whether student registration is open and auto-approved by default until locked.",
+      "type": "object",
+      "properties": {
+        "autoApprove": {
+          "type": "boolean"
+        },
+        "registrationOpen": {
+          "type": "boolean"
+        },
+        "updatedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "autoApprove",
+        "registrationOpen",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Classroom": {
+      "title": "Classroom",
+      "description": "Teacher-created classroom identified by an exact 6-character uppercase alphanumeric code (e.g., CL11A7).",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[A-Z0-9]{6}$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "teacherName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "grade": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 60
+        },
+        "school": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "description": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "examCodes": {
+          "type": "array",
+          "description": "Assigned exam codes for students in this class (max 50)."
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "code",
+        "ownerId",
+        "teacherName",
+        "name",
+        "grade",
+        "school",
+        "description",
+        "examCodes",
+        "active",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ClassroomSalt": {
+      "title": "ClassroomSalt",
+      "description": "Non-PII per-student cryptographic salt record keyed by SHA-256 hash of classCode and accountId for server-side scrypt password verification.",
+      "type": "object",
+      "properties": {
+        "classCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[A-Z0-9]{6}$"
+        },
+        "accountHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "salt": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{32,64}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "classCode",
+        "accountHash",
+        "salt",
+        "createdAt"
+      ]
+    },
+    "ClassroomMember": {
+      "title": "ClassroomMember",
+      "description": "Student member profile inside a classroom, keyed by a server-derived 256-bit scrypt authKey so only the password holder or class teacher can read it.",
+      "type": "object",
+      "properties": {
+        "classCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[A-Z0-9]{6}$"
+        },
+        "authKey": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "accountHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "accountId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 20
+        },
+        "email": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "school": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "classCode",
+        "authKey",
+        "accountHash",
+        "accountId",
+        "fullName",
+        "phone",
+        "email",
+        "school",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -374,7 +592,23 @@
     },
     "/studentRegistrations/{emailKey}": {
       "schema": { "$ref": "#/entities/StudentRegistration" },
-      "description": "Student account registration requests submitted for admin review; readable only by admin or the matching verified student email."
+      "description": "Student account registrations (auto-approved by default while open, or pending admin review); readable only by admin or the matching verified student email."
+    },
+    "/appSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/StudentRegistrationSettings" },
+      "description": "Non-PII application settings (specifically studentRegistration) controlling default auto-approval and admin lock state."
+    },
+    "/classrooms/{classCode}": {
+      "schema": { "$ref": "#/entities/Classroom" },
+      "description": "Teacher-created classrooms identified by exact 6-character code (e.g., CL11A7), readable by exact code and managed strictly by owning teacher."
+    },
+    "/classrooms/{classCode}/salts/{accountHash}": {
+      "schema": { "$ref": "#/entities/ClassroomSalt" },
+      "description": "Non-PII cryptographic salts for classroom student accounts; immutable once created and removable by owning teacher."
+    },
+    "/classrooms/{classCode}/members/{authKey}": {
+      "schema": { "$ref": "#/entities/ClassroomMember" },
+      "description": "Classroom student profiles keyed by server-derived 256-bit scrypt authKey; listable strictly by owning teacher."
     },
     "/keys/{examCode}": {
       "schema": { "$ref": "#/entities/ExamKey" },
@@ -386,7 +620,7 @@
     },
     "/exams/{examCode}/submissions/{studentUid}": {
       "schema": { "$ref": "#/entities/Submission" },
-      "description": "Student submissions for an exam, readable by the submitting student or the exam owner."
+      "description": "Student submissions for an exam (from Google-signed-in students or verified classroom members), readable by the submitting student or the exam owner."
     }
   }
 }

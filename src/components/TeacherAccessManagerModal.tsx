@@ -17,11 +17,14 @@ import {
 } from 'lucide-react';
 import type {
   StudentRegistrationRecord,
+  StudentRegistrationSettings,
   StudentRegistrationStatus,
   TeacherAllowlistEntry,
 } from '../types/exam';
 import {
+  DEFAULT_STUDENT_REG_SETTINGS,
   deleteStudentRegistration,
+  fetchStudentRegistrationSettings,
   formatFirestoreErrorForUser,
   grantTeacherAccess,
   listStudentRegistrations,
@@ -30,6 +33,7 @@ import {
   reviewStudentRegistration,
   revokeTeacherAllowlist,
   toggleTeacherAllowlistActive,
+  updateStudentRegistrationSettings,
 } from '../lib/firebase';
 
 interface TeacherAccessManagerModalProps {
@@ -60,12 +64,14 @@ export function TeacherAccessManagerModal({
   const [school, setSchool] = useState('');
   const [confirmDeleteEmail, setConfirmDeleteEmail] = useState<string | null>(null);
 
-  // Student registration approval state
+  // Student registration approval & settings state
   const [students, setStudents] = useState<StudentRegistrationRecord[]>([]);
   const [loadingStudents, setLoadingStudents] = useState(false);
   const [studentFilter, setStudentFilter] = useState<StudentFilter>('all');
   const [busyStudentEmail, setBusyStudentEmail] = useState<string | null>(null);
   const [confirmDeleteStudentEmail, setConfirmDeleteStudentEmail] = useState<string | null>(null);
+  const [regSettings, setRegSettings] = useState<StudentRegistrationSettings>(DEFAULT_STUDENT_REG_SETTINGS);
+  const [savingSettings, setSavingSettings] = useState(false);
 
   const loadTeachers = useCallback(async () => {
     setLoadingTeachers(true);
@@ -95,18 +101,28 @@ export function TeacherAccessManagerModal({
     }
   }, [onNotify, onPendingStudentCountChange]);
 
+  const loadRegSettings = useCallback(async () => {
+    try {
+      const settings = await fetchStudentRegistrationSettings();
+      setRegSettings(settings);
+    } catch {
+      // Keep current/default settings on transient error
+    }
+  }, []);
+
   useEffect(() => {
     if (open) {
       setConfirmDeleteEmail(null);
       setConfirmDeleteStudentEmail(null);
       loadTeachers();
+      loadRegSettings();
       loadStudents().then((pending) => {
         if (pending > 0) {
           setActiveTab('students');
         }
       });
     }
-  }, [open, loadTeachers, loadStudents]);
+  }, [open, loadTeachers, loadStudents, loadRegSettings]);
 
   const pendingStudentCount = useMemo(
     () => students.filter((s) => s.status === 'pending').length,
@@ -197,6 +213,35 @@ export function TeacherAccessManagerModal({
     }
   };
 
+  const handleUpdateRegSettings = async (patch: Partial<Pick<StudentRegistrationSettings, 'autoApprove' | 'registrationOpen'>>) => {
+    const next = {
+      autoApprove: patch.autoApprove ?? regSettings.autoApprove,
+      registrationOpen: patch.registrationOpen ?? regSettings.registrationOpen,
+    };
+    setSavingSettings(true);
+    try {
+      const saved = await updateStudentRegistrationSettings(next);
+      setRegSettings(saved);
+      if (patch.registrationOpen !== undefined) {
+        onNotify(
+          saved.registrationOpen
+            ? 'Đã mở lại chức năng đăng ký tài khoản Học sinh.'
+            : 'Đã khóa chức năng đăng ký tài khoản Học sinh.',
+        );
+      } else if (patch.autoApprove !== undefined) {
+        onNotify(
+          saved.autoApprove
+            ? 'Đã bật chế độ xác nhận tự động khi Học sinh đăng ký.'
+            : 'Đã chuyển sang chế độ Quản trị duyệt thủ công.',
+        );
+      }
+    } catch (err) {
+      onNotify(formatFirestoreErrorForUser(err, 'Không cập nhật được cài đặt đăng ký Học sinh.'));
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
   const handleDeleteStudent = async (targetEmail: string) => {
     setBusyStudentEmail(targetEmail);
     try {
@@ -279,6 +324,92 @@ export function TeacherAccessManagerModal({
         <div className="p-6 overflow-y-auto space-y-6">
           {activeTab === 'students' ? (
             <div className="space-y-4">
+              {/* Student Registration Mode & Lock Settings */}
+              <div className="bg-[#f8faf9] dark:bg-[#111916] border border-[#dde6e1] dark:border-[#24322b] rounded-xl p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-sm font-bold text-[#17231e] dark:text-[#e6eee9]">
+                        Cài đặt đăng ký Học sinh
+                      </h3>
+                      {regSettings.registrationOpen ? (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#14503c] dark:text-[#8fd3b6]">
+                          <Unlock className="w-3 h-3" />
+                          Đang mở đăng ký
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-red-600 dark:text-red-400">
+                          <Lock className="w-3 h-3" />
+                          Đã khóa đăng ký
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-[#546960] dark:text-[#98aea3]">
+                      {!regSettings.registrationOpen
+                        ? 'Học sinh hiện không thể đăng ký tài khoản mới cho đến khi bạn mở khóa lại.'
+                        : regSettings.autoApprove
+                          ? 'Mặc định xác nhận tự động ngay khi Học sinh đăng ký cho đến khi bạn bấm Khóa đăng ký.'
+                          : 'Học sinh đăng ký mới sẽ ở trạng thái Chờ duyệt để quản trị viên duyệt thủ công.'}
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={savingSettings}
+                    onClick={() => handleUpdateRegSettings({ registrationOpen: !regSettings.registrationOpen })}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold transition-colors disabled:opacity-60 cursor-pointer shrink-0 ${
+                      regSettings.registrationOpen
+                        ? 'bg-red-600 hover:bg-red-700 text-white'
+                        : 'bg-[#14503c] hover:bg-[#104130] text-white'
+                    }`}
+                  >
+                    {regSettings.registrationOpen ? (
+                      <>
+                        <Lock className="w-3.5 h-3.5" />
+                        <span>Khóa đăng ký</span>
+                      </>
+                    ) : (
+                      <>
+                        <Unlock className="w-3.5 h-3.5" />
+                        <span>Mở lại đăng ký</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                <div className="pt-2.5 border-t border-[#dde6e1] dark:border-[#24322b] flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#546960] dark:text-[#98aea3]">
+                    Chế độ xác nhận khi mở đăng ký:
+                  </span>
+                  <div className="inline-flex rounded-lg border border-[#ccd8d2] dark:border-[#2c3d35] bg-white dark:bg-[#17211d] p-0.5 text-xs font-bold">
+                    <button
+                      type="button"
+                      disabled={savingSettings}
+                      onClick={() => handleUpdateRegSettings({ autoApprove: true })}
+                      className={`px-3 py-1.5 rounded-md transition-colors cursor-pointer ${
+                        regSettings.autoApprove
+                          ? 'bg-[#14503c] text-white'
+                          : 'text-[#546960] dark:text-[#98aea3] hover:text-[#17231e] dark:hover:text-white'
+                      }`}
+                    >
+                      Xác nhận tự động (Mặc định)
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingSettings}
+                      onClick={() => handleUpdateRegSettings({ autoApprove: false })}
+                      className={`px-3 py-1.5 rounded-md transition-colors cursor-pointer ${
+                        !regSettings.autoApprove
+                          ? 'bg-[#14503c] text-white'
+                          : 'text-[#546960] dark:text-[#98aea3] hover:text-[#17231e] dark:hover:text-white'
+                      }`}
+                    >
+                      Duyệt thủ công
+                    </button>
+                  </div>
+                </div>
+              </div>
+
               {/* Filter Bar */}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -352,7 +483,7 @@ export function TeacherAccessManagerModal({
                             {st.status === 'approved' && (
                               <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#14503c] dark:text-[#8fd3b6]">
                                 <CheckCircle2 className="w-3 h-3" />
-                                Đã duyệt
+                                {st.reviewedBy === 'auto' ? 'Tự động xác nhận' : 'Đã duyệt'}
                               </span>
                             )}
                             {st.status === 'rejected' && (

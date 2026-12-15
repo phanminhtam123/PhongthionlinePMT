@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'crypto';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -9,6 +10,123 @@ const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
+
+// Ephemeral/env HMAC secret for student classroom Bearer sessions (never hardcoded, never stored on client disk)
+const STUDENT_SESSION_SECRET =
+  process.env.STUDENT_SESSION_SECRET && process.env.STUDENT_SESSION_SECRET.length >= 16
+    ? process.env.STUDENT_SESSION_SECRET
+    : crypto.randomBytes(32).toString('hex');
+
+const CLASS_CODE_REGEX = /^[A-Z0-9]{6}$/;
+const SALT_HEX_REGEX = /^[a-f0-9]{32,64}$/;
+
+const authRateBuckets = new Map<string, { count: number; resetAt: number }>();
+const AUTH_RATE_WINDOW_MS = 5 * 60 * 1000;
+const AUTH_RATE_MAX_REQUESTS = 40;
+
+function checkStudentAuthRateLimit(ipKey: string): boolean {
+  const now = Date.now();
+  const bucket = authRateBuckets.get(ipKey);
+  if (!bucket || now > bucket.resetAt) {
+    authRateBuckets.set(ipKey, { count: 1, resetAt: now + AUTH_RATE_WINDOW_MS });
+    return true;
+  }
+  if (bucket.count >= AUTH_RATE_MAX_REQUESTS) {
+    return false;
+  }
+  bucket.count += 1;
+  return true;
+}
+
+function normalizeStudentAccountId(raw: string): string {
+  const trimmed = String(raw ?? '').trim().toLowerCase();
+  if (!trimmed) return '';
+  if (trimmed.includes('@')) {
+    return trimmed.replace(/\s+/g, '').slice(0, 120);
+  }
+  const compact = trimmed.replace(/\s+/g, '');
+  if (/^\+?84[0-9]{8,10}$/.test(compact)) {
+    return ('0' + compact.replace(/^\+?84/, '')).slice(0, 11);
+  }
+  return compact.slice(0, 120);
+}
+
+function computeClassroomAccountHash(classCode: string, normalizedAccountId: string): string {
+  return crypto.createHash('sha256').update(`${classCode}:${normalizedAccountId}`).digest('hex');
+}
+
+function deriveClassroomAuthKey(password: string, salt: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(password, salt, 64, { N: 16384, r: 8, p: 1 }, (err, derivedKey) => {
+      if (err) {
+        reject(err);
+        return;
+      }
+      const authKey = crypto.createHash('sha256').update(derivedKey).digest('hex');
+      resolve(authKey);
+    });
+  });
+}
+
+function signStudentSessionToken(payload: {
+  classCode: string;
+  authKey: string;
+  accountHash: string;
+  exp: number;
+}): string {
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', STUDENT_SESSION_SECRET)
+    .update(encoded)
+    .digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+function verifyStudentSessionToken(
+  token: string,
+): { classCode: string; authKey: string; accountHash: string; exp: number } | null {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [encoded, providedSig] = parts;
+  if (!encoded || !providedSig) return null;
+  const expectedSig = crypto
+    .createHmac('sha256', STUDENT_SESSION_SECRET)
+    .update(encoded)
+    .digest('base64url');
+  const bufA = Buffer.from(providedSig, 'utf8');
+  const bufB = Buffer.from(expectedSig, 'utf8');
+  if (bufA.length !== bufB.length || !crypto.timingSafeEqual(bufA, bufB)) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as {
+      classCode?: string;
+      authKey?: string;
+      accountHash?: string;
+      exp?: number;
+    };
+    if (
+      typeof parsed.classCode === 'string' &&
+      CLASS_CODE_REGEX.test(parsed.classCode) &&
+      typeof parsed.authKey === 'string' &&
+      /^[a-f0-9]{64}$/.test(parsed.authKey) &&
+      typeof parsed.accountHash === 'string' &&
+      /^[a-f0-9]{64}$/.test(parsed.accountHash) &&
+      typeof parsed.exp === 'number' &&
+      Date.now() < parsed.exp
+    ) {
+      return {
+        classCode: parsed.classCode,
+        authKey: parsed.authKey,
+        accountHash: parsed.accountHash,
+        exp: parsed.exp,
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
 
 function createGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
@@ -199,6 +317,139 @@ async function startServer() {
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, hasGeminiKey: Boolean(process.env.GEMINI_API_KEY) });
+  });
+
+  // Student Classroom Password Auth (server-side scrypt + HMAC Bearer session)
+  app.post('/api/student-auth/account-hash', (req, res) => {
+    const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').split(',')[0].trim();
+    if (!checkStudentAuthRateLimit(ip)) {
+      res.status(429).json({ error: 'Thao tác quá nhanh. Vui lòng đợi vài phút rồi thử lại.' });
+      return;
+    }
+    const { classCode: rawCode, accountId: rawAccount } = (req.body || {}) as {
+      classCode?: unknown;
+      accountId?: unknown;
+    };
+    if (typeof rawCode !== 'string' || typeof rawAccount !== 'string') {
+      res.status(400).json({ error: 'Thiếu mã lớp hoặc tài khoản học sinh.' });
+      return;
+    }
+    const classCode = rawCode.trim().toUpperCase();
+    const accountId = normalizeStudentAccountId(rawAccount);
+    if (!CLASS_CODE_REGEX.test(classCode)) {
+      res.status(400).json({ error: 'Mã lớp phải gồm đúng 6 ký tự chữ và số (VD: CL11A7).' });
+      return;
+    }
+    if (accountId.length < 3 || accountId.length > 120) {
+      res.status(400).json({ error: 'Tài khoản (SĐT, Email hoặc tên đăng nhập) phải từ 3 ký tự trở lên.' });
+      return;
+    }
+    const accountHash = computeClassroomAccountHash(classCode, accountId);
+    res.json({ classCode, accountId, accountHash });
+  });
+
+  app.post('/api/student-auth/prepare-register', async (req, res) => {
+    const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').split(',')[0].trim();
+    if (!checkStudentAuthRateLimit(ip)) {
+      res.status(429).json({ error: 'Thao tác quá nhanh. Vui lòng đợi vài phút rồi thử lại.' });
+      return;
+    }
+    try {
+      const { classCode: rawCode, accountId: rawAccount, password } = (req.body || {}) as {
+        classCode?: unknown;
+        accountId?: unknown;
+        password?: unknown;
+      };
+      if (typeof rawCode !== 'string' || typeof rawAccount !== 'string' || typeof password !== 'string') {
+        res.status(400).json({ error: 'Vui lòng nhập đầy đủ mã lớp, tài khoản và mật khẩu.' });
+        return;
+      }
+      const classCode = rawCode.trim().toUpperCase();
+      const accountId = normalizeStudentAccountId(rawAccount);
+      if (!CLASS_CODE_REGEX.test(classCode)) {
+        res.status(400).json({ error: 'Mã lớp phải gồm đúng 6 ký tự chữ và số (VD: CL11A7).' });
+        return;
+      }
+      if (accountId.length < 3 || accountId.length > 120) {
+        res.status(400).json({ error: 'Tài khoản (SĐT, Email hoặc tên đăng nhập) phải từ 3 ký tự trở lên.' });
+        return;
+      }
+      if (password.length < 6 || password.length > 128) {
+        res.status(400).json({ error: 'Mật khẩu phải có từ 6 đến 128 ký tự.' });
+        return;
+      }
+      const salt = crypto.randomBytes(16).toString('hex');
+      const accountHash = computeClassroomAccountHash(classCode, accountId);
+      const authKey = await deriveClassroomAuthKey(password, salt);
+      const sessionToken = signStudentSessionToken({
+        classCode,
+        authKey,
+        accountHash,
+        exp: Date.now() + 24 * 60 * 60 * 1000,
+      });
+      res.json({ classCode, accountId, accountHash, salt, authKey, sessionToken });
+    } catch (err) {
+      console.error('[student-auth/prepare-register]', err);
+      res.status(500).json({ error: 'Không thể mã hóa mật khẩu học sinh lúc này.' });
+    }
+  });
+
+  app.post('/api/student-auth/derive-login', async (req, res) => {
+    const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').split(',')[0].trim();
+    if (!checkStudentAuthRateLimit(ip)) {
+      res.status(429).json({ error: 'Thử đăng nhập quá nhiều lần. Vui lòng đợi vài phút rồi thử lại.' });
+      return;
+    }
+    try {
+      const { classCode: rawCode, accountId: rawAccount, password, salt } = (req.body || {}) as {
+        classCode?: unknown;
+        accountId?: unknown;
+        password?: unknown;
+        salt?: unknown;
+      };
+      if (
+        typeof rawCode !== 'string' ||
+        typeof rawAccount !== 'string' ||
+        typeof password !== 'string' ||
+        typeof salt !== 'string'
+      ) {
+        res.status(400).json({ error: 'Thiếu thông tin xác thực lớp học.' });
+        return;
+      }
+      const classCode = rawCode.trim().toUpperCase();
+      const accountId = normalizeStudentAccountId(rawAccount);
+      if (!CLASS_CODE_REGEX.test(classCode) || accountId.length < 3 || !SALT_HEX_REGEX.test(salt)) {
+        res.status(400).json({ error: 'Thông tin mã lớp hoặc tài khoản không hợp lệ.' });
+        return;
+      }
+      if (password.length < 1 || password.length > 128) {
+        res.status(400).json({ error: 'Vui lòng nhập mật khẩu.' });
+        return;
+      }
+      const accountHash = computeClassroomAccountHash(classCode, accountId);
+      const authKey = await deriveClassroomAuthKey(password, salt);
+      const sessionToken = signStudentSessionToken({
+        classCode,
+        authKey,
+        accountHash,
+        exp: Date.now() + 24 * 60 * 60 * 1000,
+      });
+      res.json({ classCode, accountId, accountHash, authKey, sessionToken });
+    } catch (err) {
+      console.error('[student-auth/derive-login]', err);
+      res.status(500).json({ error: 'Không thể xác thực mật khẩu lúc này.' });
+    }
+  });
+
+  app.get('/api/student-auth/verify-session', (req, res) => {
+    const authHeader = String(req.headers.authorization || '');
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const verified = token ? verifyStudentSessionToken(token) : null;
+    if (!verified) {
+      res.status(401).json({ ok: false, error: 'Phiên lớp học không hợp lệ hoặc đã hết hạn.' });
+      return;
+    }
+    res.json({ ok: true, ...verified });
   });
 
   // 1. Convert PDF / Image / Word extracted content -> exact Vietnamese ex_test LaTeX

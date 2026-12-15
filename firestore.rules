@@ -20,8 +20,20 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidHex64(val) {
+      return val is string && val.size() == 64 && val.matches('^[a-f0-9]{64}$');
+    }
+
+    function isValidSalt(val) {
+      return val is string && val.size() >= 32 && val.size() <= 64 && val.matches('^[a-f0-9]{32,64}$');
+    }
+
     function isValidExamCode(code) {
       return code is string && code.size() >= 4 && code.size() <= 32 && code.matches('^[a-z0-9_\\-]+$');
+    }
+
+    function isValidClassCode(code) {
+      return code is string && code.size() == 6 && code.matches('^[A-Z0-9]{6}$');
     }
 
     function isValidEmail(email) {
@@ -72,10 +84,26 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/teacherAllowlist/$(request.auth.token.email.lower())).data.phone == phone;
     }
 
+    function isStudentRegistrationOpen() {
+      return !exists(/databases/$(database)/documents/appSettings/studentRegistration)
+        || get(/databases/$(database)/documents/appSettings/studentRegistration).data.registrationOpen == true;
+    }
+
+    function isStudentAutoApproveEnabled() {
+      return !exists(/databases/$(database)/documents/appSettings/studentRegistration)
+        || get(/databases/$(database)/documents/appSettings/studentRegistration).data.autoApprove == true;
+    }
+
     function isExamOwner(examCode) {
       return isVerifiedUser()
         && exists(/databases/$(database)/documents/exams/$(examCode))
         && get(/databases/$(database)/documents/exams/$(examCode)).data.ownerId == request.auth.uid;
+    }
+
+    function isClassOwner(classCode) {
+      return isApprovedTeacher()
+        && exists(/databases/$(database)/documents/classrooms/$(classCode))
+        && get(/databases/$(database)/documents/classrooms/$(classCode)).data.ownerId == request.auth.uid;
     }
 
     // --- Validation Blueprints (UTF-8 byte limits synchronized with firebase-blueprint.json) ---
@@ -90,9 +118,8 @@ service cloud.firestore {
         ])
         && isValidId(data.uid)
         && data.uid == request.auth.uid
-        && isValidEmail(data.email)
-        && request.auth.token.email is string
-        && data.email == request.auth.token.email.lower()
+        && data.email is string && (data.email == '' || isValidEmail(data.email))
+        && (!(request.auth.token.email is string && request.auth.token.email != '') || data.email == request.auth.token.email.lower())
         && data.displayName is string && data.displayName.size() <= 200
         && data.phone is string && (data.phone == '' || isValidPhone(data.phone))
         && data.role is string && data.role in ['student', 'teacher', 'admin']
@@ -136,6 +163,77 @@ service cloud.firestore {
         && data.school is string && data.school.size() >= 1 && data.school.size() <= 240
         && data.status is string && data.status in ['pending', 'approved', 'rejected']
         && data.reviewedBy is string && data.reviewedBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudentRegistrationSettings(data) {
+      return data.keys().hasAll([
+          'autoApprove', 'registrationOpen', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'autoApprove', 'registrationOpen', 'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.autoApprove is bool
+        && data.registrationOpen is bool
+        && isValidId(data.updatedBy)
+        && data.updatedBy == request.auth.uid
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClassroom(data) {
+      return data.keys().hasAll([
+          'code', 'ownerId', 'teacherName', 'name', 'grade',
+          'school', 'description', 'examCodes', 'active',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'code', 'ownerId', 'teacherName', 'name', 'grade',
+          'school', 'description', 'examCodes', 'active',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidClassCode(data.code)
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.teacherName is string && data.teacherName.size() <= 200
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 200
+        && data.grade is string && data.grade.size() <= 60
+        && data.school is string && data.school.size() <= 240
+        && data.description is string && data.description.size() <= 500
+        && data.examCodes is list && data.examCodes.size() <= 50
+        && (data.examCodes.size() == 0 || isValidExamCode(data.examCodes[0]))
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClassroomSalt(data) {
+      return data.keys().hasAll(['classCode', 'accountHash', 'salt', 'createdAt'])
+        && data.keys().hasOnly(['classCode', 'accountHash', 'salt', 'createdAt'])
+        && isValidClassCode(data.classCode)
+        && isValidHex64(data.accountHash)
+        && isValidSalt(data.salt)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidClassroomMember(data) {
+      return data.keys().hasAll([
+          'classCode', 'authKey', 'accountHash', 'accountId',
+          'fullName', 'phone', 'email', 'school', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'classCode', 'authKey', 'accountHash', 'accountId',
+          'fullName', 'phone', 'email', 'school', 'createdAt', 'updatedAt'
+        ])
+        && isValidClassCode(data.classCode)
+        && isValidHex64(data.authKey)
+        && isValidHex64(data.accountHash)
+        && data.accountId is string && data.accountId.size() >= 3 && data.accountId.size() <= 120
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 200
+        && data.phone is string && data.phone.size() <= 20
+        && data.email is string && data.email.size() <= 120
+        && data.school is string && data.school.size() <= 240
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -196,17 +294,17 @@ service cloud.firestore {
     function isValidSubmission(data) {
       return data.keys().hasAll([
           'examCode', 'studentUid', 'studentName', 'studentClass',
-          'answers', 'status', 'submittedAt'
+          'classCode', 'answers', 'status', 'submittedAt'
         ])
         && data.keys().hasOnly([
           'examCode', 'studentUid', 'studentName', 'studentClass',
-          'answers', 'status', 'submittedAt'
+          'classCode', 'answers', 'status', 'submittedAt'
         ])
         && isValidExamCode(data.examCode)
         && isValidId(data.studentUid)
-        && data.studentUid == request.auth.uid
         && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 200
         && data.studentClass is string && data.studentClass.size() <= 120
+        && data.classCode is string && (data.classCode == '' || isValidClassCode(data.classCode))
         && data.answers is list && data.answers.size() <= 120
         && (data.answers.size() == 0 || data.answers[0] is string)
         && data.status is string && data.status == 'submitted'
@@ -215,13 +313,15 @@ service cloud.firestore {
 
     // --- Collection: /users/{uid} (User Profiles & Role Assignments) ---
     match /users/{uid} {
-      allow get: if isVerifiedUser()
+      // Students may sign in even if their school/Google account does not flag email_verified;
+      // Teacher and Admin roles strictly require verified Google email.
+      allow get: if isSignedIn()
         && isValidId(uid)
         && (request.auth.uid == uid || isAdmin());
 
       allow list: if isAdmin();
 
-      allow create: if isVerifiedUser()
+      allow create: if isSignedIn()
         && isValidId(uid)
         && uid == request.auth.uid
         && isValidUserProfile(incoming())
@@ -230,18 +330,20 @@ service cloud.firestore {
         && (
           (incoming().role == 'student' && incoming().verifiedTeacher == false)
           || (
-            incoming().role == 'teacher'
+            isVerifiedUser()
+            && incoming().role == 'teacher'
             && incoming().verifiedTeacher == true
             && (isAdmin() || matchesTeacherAllowlist(incoming().phone))
           )
           || (
-            incoming().role == 'admin'
+            isVerifiedUser()
+            && incoming().role == 'admin'
             && incoming().verifiedTeacher == true
             && isAdmin()
           )
         );
 
-      allow update: if isVerifiedUser()
+      allow update: if isSignedIn()
         && isValidId(uid)
         && uid == request.auth.uid
         && isValidUserProfile(incoming())
@@ -258,7 +360,8 @@ service cloud.firestore {
             && incoming().phone == existing().phone
           )
           || (
-            incoming().diff(existing()).affectedKeys().hasOnly([
+            isVerifiedUser()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'phone', 'role', 'verifiedTeacher', 'updatedAt'
             ])
             && (
@@ -307,6 +410,33 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidEmail(emailKey);
     }
 
+    // --- Collection: /appSettings/{settingId} (Admin-Managed Registration Mode & Lock Settings) ---
+    match /appSettings/{settingId} {
+      // Zero-PII settings document readable by exact key so student portal reflects live open/auto-approve state.
+      allow get: if isValidId(settingId) && settingId == 'studentRegistration';
+
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidId(settingId)
+        && settingId == 'studentRegistration'
+        && isValidStudentRegistrationSettings(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(settingId)
+        && settingId == 'studentRegistration'
+        && isValidStudentRegistrationSettings(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'autoApprove', 'registrationOpen', 'updatedBy', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
     // --- Collection: /studentRegistrations/{emailKey} (Student Account Registration & Admin Approval) ---
     match /studentRegistrations/{emailKey} {
       // Strictly isolate PII: only Admin or the signed-in verified owner matching emailKey may read.
@@ -322,14 +452,25 @@ service cloud.firestore {
 
       allow list: if isAdmin();
 
-      // Students can submit a new pending registration request; existing records cannot be overwritten.
+      // Students can register while registration is open; auto-approved by default unless Admin switches to manual review or locks registration.
       allow create: if isValidEmail(emailKey)
         && isValidStudentRegistration(incoming())
         && incoming().email == emailKey
-        && incoming().status == 'pending'
-        && incoming().reviewedBy == ''
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && isStudentRegistrationOpen()
+        && (
+          (
+            incoming().status == 'approved'
+            && incoming().reviewedBy == 'auto'
+            && isStudentAutoApproveEnabled()
+          )
+          || (
+            incoming().status == 'pending'
+            && incoming().reviewedBy == ''
+            && !isStudentAutoApproveEnabled()
+          )
+        );
 
       // Only Admin can approve, reject, or edit registration details.
       allow update: if isAdmin()
@@ -345,6 +486,103 @@ service cloud.firestore {
         ]);
 
       allow delete: if isAdmin() && isValidEmail(emailKey);
+    }
+
+    // --- Collection: /classrooms/{classCode} (Teacher-Created Classrooms with 6-char Code e.g. CL11A7) ---
+    match /classrooms/{classCode} {
+      // Non-PII classroom info is readable by exact 6-character class code so students can join/enter.
+      allow get: if isValidClassCode(classCode);
+
+      // Only the owning teacher can list their own classrooms.
+      allow list: if isApprovedTeacher()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidClassCode(classCode)
+        && isValidClassroom(incoming())
+        && incoming().code == classCode
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isApprovedTeacher();
+
+      allow update: if isVerifiedUser()
+        && isValidClassCode(classCode)
+        && isValidClassroom(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().code == existing().code
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'teacherName', 'name', 'grade', 'school', 'description', 'examCodes', 'active', 'updatedAt'
+        ])
+        && isApprovedTeacher();
+
+      allow delete: if isVerifiedUser()
+        && isValidClassCode(classCode)
+        && isApprovedTeacher()
+        && (resource == null || existing().ownerId == request.auth.uid);
+
+      // --- Subcollection: /classrooms/{classCode}/salts/{accountHash} (Zero-PII scrypt salts) ---
+      match /salts/{accountHash} {
+        allow get: if isValidClassCode(classCode) && isValidHex64(accountHash);
+
+        allow list: if isValidClassCode(classCode) && isClassOwner(classCode);
+
+        allow create: if isValidClassCode(classCode)
+          && isValidHex64(accountHash)
+          && isValidClassroomSalt(incoming())
+          && incoming().classCode == classCode
+          && incoming().accountHash == accountHash
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/classrooms/$(classCode))
+          && get(/databases/$(database)/documents/classrooms/$(classCode)).data.active == true;
+
+        allow update: if false;
+
+        allow delete: if isValidClassCode(classCode)
+          && isValidHex64(accountHash)
+          && isClassOwner(classCode);
+      }
+
+      // --- Subcollection: /classrooms/{classCode}/members/{authKey} (Password-Derived Student Roster) ---
+      match /members/{authKey} {
+        // Only the owning teacher or a caller holding the exact server-derived 256-bit scrypt authKey can read.
+        allow get: if isValidClassCode(classCode)
+          && isValidHex64(authKey);
+
+        allow list: if isValidClassCode(classCode) && isClassOwner(classCode);
+
+        // Atomic registration: salt + member created together in one writeBatch against an active classroom.
+        allow create: if isValidClassCode(classCode)
+          && isValidHex64(authKey)
+          && isValidClassroomMember(incoming())
+          && incoming().classCode == classCode
+          && incoming().authKey == authKey
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/classrooms/$(classCode))
+          && get(/databases/$(database)/documents/classrooms/$(classCode)).data.active == true
+          && existsAfter(/databases/$(database)/documents/classrooms/$(classCode)/salts/$(incoming().accountHash));
+
+        allow update: if isValidClassCode(classCode)
+          && isValidHex64(authKey)
+          && isValidClassroomMember(incoming())
+          && incoming().classCode == existing().classCode
+          && incoming().authKey == existing().authKey
+          && incoming().accountHash == existing().accountHash
+          && incoming().accountId == existing().accountId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullName', 'phone', 'email', 'school', 'updatedAt'
+          ])
+          && isClassOwner(classCode);
+
+        allow delete: if isValidClassCode(classCode)
+          && isValidHex64(authKey)
+          && isClassOwner(classCode);
+      }
     }
 
     // --- Collection: /keys/{examCode} (Private Teacher Exam Keys & Sources) ---
@@ -422,23 +660,48 @@ service cloud.firestore {
 
       // --- Subcollection: /exams/{examCode}/submissions/{studentUid} ---
       match /submissions/{studentUid} {
-        allow get: if isVerifiedUser()
-          && isValidExamCode(examCode)
+        allow get: if isValidExamCode(examCode)
           && isValidId(studentUid)
-          && (request.auth.uid == studentUid || isExamOwner(examCode));
+          && (
+            (isSignedIn() && request.auth.uid == studentUid)
+            || isExamOwner(examCode)
+            || (
+              isValidHex64(studentUid)
+              && (
+                resource == null
+                || (
+                  existing().classCode is string
+                  && isValidClassCode(existing().classCode)
+                  && exists(/databases/$(database)/documents/classrooms/$(existing().classCode)/members/$(studentUid))
+                )
+              )
+            )
+          );
 
         allow list: if isVerifiedUser()
           && isValidExamCode(examCode)
           && isExamOwner(examCode);
 
-        allow create: if isVerifiedUser()
-          && isValidExamCode(examCode)
+        allow create: if isValidExamCode(examCode)
           && isValidId(studentUid)
-          && studentUid == request.auth.uid
           && isValidSubmission(incoming())
           && incoming().examCode == examCode
+          && incoming().studentUid == studentUid
           && incoming().submittedAt == request.time
-          && exists(/databases/$(database)/documents/exams/$(examCode));
+          && exists(/databases/$(database)/documents/exams/$(examCode))
+          && (
+            (
+              isSignedIn()
+              && studentUid == request.auth.uid
+              && incoming().classCode == ''
+            )
+            || (
+              isValidHex64(studentUid)
+              && isValidClassCode(incoming().classCode)
+              && exists(/databases/$(database)/documents/classrooms/$(incoming().classCode)/members/$(studentUid))
+              && get(/databases/$(database)/documents/classrooms/$(incoming().classCode)).data.active == true
+            )
+          );
 
         // Terminal state locking: students cannot modify submitted exams;
         // only the exam owner may overwrite their own preview/test submission.
@@ -450,6 +713,7 @@ service cloud.firestore {
           && existing().studentUid == request.auth.uid
           && incoming().studentUid == existing().studentUid
           && incoming().examCode == existing().examCode
+          && incoming().classCode == existing().classCode
           && incoming().submittedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'studentName', 'studentClass', 'answers', 'submittedAt'

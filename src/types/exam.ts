@@ -66,6 +66,7 @@ export interface SubmissionRecord {
   studentUid: string;
   studentName: string;
   studentClass: string;
+  classCode?: string;
   answers: string[];
   status: 'submitted';
   submittedAt?: Timestamp | null;
@@ -199,13 +200,63 @@ export interface StudentRegistrationRecord {
   updatedAt?: Timestamp | null;
 }
 
+export interface StudentRegistrationSettings {
+  autoApprove: boolean;
+  registrationOpen: boolean;
+  updatedBy?: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface ClassroomRecord {
+  code: string;
+  ownerId: string;
+  teacherName: string;
+  name: string;
+  grade: string;
+  school: string;
+  description: string;
+  examCodes: string[];
+  active: boolean;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface ClassroomMemberRecord {
+  classCode: string;
+  authKey: string;
+  accountHash: string;
+  accountId: string;
+  fullName: string;
+  phone: string;
+  email: string;
+  school: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+/** Active in-memory session for a student who entered a classroom with 6-char class code + info + password */
+export interface ClassroomStudentSession {
+  classroom: ClassroomRecord;
+  member: ClassroomMemberRecord;
+  /** Server-signed Bearer token kept strictly in JS/React memory (never stored in localStorage/sessionStorage) */
+  sessionToken: string;
+}
+
 /** Validation constants (UTF-8 byte ceilings) synchronized verbatim with firebase-blueprint.json and firestore.rules */
 export const FIELD_LIMITS = {
   CODE_MIN: 4,
   CODE_MAX: 32,
   CODE_PATTERN: /^[a-z0-9_-]+$/,
+  CLASS_CODE_LENGTH: 6,
+  CLASS_CODE_PATTERN: /^[A-Z0-9]{6}$/,
+  HEX64_PATTERN: /^[a-f0-9]{64}$/,
   NAME_MIN: 1,
   NAME_MAX: 240,
+  CLASS_NAME_MAX: 200,
+  CLASS_GRADE_MAX: 60,
+  CLASS_DESC_MAX: 500,
+  CLASS_MAX_EXAMS: 50,
   SCHOOL_MAX: 240,
   CLS_MAX: 120,
   MINUTES_MIN: 0,
@@ -216,6 +267,10 @@ export const FIELD_LIMITS = {
   STUDENT_NAME_MIN: 1,
   STUDENT_NAME_MAX: 200,
   STUDENT_CLASS_MAX: 120,
+  ACCOUNT_ID_MIN: 3,
+  ACCOUNT_ID_MAX: 120,
+  PASSWORD_MIN: 6,
+  PASSWORD_MAX: 128,
   EMAIL_MIN: 5,
   EMAIL_MAX: 120,
   EMAIL_PATTERN: /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/,

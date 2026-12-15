@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LogIn, LogOut, Moon, ShieldCheck, Sun } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type {
+  ClassroomStudentSession,
   ExamDraft,
   ExamKeyRecord,
   FileImportSummary,
@@ -22,6 +23,7 @@ import {
   listTeacherExams,
   loginWithGoogle,
   logoutUser,
+  normalizeClassCode,
   peekPendingAuthIntent,
   resolveGoogleRedirectResult,
   saveExamToCloud,
@@ -47,10 +49,11 @@ import { StudentExamView } from './components/StudentExamView';
 import { RolePortalView } from './components/RolePortalView';
 import { TeacherAccessManagerModal } from './components/TeacherAccessManagerModal';
 import { MyExamsTab } from './components/MyExamsTab';
+import { ClassroomsTab } from './components/ClassroomsTab';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
-type TeacherTab = 0 | 1 | 2 | 3 | 4 | 5;
+type TeacherTab = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 
 interface RouteState {
   view: 'teacher' | 'student_online' | 'student_portable';
@@ -81,6 +84,20 @@ function parseCurrentRoute(): RouteState {
   }
 
   return { view: 'teacher' };
+}
+
+function parseInitialClassCode(): string {
+  if (typeof window === 'undefined') return '';
+  const params = new URLSearchParams(window.location.search);
+  const queryLop = params.get('lop');
+  if (queryLop && queryLop.trim()) {
+    return normalizeClassCode(queryLop);
+  }
+  const hashLop = (window.location.hash || '').match(/^#lop-([a-z0-9]{6})$/i);
+  if (hashLop) {
+    return normalizeClassCode(hashLop[1]);
+  }
+  return '';
 }
 
 function createInitialDraft(): ExamDraft {
@@ -147,6 +164,8 @@ export default function App() {
   const [verifyError, setVerifyError] = useState('');
   const [accessManagerOpen, setAccessManagerOpen] = useState(false);
   const [pendingStudentCount, setPendingStudentCount] = useState(0);
+  const [classroomSession, setClassroomSession] = useState<ClassroomStudentSession | null>(null);
+  const [initialClassCode, setInitialClassCode] = useState<string>(() => parseInitialClassCode());
 
   const handlingExplicitLoginRef = useRef(false);
   const activeAccountUidRef = useRef<string | null>(null);
@@ -239,7 +258,11 @@ export default function App() {
 
   // Listen for browser URL hash/popstate changes
   useEffect(() => {
-    const onNav = () => setRoute(parseCurrentRoute());
+    const onNav = () => {
+      setRoute(parseCurrentRoute());
+      const nextCls = parseInitialClassCode();
+      if (nextCls) setInitialClassCode(nextCls);
+    };
     window.addEventListener('hashchange', onNav);
     window.addEventListener('popstate', onNav);
     return () => {
@@ -269,6 +292,9 @@ export default function App() {
     return subscribeAuth(async (u) => {
       setUser(u);
       setAuthReady(true);
+      if (u) {
+        setClassroomSession(null);
+      }
 
       if (!u) {
         setUserProfile(null);
@@ -845,6 +871,7 @@ export default function App() {
 
   const teacherNavItems: Array<{ id: TeacherTab; label: string }> = [
     { id: 5, label: 'Kho đề của tôi' },
+    { id: 6, label: 'Lớp học' },
     { id: 0, label: 'Thông tin đề' },
     { id: 1, label: 'Nội dung đề' },
     { id: 2, label: 'Kiểm duyệt đề' },
@@ -953,6 +980,24 @@ export default function App() {
                   </span>
                   <LogOut className="w-3.5 h-3.5" />
                 </button>
+              ) : classroomSession ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setClassroomSession(null);
+                    notify('Đã rời khỏi lớp học.');
+                  }}
+                  title={`Lớp ${classroomSession.classroom.code} · ${classroomSession.member.fullName} (Bấm để rời lớp)`}
+                  className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white/12 hover:bg-white/20 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <span className="px-1.5 py-0.5 rounded bg-[#f2c14e]/20 text-[#f2c14e] text-[10px] font-bold font-mono uppercase tracking-wide">
+                    {classroomSession.classroom.code}
+                  </span>
+                  <span className="max-w-[110px] truncate hidden sm:inline">
+                    {classroomSession.member.fullName}
+                  </span>
+                  <LogOut className="w-3.5 h-3.5" />
+                </button>
               ) : isStudentRoute ? (
                 <button
                   type="button"
@@ -1012,6 +1057,16 @@ export default function App() {
             pendingTeacherVerify={pendingTeacherVerify}
             authBusy={authBusy}
             verifyError={verifyError}
+            classroomSession={classroomSession}
+            initialClassCode={initialClassCode}
+            onClassroomLoginSuccess={(session) => {
+              setClassroomSession(session);
+              setVerifyError('');
+            }}
+            onClassroomLogout={() => {
+              setClassroomSession(null);
+              notify('Đã rời khỏi lớp học.');
+            }}
             onLoginAsTeacher={handleLoginAsTeacher}
             onLoginAsStudent={handleLoginAsStudent}
             onVerifyTeacherPhone={handleVerifyTeacherPhone}
@@ -1022,6 +1077,16 @@ export default function App() {
             }}
             onSignOut={handleSignOut}
             onEnterExamCode={handleEnterExamCode}
+            onNotify={notify}
+          />
+        )}
+
+        {showTeacherStudio && user && tab === 6 && (
+          <ClassroomsTab
+            key={user.uid}
+            user={user}
+            cloudExams={cloudExams}
+            defaultSchool={draft.school}
             onNotify={notify}
           />
         )}
@@ -1255,7 +1320,10 @@ export default function App() {
             mode="online"
             examCode={route.examCode}
             user={user}
+            classroomSession={classroomSession}
             onSignIn={handleLoginAsStudent}
+            onGoToClassroomLogin={navigateToTeacher}
+            onBackToClassroom={classroomSession ? navigateToTeacher : undefined}
             onNotify={notify}
           />
         )}
@@ -1265,7 +1333,10 @@ export default function App() {
             mode="portable"
             portableExam={route.portableExam}
             user={user}
+            classroomSession={classroomSession}
             onSignIn={handleLoginAsStudent}
+            onGoToClassroomLogin={navigateToTeacher}
+            onBackToClassroom={classroomSession ? navigateToTeacher : undefined}
             onNotify={notify}
           />
         )}

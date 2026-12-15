@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Clock, LogIn, Send } from 'lucide-react';
+import { ArrowLeft, Clock, Hash, LogIn, Send } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
   formatExamMinutes,
   normalizeExamMinutes,
+  type ClassroomStudentSession,
   type PortableExamPayload,
   type PublishedExam,
   type SubmissionRecord,
@@ -23,7 +24,10 @@ interface StudentExamViewProps {
   examCode?: string;
   portableExam?: PortableExamPayload | null;
   user: User | null;
+  classroomSession?: ClassroomStudentSession | null;
   onSignIn: () => Promise<void>;
+  onGoToClassroomLogin?: () => void;
+  onBackToClassroom?: () => void;
   onNotify: (msg: string) => void;
 }
 
@@ -34,13 +38,20 @@ export function StudentExamView({
   examCode = '',
   portableExam = null,
   user,
+  classroomSession = null,
   onSignIn,
+  onGoToClassroomLogin,
+  onBackToClassroom,
   onNotify,
 }: StudentExamViewProps) {
   const [stage, setStage] = useState<Stage>('loading');
   const [onlineExam, setOnlineExam] = useState<PublishedExam | null>(null);
-  const [studentName, setStudentName] = useState(user?.displayName || '');
-  const [studentClass, setStudentClass] = useState('');
+  const [studentName, setStudentName] = useState(
+    classroomSession?.member.fullName || user?.displayName || '',
+  );
+  const [studentClass, setStudentClass] = useState(
+    classroomSession?.classroom.grade || classroomSession?.classroom.name || '',
+  );
   const [answers, setAnswers] = useState<string[]>([]);
   const [secondsLeft, setSecondsLeft] = useState<number>(0);
   const [confirmSubmit, setConfirmSubmit] = useState(false);
@@ -56,12 +67,23 @@ export function StudentExamView({
   answersRef.current = answers;
 
   const activeExam = mode === 'portable' ? portableExam : onlineExam;
+  const activeStudentUid = user?.uid || classroomSession?.member.authKey || '';
   const isOwnerPreview = Boolean(
     mode === 'online' && onlineExam && user && onlineExam.ownerId === user.uid,
   );
 
-  // Sync default studentName & registered class when user signs in
+  // Sync default studentName & registered/classroom class when user or classroomSession updates
   useEffect(() => {
+    if (classroomSession) {
+      if (classroomSession.member.fullName) {
+        setStudentName((prev) => prev || classroomSession.member.fullName);
+      }
+      const clsLabel = classroomSession.classroom.grade || classroomSession.classroom.name;
+      if (clsLabel) {
+        setStudentClass((prev) => prev || clsLabel);
+      }
+      return;
+    }
     if (user?.displayName && !studentName) {
       setStudentName(user.displayName);
     }
@@ -75,7 +97,7 @@ export function StudentExamView({
     return () => {
       cancelled = true;
     };
-  }, [user?.displayName, user?.email]);
+  }, [user?.displayName, user?.email, classroomSession]);
 
   // Load exam (online or portable)
   useEffect(() => {
@@ -129,12 +151,12 @@ export function StudentExamView({
           return;
         }
         setOnlineExam(exam);
-        setStudentClass(exam.cls || '');
+        setStudentClass((prev) => prev || exam.cls || '');
         setAnswers(exam.qs.map(() => ''));
 
-        if (user && exam.ownerId !== user.uid) {
+        if (activeStudentUid && exam.ownerId !== user?.uid) {
           try {
-            const prev: SubmissionRecord | null = await fetchMySubmission(exam.code, user.uid);
+            const prev: SubmissionRecord | null = await fetchMySubmission(exam.code, activeStudentUid);
             if (!cancelled && prev) {
               setSubmittedRecord({
                 studentName: prev.studentName,
@@ -161,7 +183,7 @@ export function StudentExamView({
     return () => {
       cancelled = true;
     };
-  }, [mode, examCode, portableExam, user?.uid]);
+  }, [mode, examCode, portableExam, activeStudentUid, user?.uid]);
 
   const storageKey = activeExam ? `math_exam_end_${mode}_${activeExam.code}` : '';
 
@@ -172,13 +194,14 @@ export function StudentExamView({
 
     try {
       let synced = false;
-      if (mode === 'online' && user) {
+      if (mode === 'online' && (user || classroomSession)) {
         await submitExamAnswers(
           activeExam.code,
-          studentName.trim() || 'Học sinh',
+          studentName.trim() || classroomSession?.member.fullName || 'Học sinh',
           studentClass.trim(),
           currentAns,
           isOwnerPreview,
+          classroomSession,
         );
         synced = true;
       }
@@ -288,9 +311,20 @@ export function StudentExamView({
   }
 
   if (stage === 'entry') {
-    const needsLoginToSubmit = mode === 'online' && !user;
+    const needsLoginToSubmit = mode === 'online' && !user && !classroomSession;
     return (
       <div className="max-w-2xl mx-auto bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-6 sm:p-8 space-y-6">
+        {classroomSession && onBackToClassroom && (
+          <button
+            type="button"
+            onClick={onBackToClassroom}
+            className="inline-flex items-center gap-1.5 text-xs font-bold text-[#14503c] dark:text-[#8fd3b6] hover:underline cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Quay lại lớp {classroomSession.classroom.name} ({classroomSession.classroom.code})</span>
+          </button>
+        )}
+
         <div className="space-y-1.5 border-b border-[#e5ede8] dark:border-[#26352e] pb-4">
           <h2 className="text-2xl font-bold text-[#17231e] dark:text-[#e6eee9]">
             {activeExam.name}
@@ -310,18 +344,30 @@ export function StudentExamView({
         </div>
 
         {needsLoginToSubmit && (
-          <div className="rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-[#f8faf9] dark:bg-[#131c18] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-[#f8faf9] dark:bg-[#131c18] p-4 space-y-3">
             <p className="text-sm text-[#4a5d54] dark:text-[#a2b5ab]">
-              Đăng nhập Google với vai trò <strong>Học sinh</strong> để bài làm của em được gửi thẳng vào bảng điểm của giáo viên.
+              Đăng nhập bằng <strong>Mã lớp (6 ký tự)</strong> hoặc tài khoản <strong>Google</strong> để bài làm của em được gửi thẳng vào bảng điểm của giáo viên.
             </p>
-            <button
-              type="button"
-              onClick={onSignIn}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#14503c] text-white text-sm font-semibold hover:bg-[#0f3f2f] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <LogIn className="w-4 h-4" />
-              <span>Đăng nhập (Học sinh)</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              {onGoToClassroomLogin && (
+                <button
+                  type="button"
+                  onClick={onGoToClassroomLogin}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#f2c14e] hover:bg-[#e5b33d] text-[#17231e] text-xs sm:text-sm font-bold transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <Hash className="w-4 h-4" />
+                  <span>Vào lớp bằng mã lớp</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onSignIn}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#14503c] text-white text-xs sm:text-sm font-semibold hover:bg-[#0f3f2f] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <LogIn className="w-4 h-4" />
+                <span>Đăng nhập Google</span>
+              </button>
+            </div>
           </div>
         )}
 
@@ -362,13 +408,13 @@ export function StudentExamView({
                 onNotify('Em hãy nhập họ và tên trước khi bắt đầu.');
                 return;
               }
-              if (mode === 'online' && !user && !activeExam.show) {
-                onNotify('Đề thi yêu cầu đăng nhập Google để nộp bài cho giáo viên.');
+              if (mode === 'online' && !user && !classroomSession && !activeExam.show) {
+                onNotify('Đề thi yêu cầu đăng nhập (Mã lớp hoặc Google) để nộp bài cho giáo viên.');
                 return;
               }
               setStage('taking');
             }}
-            className="px-6 py-2.5 rounded-lg bg-[#14503c] text-white text-sm font-semibold hover:bg-[#0f3f2f] transition-colors"
+            className="px-6 py-2.5 rounded-lg bg-[#14503c] text-white text-sm font-semibold hover:bg-[#0f3f2f] transition-colors cursor-pointer"
           >
             {needsLoginToSubmit && activeExam.show
               ? 'Làm thử tại máy (không gửi điểm)'
@@ -502,8 +548,18 @@ export function StudentExamView({
           </p>
         )}
 
-        {isOwnerPreview && (
-          <div className="pt-2">
+        <div className="pt-2 flex flex-wrap items-center gap-2.5">
+          {classroomSession && onBackToClassroom && (
+            <button
+              type="button"
+              onClick={onBackToClassroom}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#14503c] hover:bg-[#0f3f2f] text-white text-sm font-semibold transition-colors cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Quay lại lớp {classroomSession.classroom.code}</span>
+            </button>
+          )}
+          {isOwnerPreview && (
             <button
               type="button"
               onClick={() => {
@@ -511,12 +567,12 @@ export function StudentExamView({
                 setConfirmSubmit(false);
                 setStage('entry');
               }}
-              className="px-4 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-sm font-semibold hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors"
+              className="px-4 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-sm font-semibold hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors cursor-pointer"
             >
               Làm thử lại (chế độ giáo viên)
             </button>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
       {hasAnswers && submittedRecord && (
