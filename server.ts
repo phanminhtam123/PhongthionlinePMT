@@ -714,9 +714,31 @@ ${question.rawText}`,
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true, hmr: false },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
+
+    // When HMR/WS is disabled, Vite 8's /@vite/client still creates a WebSocket transport
+    // and connects unconditionally, causing "WebSocket closed without opened." errors.
+    // Replacing the WebSocket transport with a synchronous no-op transport keeps the client
+    // in a connected state (so plugins like vite-plugin-pwa calling import.meta.hot.send()
+    // never throw SendBeforeConnectError) while opening zero WebSockets.
+    app.get('/@vite/client', async (_req, res, next) => {
+      try {
+        const result = await vite.transformRequest('/@vite/client');
+        if (!result?.code) return next();
+        const patchedCode = result.code.replace(
+          /const transport = normalizeModuleRunnerTransport\(\(\(\) => \{[\s\S]*?\}\)\(\)\);/,
+          'const transport = normalizeModuleRunnerTransport({ connect() {}, disconnect() {}, send() {} });',
+        );
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.send(patchedCode);
+      } catch (err) {
+        next(err);
+      }
+    });
+
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
