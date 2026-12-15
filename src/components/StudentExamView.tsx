@@ -13,6 +13,7 @@ import {
   LogIn,
   RefreshCw,
   Send,
+  Shuffle,
   Sparkles,
   Volume2,
   VolumeX,
@@ -38,6 +39,11 @@ import {
   submitExamAnswers,
 } from '../lib/firebase';
 import { calculateExamScore, gradeQuestionPart } from '../lib/mathParser';
+import {
+  buildStudentShuffledExamView,
+  mapCanonicalAnswersToShuffled,
+  mapShuffledAnswersToCanonical,
+} from '../lib/examShuffle';
 import {
   isCelebrationSoundMuted,
   playCelebrationSound,
@@ -101,6 +107,8 @@ export function StudentExamView({
   const [celebrationKey, setCelebrationKey] = useState(0);
   const [celebrationScore, setCelebrationScore] = useState<number | null>(null);
   const [soundMuted, setSoundMuted] = useState<boolean>(() => isCelebrationSoundMuted());
+  const [previewShuffleNonce, setPreviewShuffleNonce] = useState(0);
+  const fallbackShuffleSeedRef = useRef<string>(Math.random().toString(36).slice(2, 10));
 
   const answersRef = useRef<string[]>([]);
   answersRef.current = answers;
@@ -136,6 +144,37 @@ export function StudentExamView({
     mode === 'online' && onlineExam && user && onlineExam.ownerId === user.uid,
   );
   const pendingBackupKey = activeExam ? `math_exam_pending_sub_${activeExam.code}` : '';
+
+  const studentShuffleSeed = useMemo(() => {
+    if (!activeExam) return '';
+    const nonceSuffix = isOwnerPreview && previewShuffleNonce > 0 ? `::p${previewShuffleNonce}` : '';
+    if (activeStudentUid) {
+      return `${activeExam.code}::${activeStudentUid}${nonceSuffix}`;
+    }
+    const seedStorageKey = `math_exam_shuffle_seed_${mode}_${activeExam.code}`;
+    try {
+      const existing = localStorage.getItem(seedStorageKey);
+      if (existing) return `${activeExam.code}::${existing}${nonceSuffix}`;
+      const generated = fallbackShuffleSeedRef.current;
+      localStorage.setItem(seedStorageKey, generated);
+      return `${activeExam.code}::${generated}${nonceSuffix}`;
+    } catch {
+      return `${activeExam.code}::${fallbackShuffleSeedRef.current}${nonceSuffix}`;
+    }
+  }, [activeExam?.code, activeStudentUid, isOwnerPreview, mode, previewShuffleNonce]);
+
+  const shuffledView = useMemo(() => {
+    if (!activeExam) {
+      return buildStudentShuffledExamView([], [], [], undefined, '');
+    }
+    return buildStudentShuffledExamView(
+      activeExam.qs,
+      activeExam.ans || [],
+      activeExam.sols,
+      activeExam.shuffleOptions,
+      studentShuffleSeed,
+    );
+  }, [activeExam, studentShuffleSeed]);
 
   const syncSubmissionToCloud = useCallback(
     async (
@@ -406,7 +445,13 @@ export function StudentExamView({
   const finishExam = async (autoTimeUp = false) => {
     if (!activeExam || submitting) return;
     setSubmitting(true);
-    const currentAns = [...answersRef.current];
+    const currentDisplayedAns = [...answersRef.current];
+    // Always map displayed (possibly shuffled) answers back to canonical exam order before saving/grading
+    const canonicalAns = mapShuffledAnswersToCanonical(
+      currentDisplayedAns,
+      activeExam.qs,
+      shuffledView.plan,
+    );
     const resolvedName =
       studentName.trim() || classroomSession?.member.fullName || user?.displayName || 'Học sinh';
     const resolvedClass =
@@ -422,7 +467,7 @@ export function StudentExamView({
     const record = {
       studentName: resolvedName,
       studentClass: resolvedClass,
-      answers: currentAns,
+      answers: canonicalAns,
       syncedToTeacher: false,
       syncStatus: (canSyncNow ? 'syncing' : 'idle') as 'idle' | 'syncing' | 'synced' | 'error',
     };
@@ -436,7 +481,7 @@ export function StudentExamView({
             examCode: activeExam.code,
             studentName: resolvedName,
             studentClass: resolvedClass,
-            answers: currentAns,
+            answers: canonicalAns,
             savedAt: Date.now(),
           }),
         );
@@ -462,7 +507,7 @@ export function StudentExamView({
       Boolean(activeExam.ans && activeExam.ans.length > 0) &&
       !(mode === 'online' && submitOpts.requireLoginForResults && !isLoggedInNow);
     const revealedScore = canRevealScoreNow
-      ? calculateExamScore(activeExam.qs, activeExam.ans, currentAns)
+      ? calculateExamScore(activeExam.qs, activeExam.ans, canonicalAns)
       : null;
 
     // Show score & review instantaneously (<10ms) with celebratory fireworks + sound while saving to Firestore in parallel!
@@ -480,7 +525,7 @@ export function StudentExamView({
         activeExam.code,
         resolvedName,
         resolvedClass,
-        currentAns,
+        canonicalAns,
         isOwnerPreview,
       );
     }
@@ -592,6 +637,15 @@ export function StudentExamView({
           <p className="text-xs text-[#14503c] dark:text-[#8fd3b6] font-medium pt-0.5">
             Sau khi nộp bài: {describeExamResultOptions(entryResultOpts)}
           </p>
+          {shuffledView.plan.isShuffled && (
+            <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#8a6108] dark:text-[#f7d277] pt-0.5">
+              <Shuffle className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                Đề thi tự động trộn riêng cho mỗi học sinh (giữ thứ tự TN → Đúng/Sai → TLN · Mã đề{' '}
+                {shuffledView.plan.variantCode})
+              </span>
+            </p>
+          )}
         </div>
 
         {needsLoginToSubmit && (
@@ -693,7 +747,8 @@ export function StudentExamView({
           <div className="min-w-0">
             <h2 className="text-sm sm:text-base font-bold truncate">{activeExam.name}</h2>
             <p className="text-xs text-[#546960] dark:text-[#98aea3] tabular-nums">
-              Đã làm {answeredCount}/{activeExam.qs.length} câu
+              Đã làm {answeredCount}/{shuffledView.qs.length} câu
+              {shuffledView.plan.isShuffled ? ` · Mã đề ${shuffledView.plan.variantCode}` : ''}
             </p>
           </div>
           <div
@@ -709,7 +764,7 @@ export function StudentExamView({
         </div>
 
         <div className="space-y-4">
-          {activeExam.qs.map((q, idx) => (
+          {shuffledView.qs.map((q, idx) => (
             <QuestionCard
               key={idx}
               question={q}
@@ -774,6 +829,10 @@ export function StudentExamView({
   );
   const canViewResults = Boolean(anyResultAllowed && !blockedByLogin && submittedRecord);
 
+  const displayedSubmittedAnswers = submittedRecord
+    ? mapCanonicalAnswersToShuffled(submittedRecord.answers, activeExam.qs, shuffledView.plan)
+    : [];
+
   const finalScore =
     canViewResults && resultOpts.showScore && submittedRecord
       ? calculateExamScore(activeExam.qs, activeExam.ans, submittedRecord.answers)
@@ -781,14 +840,14 @@ export function StudentExamView({
 
   const questionSummaries =
     canViewResults && submittedRecord
-      ? activeExam.qs.map((q, idx) => {
+      ? shuffledView.qs.map((q, idx) => {
           const [earned, maxPts] = gradeQuestionPart(
             q,
-            activeExam.ans[idx] || '',
-            submittedRecord.answers[idx] || '',
+            shuffledView.ans[idx] || '',
+            displayedSubmittedAnswers[idx] || '',
           );
           const isFullCredit = maxPts > 0 && earned === maxPts;
-          const sol = activeExam.sols?.[idx] || '';
+          const sol = shuffledView.sols[idx] || '';
           return {
             q,
             idx,
@@ -857,6 +916,7 @@ export function StudentExamView({
                 submittedRecord?.studentName,
                 submittedRecord?.studentClass ? `Lớp ${submittedRecord.studentClass}` : '',
                 activeExam.name,
+                shuffledView.plan.isShuffled ? `Mã đề ${shuffledView.plan.variantCode}` : '',
               ]
                 .filter(Boolean)
                 .join(' · ')}
@@ -1033,6 +1093,7 @@ export function StudentExamView({
                 setReviewFilter('all');
                 setStudentViewMode('details');
                 setCelebrationKey(0);
+                setPreviewShuffleNonce((n) => n + 1);
                 stopCelebrationSound();
                 setStage('entry');
               }}
@@ -1177,8 +1238,8 @@ export function StudentExamView({
                   question={q}
                   index={idx}
                   mode="review"
-                  answerKey={activeExam.ans[idx] || ''}
-                  studentAnswer={submittedRecord.answers[idx] || ''}
+                  answerKey={shuffledView.ans[idx] || ''}
+                  studentAnswer={displayedSubmittedAnswers[idx] || ''}
                   showCorrectWrong={resultOpts.showCorrectWrong}
                   showAnswerKey={resultOpts.showAnswerKey && studentShowAnswerKey}
                   solution={sol}

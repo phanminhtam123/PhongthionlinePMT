@@ -13,7 +13,16 @@ service cloud.firestore {
     }
 
     function isVerifiedUser() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn()
+        && ('email_verified' in request.auth.token)
+        && request.auth.token.email_verified == true;
+    }
+
+    function hasTokenEmail() {
+      return isSignedIn()
+        && ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && request.auth.token.email.size() > 0;
     }
 
     function isValidId(id) {
@@ -60,7 +69,7 @@ service cloud.firestore {
 
     function isAdmin() {
       return isVerifiedUser()
-        && request.auth.token.email is string
+        && hasTokenEmail()
         && request.auth.token.email.lower() == 'phanminhtamc3chilang@gmail.com';
     }
 
@@ -76,7 +85,7 @@ service cloud.firestore {
 
     function matchesTeacherAllowlist(phone) {
       return isVerifiedUser()
-        && request.auth.token.email is string
+        && hasTokenEmail()
         && isValidEmail(request.auth.token.email.lower())
         && isValidPhone(phone)
         && exists(/databases/$(database)/documents/teacherAllowlist/$(request.auth.token.email.lower()))
@@ -119,7 +128,10 @@ service cloud.firestore {
         && isValidId(data.uid)
         && data.uid == request.auth.uid
         && data.email is string && (data.email == '' || isValidEmail(data.email))
-        && (!(request.auth.token.email is string && request.auth.token.email != '') || data.email == request.auth.token.email.lower())
+        && (
+          (hasTokenEmail() && isValidEmail(request.auth.token.email.lower()) && data.email == request.auth.token.email.lower())
+          || ((!hasTokenEmail() || !isValidEmail(request.auth.token.email.lower())) && data.email == '')
+        )
         && data.displayName is string && data.displayName.size() <= 200
         && data.phone is string && (data.phone == '' || isValidPhone(data.phone))
         && data.role is string && data.role in ['student', 'teacher', 'admin']
@@ -253,6 +265,24 @@ service cloud.firestore {
         && opts.requireLoginForResults is bool;
     }
 
+    function isValidExamShuffleOptions(opts) {
+      return opts is map
+        && opts.keys().hasAll([
+          'enabled', 'shuffleMcQuestions', 'shuffleTfQuestions',
+          'shuffleSaQuestions', 'shuffleMcOptions', 'shuffleTfOptions'
+        ])
+        && opts.keys().hasOnly([
+          'enabled', 'shuffleMcQuestions', 'shuffleTfQuestions',
+          'shuffleSaQuestions', 'shuffleMcOptions', 'shuffleTfOptions'
+        ])
+        && opts.enabled is bool
+        && opts.shuffleMcQuestions is bool
+        && opts.shuffleTfQuestions is bool
+        && opts.shuffleSaQuestions is bool
+        && opts.shuffleMcOptions is bool
+        && opts.shuffleTfOptions is bool;
+    }
+
     function isValidExamKey(data) {
       return data.keys().hasAll([
           'code', 'ownerId', 'name', 'school', 'cls',
@@ -261,7 +291,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'code', 'ownerId', 'name', 'school', 'cls',
-          'minutes', 'show', 'resultOptions', 'src', 'questionCount',
+          'minutes', 'show', 'resultOptions', 'shuffleOptions', 'src', 'questionCount',
           'createdAt', 'updatedAt'
         ])
         && isValidExamCode(data.code)
@@ -273,6 +303,7 @@ service cloud.firestore {
         && data.minutes is number && data.minutes >= 0 && data.minutes <= 300
         && data.show is bool
         && (!('resultOptions' in data) || isValidExamResultOptions(data.resultOptions))
+        && (!('shuffleOptions' in data) || isValidExamShuffleOptions(data.shuffleOptions))
         && data.src is string && data.src.size() >= 1 && data.src.size() <= 750000
         && data.questionCount is number && data.questionCount >= 1 && data.questionCount <= 120
         && data.createdAt is timestamp
@@ -287,7 +318,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'code', 'ownerId', 'name', 'school', 'cls',
-          'minutes', 'show', 'resultOptions', 'qs', 'ans', 'sols',
+          'minutes', 'show', 'resultOptions', 'shuffleOptions', 'qs', 'ans', 'sols',
           'createdAt', 'updatedAt'
         ])
         && isValidExamCode(data.code)
@@ -299,6 +330,7 @@ service cloud.firestore {
         && data.minutes is number && data.minutes >= 0 && data.minutes <= 300
         && data.show is bool
         && (!('resultOptions' in data) || isValidExamResultOptions(data.resultOptions))
+        && (!('shuffleOptions' in data) || isValidExamShuffleOptions(data.shuffleOptions))
         && data.qs is list && data.qs.size() >= 1 && data.qs.size() <= 120
         && data.qs[0] is map
         && data.ans is list && data.ans.size() <= 120
@@ -471,7 +503,7 @@ service cloud.firestore {
           isAdmin()
           || (
             isVerifiedUser()
-            && request.auth.token.email is string
+            && hasTokenEmail()
             && request.auth.token.email.lower() == emailKey
           )
         );
@@ -639,7 +671,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'school', 'cls', 'minutes', 'show', 'resultOptions', 'src', 'questionCount', 'updatedAt'
+          'name', 'school', 'cls', 'minutes', 'show', 'resultOptions', 'shuffleOptions', 'src', 'questionCount', 'updatedAt'
         ])
         && isApprovedTeacher();
 
@@ -675,7 +707,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'school', 'cls', 'minutes', 'show', 'resultOptions', 'qs', 'ans', 'sols', 'updatedAt'
+          'name', 'school', 'cls', 'minutes', 'show', 'resultOptions', 'shuffleOptions', 'qs', 'ans', 'sols', 'updatedAt'
         ])
         && isApprovedTeacher();
 

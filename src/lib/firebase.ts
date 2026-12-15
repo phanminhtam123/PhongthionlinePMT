@@ -35,6 +35,7 @@ import {
   hasAnyStudentResult,
   normalizeExamMinutes,
   resolveExamResultOptions,
+  resolveExamShuffleConfig,
   type ClassroomMemberRecord,
   type ClassroomRecord,
   type ClassroomStudentSession,
@@ -56,9 +57,13 @@ const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 const googleProvider = new GoogleAuthProvider();
+googleProvider.addScope('email');
+googleProvider.addScope('profile');
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 // Streamlined provider for students (1-tap sign-in when already logged into a single Google account)
 const studentGoogleProvider = new GoogleAuthProvider();
+studentGoogleProvider.addScope('email');
+studentGoogleProvider.addScope('profile');
 
 // Lightweight in-memory TTL caches to eliminate duplicate Firestore round-trips during login & exam entry
 const CACHE_TTL_MS = 60_000;
@@ -513,7 +518,8 @@ export async function ensureStudentProfile(user: User): Promise<UserProfile> {
     return existing;
   }
 
-  const rawEmail = user.email || user.providerData?.[0]?.email || '';
+  // Use user.email strictly so the written email always matches request.auth.token.email in Firestore rules
+  const rawEmail = user.email || '';
   const normalizedEmail = normalizeEmail(rawEmail);
   const email = FIELD_LIMITS.EMAIL_PATTERN.test(normalizedEmail) ? normalizedEmail : '';
   const displayName = clampUtf8Bytes(user.displayName || 'Học sinh', FIELD_LIMITS.FULLNAME_MAX);
@@ -1629,6 +1635,7 @@ export async function saveExamToCloud(
   const finalExamRef = doc(db, 'exams', code);
 
   const resultOptions = resolveExamResultOptions(draft);
+  const shuffleOptions = resolveExamShuffleConfig(draft);
   const effectiveShow = hasAnyStudentResult(resultOptions);
   const studentQuestions = boundedQs.map(({ type, t, o }) => ({
     type: type || 'mc',
@@ -1659,6 +1666,7 @@ export async function saveExamToCloud(
         minutes,
         show: effectiveShow,
         resultOptions,
+        shuffleOptions,
         src: trimmedSrc,
         questionCount: boundedQs.length,
         updatedAt: serverTimestamp(),
@@ -1673,6 +1681,7 @@ export async function saveExamToCloud(
         minutes,
         show: effectiveShow,
         resultOptions,
+        shuffleOptions,
         src: trimmedSrc,
         questionCount: boundedQs.length,
         createdAt: serverTimestamp(),
@@ -1688,6 +1697,7 @@ export async function saveExamToCloud(
         minutes,
         show: effectiveShow,
         resultOptions,
+        shuffleOptions,
         qs: studentQuestions,
         ans: answerKeys,
         sols: solutions,
@@ -1703,6 +1713,7 @@ export async function saveExamToCloud(
         minutes,
         show: effectiveShow,
         resultOptions,
+        shuffleOptions,
         qs: studentQuestions,
         ans: answerKeys,
         sols: solutions,
@@ -1731,6 +1742,7 @@ export async function saveExamToCloud(
     minutes,
     show: effectiveShow,
     resultOptions,
+    shuffleOptions,
     src: trimmedSrc,
     questionCount: boundedQs.length,
   };

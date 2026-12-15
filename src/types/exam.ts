@@ -152,6 +152,88 @@ export function describeExamResultOptions(opts: ExamResultOptions): string {
   return opts.requireLoginForResults ? `${label} (khi đã đăng nhập)` : label;
 }
 
+export interface ExamShuffleConfig {
+  /** Tự động trộn đề riêng cho từng học sinh khi mở bài thi online / HTML */
+  enabled: boolean;
+  /** Trộn thứ tự các câu Trắc nghiệm 4 lựa chọn (TN) */
+  shuffleMcQuestions: boolean;
+  /** Trộn thứ tự các câu Trắc nghiệm Đúng / Sai */
+  shuffleTfQuestions: boolean;
+  /** Trộn thứ tự các câu Trả lời ngắn / Điền đáp số (TLN) */
+  shuffleSaQuestions: boolean;
+  /** Trộn 4 phương án A, B, C, D của câu Trắc nghiệm */
+  shuffleMcOptions: boolean;
+  /** Trộn 4 mệnh đề a, b, c, d của câu Đúng / Sai */
+  shuffleTfOptions: boolean;
+}
+
+export const DEFAULT_EXAM_SHUFFLE_CONFIG: ExamShuffleConfig = {
+  enabled: false,
+  shuffleMcQuestions: true,
+  shuffleTfQuestions: true,
+  shuffleSaQuestions: true,
+  shuffleMcOptions: true,
+  shuffleTfOptions: true,
+};
+
+export function resolveExamShuffleConfig(
+  source?: { shuffleOptions?: Partial<ExamShuffleConfig> | null } | null,
+): ExamShuffleConfig {
+  const raw = source?.shuffleOptions;
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_EXAM_SHUFFLE_CONFIG };
+  }
+  return {
+    enabled: Boolean(raw.enabled),
+    shuffleMcQuestions:
+      typeof raw.shuffleMcQuestions === 'boolean' ? raw.shuffleMcQuestions : true,
+    shuffleTfQuestions:
+      typeof raw.shuffleTfQuestions === 'boolean' ? raw.shuffleTfQuestions : true,
+    shuffleSaQuestions:
+      typeof raw.shuffleSaQuestions === 'boolean' ? raw.shuffleSaQuestions : true,
+    shuffleMcOptions:
+      typeof raw.shuffleMcOptions === 'boolean' ? raw.shuffleMcOptions : true,
+    shuffleTfOptions:
+      typeof raw.shuffleTfOptions === 'boolean' ? raw.shuffleTfOptions : true,
+  };
+}
+
+export function hasActiveStudentShuffle(
+  source?:
+    | { shuffleOptions?: Partial<ExamShuffleConfig> | null }
+    | Partial<ExamShuffleConfig>
+    | null,
+): boolean {
+  if (!source) return false;
+  const raw =
+    'shuffleOptions' in source
+      ? source.shuffleOptions
+      : (source as Partial<ExamShuffleConfig>);
+  const cfg = resolveExamShuffleConfig({ shuffleOptions: raw });
+  return Boolean(
+    cfg.enabled &&
+      (cfg.shuffleMcQuestions ||
+        cfg.shuffleTfQuestions ||
+        cfg.shuffleSaQuestions ||
+        cfg.shuffleMcOptions ||
+        cfg.shuffleTfOptions),
+  );
+}
+
+export function describeExamShuffleConfig(cfg: ExamShuffleConfig): string {
+  if (!hasActiveStudentShuffle(cfg)) {
+    return 'Không tự trộn (giữ nguyên thứ tự đề gốc)';
+  }
+  const parts = [
+    cfg.shuffleMcQuestions ? 'câu TN' : '',
+    cfg.shuffleTfQuestions ? 'câu Đúng/Sai' : '',
+    cfg.shuffleSaQuestions ? 'câu TLN' : '',
+    cfg.shuffleMcOptions ? 'đáp án A–D' : '',
+    cfg.shuffleTfOptions ? 'ý a–d' : '',
+  ].filter(Boolean);
+  return `Tự trộn riêng cho từng HS (${parts.join(', ')})`;
+}
+
 export interface ParsedQuestion {
   type: QuestionType;
   /** Question text / prompt (may include LaTeX, \dothi, \bieudo, \hinh, tikzpicture, tabular) */
@@ -189,6 +271,7 @@ export interface ExamDraft {
   minutes: number;
   show: boolean;
   resultOptions?: ExamResultOptions;
+  shuffleOptions?: ExamShuffleConfig;
   src: string;
 }
 
@@ -208,6 +291,7 @@ export interface PublishedExam {
   minutes: number;
   show: boolean;
   resultOptions?: ExamResultOptions;
+  shuffleOptions?: ExamShuffleConfig;
   qs: StudentQuestion[];
   ans: string[];
   /** Parallel array of cleaned LaTeX solutions; empty unless resultOptions.showSolutions is true */
@@ -238,6 +322,7 @@ export interface PortableExamPayload {
   minutes: number;
   show: boolean;
   resultOptions?: ExamResultOptions;
+  shuffleOptions?: ExamShuffleConfig;
   qs: StudentQuestion[];
   ans: string[];
   sols?: string[];

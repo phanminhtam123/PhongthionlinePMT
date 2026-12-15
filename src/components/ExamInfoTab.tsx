@@ -10,6 +10,8 @@ import {
   PencilLine,
   RotateCcw,
   ShieldCheck,
+  Shuffle,
+  Undo2,
   Upload,
 } from 'lucide-react';
 import {
@@ -19,10 +21,12 @@ import {
   getPresetResultOptions,
   hasAnyStudentResult,
   resolveExamResultOptions,
+  resolveExamShuffleConfig,
   type ExamAuditReport,
   type ExamDraft,
   type ExamResultOptions,
   type ExamResultPreset,
+  type ExamShuffleConfig,
   type FileImportSummary,
 } from '../types/exam';
 import { extractUploadedExamFile, importWordAnswerKeyFile } from '../lib/webExport';
@@ -36,6 +40,11 @@ import {
   parsePlainTextExam,
 } from '../lib/mathParser';
 import { formatExamToExTestLatex } from '../lib/exTestConverter';
+import {
+  formatShuffleSummaryMessage,
+  hasAnyShuffleOptionEnabled,
+  shuffleExamLatex,
+} from '../lib/examShuffle';
 
 interface ExamInfoTabProps {
   draft: ExamDraft;
@@ -77,6 +86,12 @@ export function ExamInfoTab({
   const [showPasteBox, setShowPasteBox] = useState(false);
   const [pasteText, setPasteText] = useState('');
   const [minutesText, setMinutesText] = useState<string>(String(draft.minutes ?? 0));
+  const [preShuffleSrc, setPreShuffleSrc] = useState<string | null>(null);
+  const [shuffleCount, setShuffleCount] = useState(0);
+  const shuffleCfg = resolveExamShuffleConfig(draft);
+  const updateShuffleCfg = (patch: Partial<ExamShuffleConfig>) => {
+    onUpdateDraft({ shuffleOptions: { ...shuffleCfg, ...patch } });
+  };
 
   useEffect(() => {
     setMinutesText((prev) => {
@@ -91,6 +106,36 @@ export function ExamInfoTab({
   const saCount = questions.filter((q) => q.type === 'sa').length;
   const tlCount = questions.filter((q) => q.type === 'tl').length;
   const isDefaultSample = !lastImport && draft.src.trim() === DEFAULT_EXAM_SRC.trim();
+
+  const handleQuickShuffle = () => {
+    if (questions.length === 0) {
+      onNotify('Chưa có câu hỏi nào để trộn.');
+      return;
+    }
+    if (!hasAnyShuffleOptionEnabled(shuffleCfg)) {
+      onNotify('Hãy chọn ít nhất một tùy chọn trộn.');
+      return;
+    }
+    if (preShuffleSrc === null) {
+      setPreShuffleSrc(draft.src);
+    }
+    const res = shuffleExamLatex(draft.src, shuffleCfg);
+    if (res.totalQuestions === 0) {
+      onNotify('Không tìm thấy câu hỏi hợp lệ để trộn.');
+      return;
+    }
+    onUpdateDraft({ src: res.latex });
+    setShuffleCount((c) => c + 1);
+    onNotify(formatShuffleSummaryMessage(res));
+  };
+
+  const handleUndoQuickShuffle = () => {
+    if (preShuffleSrc === null) return;
+    onUpdateDraft({ src: preShuffleSrc });
+    setPreShuffleSrc(null);
+    setShuffleCount(0);
+    onNotify('Đã hoàn tác về thứ tự đề trước khi trộn.');
+  };
 
   const handleFile = async (file: File) => {
     setUploading(true);
@@ -108,6 +153,8 @@ export function ExamInfoTab({
         return;
       }
       onImportComplete(summary);
+      setPreShuffleSrc(null);
+      setShuffleCount(0);
       const rescanNote =
         summary.autoRescannedCount && summary.autoRescannedCount > 0
           ? ` · tự động quét lại ${summary.autoRescannedCount} câu chưa đầy đủ`
@@ -218,6 +265,8 @@ export function ExamInfoTab({
     }
 
     onImportComplete(summary);
+    setPreShuffleSrc(null);
+    setShuffleCount(0);
     setPasteText('');
     setShowPasteBox(false);
     onNotify(
@@ -246,6 +295,8 @@ export function ExamInfoTab({
         detectedMeta: Object.keys(detectedMeta).length > 0 ? detectedMeta : undefined,
       };
       onImportComplete(summary);
+      setPreShuffleSrc(null);
+      setShuffleCount(0);
       onNotify(
         `Đã nhận dạng đề mẫu: ${summary.questionCount} câu hỏi (${summary.detectedAnswerCount} câu có sẵn đáp án), đã lọc sạch phần thừa ngoài ex/bt/vd.`,
       );
@@ -757,7 +808,11 @@ export function ExamInfoTab({
 
           <button
             type="button"
-            onClick={onResetDraft}
+            onClick={() => {
+              setPreShuffleSrc(null);
+              setShuffleCount(0);
+              onResetDraft();
+            }}
             className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg text-sm font-medium text-[#546960] dark:text-[#98aea3] hover:text-[#17231e] dark:hover:text-[#e6eee9] transition-colors"
           >
             <RotateCcw className="w-4 h-4" />
@@ -830,6 +885,115 @@ export function ExamInfoTab({
             </dd>
           </div>
         </dl>
+
+        {/* Quick Shuffle Questions & Options (preserving TN -> TF -> SA order) */}
+        <div className="rounded-xl border border-[#cdd9d2] dark:border-[#34463d] bg-[#f8faf9] dark:bg-[#131c18] p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h4 className="text-xs font-bold text-[#17231e] dark:text-[#e6eee9]">
+              Trộn câu &amp; phương án
+            </h4>
+            {shuffleCount > 0 && (
+              <span className="text-[11px] font-semibold text-[#14503c] dark:text-[#8fd3b6] tabular-nums">
+                Đã trộn {shuffleCount} lần
+              </span>
+            )}
+          </div>
+          <p className="text-[11px] text-[#546960] dark:text-[#98aea3] leading-relaxed">
+            Giữ đúng thứ tự loại:{' '}
+            <strong className="text-[#14503c] dark:text-[#8fd3b6]">
+              TN → Đúng/Sai → Điền đáp số
+            </strong>
+            . Đáp án <code className="font-mono">\True</code> tự động dịch chuyển theo.
+          </p>
+
+          <div className="space-y-1.5 text-xs">
+            <label className="flex items-center gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={shuffleCfg.shuffleMcQuestions}
+                onChange={(e) => updateShuffleCfg({ shuffleMcQuestions: e.target.checked })}
+                className="w-3.5 h-3.5 accent-[#14503c] rounded cursor-pointer"
+              />
+              <span className="tabular-nums">Trộn các câu Trắc nghiệm ({mcCount})</span>
+            </label>
+            <label className="flex items-center gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={shuffleCfg.shuffleTfQuestions}
+                onChange={(e) => updateShuffleCfg({ shuffleTfQuestions: e.target.checked })}
+                className="w-3.5 h-3.5 accent-[#14503c] rounded cursor-pointer"
+              />
+              <span className="tabular-nums">Trộn các câu Đúng / Sai ({tfCount})</span>
+            </label>
+            <label className="flex items-center gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={shuffleCfg.shuffleSaQuestions}
+                onChange={(e) => updateShuffleCfg({ shuffleSaQuestions: e.target.checked })}
+                className="w-3.5 h-3.5 accent-[#14503c] rounded cursor-pointer"
+              />
+              <span className="tabular-nums">Trộn các câu TLN / Điền đáp số ({saCount})</span>
+            </label>
+            <label className="flex items-center gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={shuffleCfg.shuffleMcOptions}
+                onChange={(e) => updateShuffleCfg({ shuffleMcOptions: e.target.checked })}
+                className="w-3.5 h-3.5 accent-[#14503c] rounded cursor-pointer"
+              />
+              <span>Trộn phương án A, B, C, D (TN)</span>
+            </label>
+            <label className="flex items-center gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={shuffleCfg.shuffleTfOptions}
+                onChange={(e) => updateShuffleCfg({ shuffleTfOptions: e.target.checked })}
+                className="w-3.5 h-3.5 accent-[#14503c] rounded cursor-pointer"
+              />
+              <span>Trộn mệnh đề a, b, c, d (Đúng / Sai)</span>
+            </label>
+          </div>
+
+          <div className="pt-2 border-t border-[#dde6e1] dark:border-[#2a3a33]">
+            <label className="flex items-start gap-2 cursor-pointer select-none text-xs">
+              <input
+                type="checkbox"
+                checked={shuffleCfg.enabled}
+                onChange={(e) => updateShuffleCfg({ enabled: e.target.checked })}
+                className="mt-0.5 w-3.5 h-3.5 accent-[#14503c] rounded cursor-pointer shrink-0"
+              />
+              <span className="leading-snug text-[#17231e] dark:text-[#e6eee9]">
+                <strong className="text-[#14503c] dark:text-[#8fd3b6]">
+                  Tự trộn đề riêng cho từng học sinh
+                </strong>{' '}
+                khi mở link thi online / HTML (vẫn chấm điểm chuẩn về 1 bảng thống kê).
+              </span>
+            </label>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            <button
+              type="button"
+              disabled={questions.length === 0 || !hasAnyShuffleOptionEnabled(shuffleCfg)}
+              onClick={handleQuickShuffle}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-lg bg-[#f2c14e] hover:bg-[#e5b33d] disabled:opacity-50 text-[#17231e] text-xs font-bold transition-colors cursor-pointer"
+            >
+              <Shuffle className="w-3.5 h-3.5" />
+              <span>Trộn bản đề ngay</span>
+            </button>
+            {preShuffleSrc !== null && (
+              <button
+                type="button"
+                onClick={handleUndoQuickShuffle}
+                title="Hoàn tác về thứ tự ban đầu"
+                className="inline-flex items-center justify-center gap-1 py-2 px-3 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors cursor-pointer"
+              >
+                <Undo2 className="w-3.5 h-3.5" />
+                <span>Hoàn tác</span>
+              </button>
+            )}
+          </div>
+        </div>
 
         <button
           type="button"

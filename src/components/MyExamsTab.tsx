@@ -15,6 +15,7 @@ import {
   Save,
   Search,
   ShieldCheck,
+  Shuffle,
   Trash2,
   Upload,
   X,
@@ -27,6 +28,7 @@ import {
   detectResultPreset,
   formatExamMinutes,
   getPresetResultOptions,
+  hasActiveStudentShuffle,
   hasAnyStudentResult,
   normalizeExamMinutes,
   resolveExamResultOptions,
@@ -89,6 +91,7 @@ interface MyExamsTabProps {
   onRefreshExams: () => Promise<void>;
   onExamSavedToCloud: (record: ExamKeyRecord) => void;
   onSelectExamForEdit: (exam: ExamKeyRecord) => void;
+  onShuffleExam?: (exam: ExamKeyRecord) => void;
   onGoToAuditExam: (exam: ExamKeyRecord) => void;
   onLoadBatchItemForReview: (draft: ExamDraft, summary: FileImportSummary) => void;
   onGoToStatsForExam: (code: string) => void;
@@ -130,6 +133,7 @@ export function MyExamsTab({
   onRefreshExams,
   onExamSavedToCloud,
   onSelectExamForEdit,
+  onShuffleExam,
   onGoToAuditExam,
   onLoadBatchItemForReview,
   onGoToStatsForExam,
@@ -1112,6 +1116,7 @@ export function MyExamsTab({
                           item.cls ? `Lớp ${item.cls}` : '',
                           formatExamMinutes(item.minutes),
                           `${item.questionCount} câu`,
+                          hasActiveStudentShuffle(item) ? 'Tự trộn cho HS' : '',
                           updatedLabel,
                         ]
                           .filter(Boolean)
@@ -1154,6 +1159,17 @@ export function MyExamsTab({
                       <Pencil className="w-3.5 h-3.5" />
                       <span>Sửa</span>
                     </button>
+
+                    {onShuffleExam && (
+                      <button
+                        type="button"
+                        onClick={() => onShuffleExam(item)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold text-[#14503c] dark:text-[#8fd3b6] hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap cursor-pointer"
+                      >
+                        <Shuffle className="w-3.5 h-3.5" />
+                        <span>Trộn đề</span>
+                      </button>
+                    )}
 
                     <button
                       type="button"

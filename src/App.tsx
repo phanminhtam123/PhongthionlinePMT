@@ -4,6 +4,7 @@ import type { User } from 'firebase/auth';
 import {
   DEFAULT_EXAM_RESULT_OPTIONS,
   resolveExamResultOptions,
+  resolveExamShuffleConfig,
   type ClassroomStudentSession,
   type ExamDraft,
   type ExamKeyRecord,
@@ -177,6 +178,7 @@ export default function App() {
   const [lastImport, setLastImport] = useState<FileImportSummary | null>(null);
   const [verifiedMap, setVerifiedMap] = useState<Record<number, string>>({});
   const [focusLine, setFocusLine] = useState<{ line: number; seq: number } | null>(null);
+  const [openShuffleSignal, setOpenShuffleSignal] = useState(0);
   const [pendingBatchFiles, setPendingBatchFiles] = useState<File[] | null>(null);
   const [statsSelectedCode, setStatsSelectedCode] = useState<string>('');
   const [cloudExams, setCloudExams] = useState<ExamKeyRecord[]>([]);
@@ -1151,10 +1153,28 @@ export default function App() {
                   minutes: ex.minutes,
                   show: ex.show,
                   resultOptions: resolveExamResultOptions(ex),
+                  shuffleOptions: resolveExamShuffleConfig(ex),
                   src: ex.src,
                 });
                 setLastImport(null);
                 setVerifiedMap({});
+                setTab(1);
+              }}
+              onShuffleExam={(ex) => {
+                setDraft({
+                  code: ex.code,
+                  name: ex.name,
+                  school: ex.school,
+                  cls: ex.cls,
+                  minutes: ex.minutes,
+                  show: ex.show,
+                  resultOptions: resolveExamResultOptions(ex),
+                  shuffleOptions: resolveExamShuffleConfig(ex),
+                  src: ex.src,
+                });
+                setLastImport(null);
+                setVerifiedMap({});
+                setOpenShuffleSignal((s) => s + 1);
                 setTab(1);
               }}
               onGoToAuditExam={(ex) => {
@@ -1166,6 +1186,7 @@ export default function App() {
                   minutes: ex.minutes,
                   show: ex.show,
                   resultOptions: resolveExamResultOptions(ex),
+                  shuffleOptions: resolveExamShuffleConfig(ex),
                   src: ex.src,
                 });
                 setLastImport(null);
@@ -1255,10 +1276,14 @@ export default function App() {
             audit={draftAudit}
             lastImport={lastImport}
             focusLine={focusLine}
+            openShuffleSignal={openShuffleSignal}
             saving={saving}
             rescanningIndices={rescanningIndices}
             rescanningAll={rescanningAll}
             onChangeSrc={(src) => setDraft((prev) => ({ ...prev, src }))}
+            onUpdateShuffleOptions={(shuffleOptions) =>
+              setDraft((prev) => ({ ...prev, shuffleOptions }))
+            }
             onSave={async () => {
               await handleSaveExam();
             }}
@@ -1307,6 +1332,7 @@ export default function App() {
                 minutes: ex.minutes,
                 show: ex.show,
                 resultOptions: resolveExamResultOptions(ex),
+                shuffleOptions: resolveExamShuffleConfig(ex),
                 src: ex.src,
               });
               setLastImport(null);
@@ -1325,6 +1351,7 @@ export default function App() {
                   minutes: examToLoad.minutes,
                   show: examToLoad.show,
                   resultOptions: resolveExamResultOptions(examToLoad),
+                  shuffleOptions: resolveExamShuffleConfig(examToLoad),
                   src: examToLoad.src,
                 });
                 setLastImport(null);

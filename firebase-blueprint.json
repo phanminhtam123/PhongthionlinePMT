@@ -167,6 +167,26 @@
             "requireLoginForResults"
           ]
         },
+        "shuffleOptions": {
+          "type": "object",
+          "description": "Automatic per-student question/option shuffle configuration preserving TN -> True/False -> Short Answer order.",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "shuffleMcQuestions": { "type": "boolean" },
+            "shuffleTfQuestions": { "type": "boolean" },
+            "shuffleSaQuestions": { "type": "boolean" },
+            "shuffleMcOptions": { "type": "boolean" },
+            "shuffleTfOptions": { "type": "boolean" }
+          },
+          "required": [
+            "enabled",
+            "shuffleMcQuestions",
+            "shuffleTfQuestions",
+            "shuffleSaQuestions",
+            "shuffleMcOptions",
+            "shuffleTfOptions"
+          ]
+        },
         "src": {
           "type": "string",
           "minLength": 1,
@@ -253,6 +273,26 @@
             "showAnswerKey",
             "showSolutions",
             "requireLoginForResults"
+          ]
+        },
+        "shuffleOptions": {
+          "type": "object",
+          "description": "Automatic per-student question/option shuffle configuration preserving TN -> True/False -> Short Answer order.",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "shuffleMcQuestions": { "type": "boolean" },
+            "shuffleTfQuestions": { "type": "boolean" },
+            "shuffleSaQuestions": { "type": "boolean" },
+            "shuffleMcOptions": { "type": "boolean" },
+            "shuffleTfOptions": { "type": "boolean" }
+          },
+          "required": [
+            "enabled",
+            "shuffleMcQuestions",
+            "shuffleTfQuestions",
+            "shuffleSaQuestions",
+            "shuffleMcOptions",
+            "shuffleTfOptions"
           ]
         },
         "qs": {

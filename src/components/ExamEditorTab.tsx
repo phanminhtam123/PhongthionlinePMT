@@ -12,14 +12,27 @@ import {
   RefreshCw,
   Save,
   ShieldCheck,
+  Shuffle,
+  Undo2,
   Wand2,
 } from 'lucide-react';
-import type { ExamAuditReport, ExamDraft, FileImportSummary } from '../types/exam';
+import {
+  resolveExamShuffleConfig,
+  type ExamAuditReport,
+  type ExamDraft,
+  type ExamShuffleConfig,
+  type FileImportSummary,
+} from '../types/exam';
 import {
   extractCleanLatexQuestionBlocks,
   hasLatexQuestionEnvironments,
   parsePlainTextExam,
 } from '../lib/mathParser';
+import {
+  formatShuffleSummaryMessage,
+  hasAnyShuffleOptionEnabled,
+  shuffleExamLatex,
+} from '../lib/examShuffle';
 import {
   buildCompleteExTestDocument,
   formatExamToExTestLatex,
@@ -37,10 +50,12 @@ interface ExamEditorTabProps {
   audit: ExamAuditReport;
   lastImport: FileImportSummary | null;
   focusLine: { line: number; seq: number } | null;
+  openShuffleSignal?: number;
   saving: boolean;
   rescanningIndices?: number[];
   rescanningAll?: boolean;
   onChangeSrc: (src: string) => void;
+  onUpdateShuffleOptions?: (next: ExamShuffleConfig) => void;
   onSave: () => Promise<void>;
   onGoToAudit: () => void;
   onGoToExport: () => void;
@@ -119,10 +134,12 @@ export function ExamEditorTab({
   audit,
   lastImport,
   focusLine,
+  openShuffleSignal = 0,
   saving,
   rescanningIndices = [],
   rescanningAll = false,
   onChangeSrc,
+  onUpdateShuffleOptions,
   onSave,
   onGoToAudit,
   onGoToExport,
@@ -134,11 +151,61 @@ export function ExamEditorTab({
   const imageInputRef = useRef<HTMLInputElement>(null);
   const answerKeyInputRef = useRef<HTMLInputElement>(null);
   const lastFocusedSeqRef = useRef<number | null>(null);
+  const lastShuffleSignalRef = useRef<number>(openShuffleSignal);
   const [showLatex, setShowLatex] = useState(false);
   const [insertingImg, setInsertingImg] = useState(false);
   const [mergingKey, setMergingKey] = useState(false);
   const [imageModalIndex, setImageModalIndex] = useState<number | null>(null);
+  const [showShufflePanel, setShowShufflePanel] = useState(() => openShuffleSignal > 0);
+  const [preShuffleSrc, setPreShuffleSrc] = useState<string | null>(null);
+  const [shuffleCount, setShuffleCount] = useState(0);
   const questions = audit.questions;
+  const mcCount = useMemo(() => questions.filter((q) => q.type === 'mc').length, [questions]);
+  const tfCount = useMemo(() => questions.filter((q) => q.type === 'tf').length, [questions]);
+  const saCount = useMemo(() => questions.filter((q) => q.type === 'sa').length, [questions]);
+  const tlCount = useMemo(() => questions.filter((q) => q.type === 'tl').length, [questions]);
+
+  const shuffleCfg = resolveExamShuffleConfig(draft);
+  const updateShuffleCfg = (patch: Partial<ExamShuffleConfig>) => {
+    onUpdateShuffleOptions?.({ ...shuffleCfg, ...patch });
+  };
+
+  useEffect(() => {
+    if (openShuffleSignal > 0 && openShuffleSignal !== lastShuffleSignalRef.current) {
+      lastShuffleSignalRef.current = openShuffleSignal;
+      setShowShufflePanel(true);
+    }
+  }, [openShuffleSignal]);
+
+  const handleShuffleExam = () => {
+    if (questions.length === 0) {
+      onNotify('Chưa có câu hỏi nào để trộn.');
+      return;
+    }
+    if (!hasAnyShuffleOptionEnabled(shuffleCfg)) {
+      onNotify('Hãy chọn ít nhất một tùy chọn trộn (câu hỏi hoặc phương án).');
+      return;
+    }
+    if (preShuffleSrc === null) {
+      setPreShuffleSrc(draft.src);
+    }
+    const res = shuffleExamLatex(draft.src, shuffleCfg);
+    if (res.totalQuestions === 0) {
+      onNotify('Không tìm thấy câu hỏi hợp lệ để trộn.');
+      return;
+    }
+    onChangeSrc(res.latex);
+    setShuffleCount((c) => c + 1);
+    onNotify(formatShuffleSummaryMessage(res));
+  };
+
+  const handleUndoShuffle = () => {
+    if (preShuffleSrc === null) return;
+    onChangeSrc(preShuffleSrc);
+    setPreShuffleSrc(null);
+    setShuffleCount(0);
+    onNotify('Đã hoàn tác về thứ tự câu hỏi và phương án trước khi trộn.');
+  };
 
   const hasEnvs = useMemo(() => hasLatexQuestionEnvironments(draft.src), [draft.src]);
   const isPlainTextMode = !hasEnvs && questions.length > 0;
@@ -356,6 +423,21 @@ export function ExamEditorTab({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            disabled={questions.length === 0}
+            onClick={() => setShowShufflePanel((prev) => !prev)}
+            aria-expanded={showShufflePanel}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-50 cursor-pointer ${
+              showShufflePanel
+                ? 'border-[#14503c] dark:border-[#8fd3b6] bg-[#edf6f1] dark:bg-[#163026] text-[#14503c] dark:text-[#8fd3b6]'
+                : 'border-[#f2c14e] bg-[#fff9eb] hover:bg-[#fef2cf] dark:bg-[#2a2414] dark:border-[#b88c24] dark:hover:bg-[#382f18] text-[#8a6108] dark:text-[#f7d277]'
+            }`}
+          >
+            <Shuffle className="w-3.5 h-3.5" />
+            <span>Trộn câu &amp; phương án</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setShowLatex((prev) => !prev)}
             aria-pressed={showLatex}
             className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap ${
@@ -415,6 +497,142 @@ export function ExamEditorTab({
           </button>
         </div>
       </div>
+
+      {/* Expandable Shuffle Questions & Options Panel */}
+      {showShufflePanel && (
+        <div className="bg-white dark:bg-[#18221e] border border-[#14503c]/40 dark:border-[#8fd3b6]/40 rounded-xl p-4 sm:p-5 space-y-3.5 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-[#17231e] dark:text-[#e6eee9]">
+                Trộn câu hỏi &amp; phương án (giữ nguyên thứ tự loại)
+              </h3>
+              <p className="text-xs text-[#546960] dark:text-[#98aea3] mt-0.5 tabular-nums">
+                Thứ tự sau trộn:{' '}
+                <strong className="text-[#14503c] dark:text-[#8fd3b6]">
+                  Trắc nghiệm ({mcCount}) → Đúng / Sai ({tfCount}) → Điền đáp số ({saCount})
+                  {tlCount > 0 ? ` → Tự luận (${tlCount})` : ''}
+                </strong>
+              </p>
+            </div>
+            {shuffleCount > 0 && (
+              <span className="text-xs font-semibold text-[#14503c] dark:text-[#8fd3b6] tabular-nums">
+                Đã trộn {shuffleCount} lần
+              </span>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-x-5 gap-y-2.5 text-xs sm:text-sm">
+            <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={shuffleCfg.shuffleMcQuestions}
+                onChange={(e) => updateShuffleCfg({ shuffleMcQuestions: e.target.checked })}
+                className="w-4 h-4 accent-[#14503c] rounded cursor-pointer"
+              />
+              <span className="font-medium text-[#17231e] dark:text-[#e6eee9] tabular-nums">
+                Trộn các câu Trắc nghiệm ({mcCount})
+              </span>
+            </label>
+
+            <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={shuffleCfg.shuffleTfQuestions}
+                onChange={(e) => updateShuffleCfg({ shuffleTfQuestions: e.target.checked })}
+                className="w-4 h-4 accent-[#14503c] rounded cursor-pointer"
+              />
+              <span className="font-medium text-[#17231e] dark:text-[#e6eee9] tabular-nums">
+                Trộn các câu Đúng / Sai ({tfCount})
+              </span>
+            </label>
+
+            <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={shuffleCfg.shuffleSaQuestions}
+                onChange={(e) => updateShuffleCfg({ shuffleSaQuestions: e.target.checked })}
+                className="w-4 h-4 accent-[#14503c] rounded cursor-pointer"
+              />
+              <span className="font-medium text-[#17231e] dark:text-[#e6eee9] tabular-nums">
+                Trộn các câu TLN / Điền đáp số ({saCount})
+              </span>
+            </label>
+
+            <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={shuffleCfg.shuffleMcOptions}
+                onChange={(e) => updateShuffleCfg({ shuffleMcOptions: e.target.checked })}
+                className="w-4 h-4 accent-[#14503c] rounded cursor-pointer"
+              />
+              <span className="font-medium text-[#17231e] dark:text-[#e6eee9]">
+                Trộn phương án A, B, C, D (TN)
+              </span>
+            </label>
+
+            <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={shuffleCfg.shuffleTfOptions}
+                onChange={(e) => updateShuffleCfg({ shuffleTfOptions: e.target.checked })}
+                className="w-4 h-4 accent-[#14503c] rounded cursor-pointer"
+              />
+              <span className="font-medium text-[#17231e] dark:text-[#e6eee9]">
+                Trộn mệnh đề a, b, c, d (Đúng / Sai)
+              </span>
+            </label>
+          </div>
+
+          {onUpdateShuffleOptions && (
+            <div className="rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-[#f8faf9] dark:bg-[#131c18] px-3.5 py-2.5">
+              <label className="flex items-start gap-2.5 cursor-pointer select-none text-xs sm:text-sm">
+                <input
+                  type="checkbox"
+                  checked={shuffleCfg.enabled}
+                  onChange={(e) => updateShuffleCfg({ enabled: e.target.checked })}
+                  className="mt-0.5 w-4 h-4 accent-[#14503c] rounded cursor-pointer shrink-0"
+                />
+                <span className="text-[#17231e] dark:text-[#e6eee9]">
+                  <strong className="text-[#14503c] dark:text-[#8fd3b6]">
+                    Tự động trộn đề riêng cho từng học sinh khi mở link thi online / HTML
+                  </strong>{' '}
+                  <span className="text-xs text-[#546960] dark:text-[#98aea3]">
+                    (mỗi học sinh nhận 1 mã đề trộn riêng theo các mục đã tick ở trên, bài nộp vẫn tự quy đổi về đáp án gốc để chấm và thống kê chuẩn xác)
+                  </span>
+                </span>
+              </label>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#e5ede8] dark:border-[#26352e]">
+            <p className="text-xs text-[#546960] dark:text-[#98aea3]">
+              Tự động giữ chuẩn đáp án <code className="font-mono">\True</code>, đồng bộ lời giải{' '}
+              <code className="font-mono">\loigiai</code> (kể cả <code className="font-mono">\itemch</code> Đúng/Sai) và không đảo câu có &ldquo;Cả A và B / Tất cả&rdquo;.
+            </p>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {preShuffleSrc !== null && (
+                <button
+                  type="button"
+                  onClick={handleUndoShuffle}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors cursor-pointer"
+                >
+                  <Undo2 className="w-3.5 h-3.5" />
+                  <span>Hoàn tác trộn</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={questions.length === 0 || !hasAnyShuffleOptionEnabled(shuffleCfg)}
+                onClick={handleShuffleExam}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#14503c] hover:bg-[#0f3f2f] disabled:opacity-50 text-white text-xs font-bold transition-colors cursor-pointer"
+              >
+                <Shuffle className="w-3.5 h-3.5" />
+                <span>Trộn đề ngay</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Smart Format Conversion & Recovery Banners */}
       {isPlainTextMode && (

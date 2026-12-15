@@ -2,9 +2,11 @@ import LZString from 'lz-string';
 import mammoth from 'mammoth';
 import {
   formatExamMinutes,
+  hasActiveStudentShuffle,
   hasAnyStudentResult,
   normalizeExamMinutes,
   resolveExamResultOptions,
+  resolveExamShuffleConfig,
   type ExamDraft,
   type ExamResultOptions,
   type FileImportSummary,
@@ -89,12 +91,16 @@ export function buildOnlineExamUrl(code: string, customBase?: string): string {
 
 /** Self-contained portable web link (#web=<lz-compressed>) — opens anywhere without database lookup or login */
 export function encodePortableExamUrl(
-  draft: Pick<ExamDraft, 'code' | 'name' | 'school' | 'cls' | 'minutes' | 'show' | 'resultOptions'>,
+  draft: Pick<
+    ExamDraft,
+    'code' | 'name' | 'school' | 'cls' | 'minutes' | 'show' | 'resultOptions' | 'shuffleOptions'
+  >,
   parsedQs: ParsedQuestion[],
   includeAnswers: boolean,
   customBase?: string,
 ): { url: string; charCount: number; qrCompatible: boolean } {
   const baseOpts = resolveExamResultOptions(draft, { defaultRequireLogin: false });
+  const shuffleCfg = resolveExamShuffleConfig(draft);
   const effectiveOpts: ExamResultOptions = includeAnswers
     ? hasAnyStudentResult(baseOpts)
       ? { ...baseOpts, requireLoginForResults: false }
@@ -124,6 +130,7 @@ export function encodePortableExamUrl(
     minutes: normalizeExamMinutes(draft.minutes),
     show: showResults,
     resultOptions: effectiveOpts,
+    ...(hasActiveStudentShuffle(shuffleCfg) ? { shuffleOptions: shuffleCfg } : {}),
     qs: parsedQs.map(({ type, t, o }) => ({ type, t, o })),
     ans: showResults ? parsedQs.map((q) => q.a) : [],
     ...(sols.some(Boolean) ? { sols } : {}),
@@ -162,6 +169,9 @@ export function decodePortableExamFromHash(hash: string): PortableExamPayload | 
       minutes: normalizeExamMinutes(data.minutes),
       show: Boolean(data.show) || hasAnyStudentResult(resultOptions),
       resultOptions,
+      ...(data.shuffleOptions
+        ? { shuffleOptions: resolveExamShuffleConfig({ shuffleOptions: data.shuffleOptions }) }
+        : {}),
       qs: data.qs.slice(0, 120).map((q) => ({
         type: q.type === 'tf' || q.type === 'sa' || q.type === 'tl' ? q.type : 'mc',
         t: String(q.t ?? ''),
@@ -226,11 +236,15 @@ export function slugifyFilename(name: string): string {
 
 /** Exports a complete standalone single-file HTML web page that teachers can host anywhere or send directly */
 export function generateStandaloneExamHtml(
-  draft: Pick<ExamDraft, 'code' | 'name' | 'school' | 'cls' | 'minutes' | 'show' | 'resultOptions'>,
+  draft: Pick<
+    ExamDraft,
+    'code' | 'name' | 'school' | 'cls' | 'minutes' | 'show' | 'resultOptions' | 'shuffleOptions'
+  >,
   parsedQs: ParsedQuestion[],
   includeAnswers: boolean,
 ): string {
   const baseOpts = resolveExamResultOptions(draft, { defaultRequireLogin: false });
+  const shuffleCfg = resolveExamShuffleConfig(draft);
   const effectiveOpts: ExamResultOptions = includeAnswers
     ? hasAnyStudentResult(baseOpts)
       ? { ...baseOpts, requireLoginForResults: false }
@@ -264,6 +278,7 @@ export function generateStandaloneExamHtml(
     minutes: normalizeExamMinutes(draft.minutes),
     show: showResults,
     opts: effectiveOpts,
+    shuffle: shuffleCfg,
     qs: renderedQuestions,
     ans: showResults ? parsedQs.map((q) => q.a) : [],
   };
@@ -339,9 +354,44 @@ function part(q,key,a=''){
   if(q.type==='tf'){const n=[0,1,2,3].filter(k=>a[k]&&a[k]===key[k]).length;return[[0,.1,.25,.5,1][n],1]}
   return[0,0];
 }
+function permArr(n){
+  const a=Array.from({length:n},(_,i)=>i);
+  if(n<=1)return a;
+  for(let t=0;t<4;t++){
+    for(let i=n-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));const x=a[i];a[i]=a[j];a[j]=x}
+    if(a.some((v,i)=>v!==i))return a;
+  }
+  const x=a[0];a[0]=a[1];a[1]=x;return a;
+}
+function buildRunExam(){
+  const sh=EXAM.shuffle;
+  if(!sh||!sh.enabled)return{qs:EXAM.qs,ans:EXAM.ans};
+  const mc=[],tf=[],sa=[],tl=[];
+  EXAM.qs.forEach((q,i)=>{if(q.type==='mc')mc.push(i);else if(q.type==='tf')tf.push(i);else if(q.type==='sa')sa.push(i);else tl.push(i)});
+  const shuf=arr=>arr.length>=2?permArr(arr.length).map(k=>arr[k]):arr;
+  const order=[...(sh.shuffleMcQuestions?shuf(mc):mc),...(sh.shuffleTfQuestions?shuf(tf):tf),...(sh.shuffleSaQuestions?shuf(sa):sa),...tl];
+  const fixedRx=/(?:cả\\s+(?:hai|ba|bốn|2|3|4|[a-d]\\s*(?:và|,|&)\\s*[a-d])|tất\\s+cả\\s+(?:các\\s+)?(?:đáp\\s+án|phương\\s+án|câu|ý)\\s+trên|các\\s+(?:đáp\\s+án|phương\\s+án)\\s+trên)/i;
+  const qs=[],ans=[];
+  order.forEach(idx=>{
+    const q=EXAM.qs[idx];const k=EXAM.ans[idx]||'';
+    if(q.type==='mc'&&sh.shuffleMcOptions&&q.oHtml.length>=2&&!q.oHtml.some(h=>fixedRx.test(h))){
+      const p=permArr(q.oHtml.length);
+      const ci=L.indexOf(String(k).trim().toUpperCase());
+      const di=ci>=0?p.indexOf(ci):-1;
+      qs.push({...q,oHtml:p.map(x=>q.oHtml[x])});
+      ans.push(di>=0?L[di]:k);
+    }else if(q.type==='tf'&&sh.shuffleTfOptions&&q.oHtml.length>=2){
+      const p=permArr(q.oHtml.length);
+      qs.push({...q,oHtml:p.map(x=>q.oHtml[x])});
+      ans.push(k?p.map(x=>k[x]||'-').join(''):'');
+    }else{qs.push(q);ans.push(k)}
+  });
+  return{qs,ans:EXAM.ans.length?ans:[]};
+}
+let RUN={qs:EXAM.qs,ans:EXAM.ans};
 function score(ans){
   let g=0,m=0;
-  EXAM.qs.forEach((q,i)=>{const[x,y]=part(q,EXAM.ans[i]||'',ans[i]||'');g+=x;m+=y});
+  RUN.qs.forEach((q,i)=>{const[x,y]=part(q,RUN.ans[i]||'',ans[i]||'');g+=x;m+=y});
   return m?Math.round(g/m*1000)/100:0;
 }
 function renderStart(){
@@ -354,10 +404,11 @@ function renderStart(){
   };
 }
 function startExam(name,cls){
+  RUN=buildRunExam();
   const isUntimed=!EXAM.minutes||EXAM.minutes<=0;
   const end=isUntimed?0:Date.now()+EXAM.minutes*60000;
   let iv=null;
-  const qsHtml=EXAM.qs.map((q,i)=>{
+  const qsHtml=RUN.qs.map((q,i)=>{
     let body='<div class="card"><b>Câu '+(i+1)+'.</b> <div style="white-space:pre-line;margin-top:4px">'+q.tHtml+'</div>';
     if(q.type==='mc'){
       body+=q.oHtml.map((o,k)=>'<label class="opt"><input type="radio" name="q'+i+'" value="'+L[k]+'"><i>'+L[k]+'</i><span>'+o+'</span></label>').join('');
@@ -374,17 +425,17 @@ function startExam(name,cls){
   const finish=()=>{
     if(iv)clearInterval(iv);
     const getVal=nm=>app.querySelector('[name="'+nm+'"]:checked')?.value||'-';
-    const ans=EXAM.qs.map((q,i)=>q.type==='tf'?[0,1,2,3].map(k=>getVal('q'+i+'_'+k)).join(''):q.type==='sa'?(app.querySelector('[name="q'+i+'"]')?.value||''):q.type==='mc'?getVal('q'+i):'');
+    const ans=RUN.qs.map((q,i)=>q.type==='tf'?[0,1,2,3].map(k=>getVal('q'+i+'_'+k)).join(''):q.type==='sa'?(app.querySelector('[name="q'+i+'"]')?.value||''):q.type==='mc'?getVal('q'+i):'');
     const opts=EXAM.opts||{showScore:EXAM.show,showCorrectWrong:EXAM.show,showAnswerKey:EXAM.show,showSolutions:false};
     const sc=EXAM.show&&opts.showScore?score(ans):null;
     const showDetails=EXAM.show&&(opts.showCorrectWrong||opts.showAnswerKey||opts.showSolutions);
     let rev='';
     if(showDetails){
-      rev=EXAM.qs.map((q,i)=>{
-        const[g,m]=part(q,EXAM.ans[i]||'',ans[i]||'');
+      rev=RUN.qs.map((q,i)=>{
+        const[g,m]=part(q,RUN.ans[i]||'',ans[i]||'');
         const ok=m>0&&g===m;
         const statusHtml=opts.showCorrectWrong?' — <span class="'+(ok?'ok':'bad')+'">'+(ok?'Đúng hoàn toàn':'Chưa đạt trọn điểm')+' ('+g+'/'+m+')</span>':'';
-        const keyHtml=opts.showAnswerKey?' · Đáp án đúng: <b>'+(EXAM.ans[i]||'–')+'</b>':'';
+        const keyHtml=opts.showAnswerKey?' · Đáp án đúng: <b>'+(RUN.ans[i]||'–')+'</b>':'';
         const solHtml=opts.showSolutions&&q.solHtml?'<div style="margin-top:10px;padding:10px 12px;border-left:3px solid var(--accent);background:rgba(20,80,60,.06);border-radius:6px"><div style="font-weight:700;font-size:13px;color:var(--accent);margin-bottom:4px">Lời giải chi tiết</div><div>'+q.solHtml+'</div></div>':'';
         return '<div class="card"><b>Câu '+(i+1)+'</b>'+statusHtml+'<div style="margin-top:6px;font-size:14px">Bài làm: <b>'+(ans[i]||'Chưa trả lời')+'</b>'+keyHtml+'</div>'+solHtml+'</div>';
       }).join('');

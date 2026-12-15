@@ -20,8 +20,11 @@ import {
 import type { User } from 'firebase/auth';
 import {
   describeExamResultOptions,
+  describeExamShuffleConfig,
   formatExamMinutes,
+  hasActiveStudentShuffle,
   resolveExamResultOptions,
+  resolveExamShuffleConfig,
   type ExamDraft,
   type ExamKeyRecord,
   type ParsedQuestion,
@@ -306,6 +309,11 @@ export function WebLinkExporter({
               ) : (
                 <p className="tabular-nums">
                   <strong>Đề thi đã vượt qua kiểm duyệt chi tiết</strong> ({activeQuestions.length} câu · 0 lỗi · 0 cảnh báo). Sẵn sàng xuất link web.
+                </p>
+              )}
+              {hasActiveStudentShuffle(activeExam) && (
+                <p className="text-xs font-semibold opacity-95">
+                  Chế độ trộn tự động: {describeExamShuffleConfig(resolveExamShuffleConfig(activeExam))} (giữ nguyên thứ tự TN → Đúng/Sai → TLN).
                 </p>
               )}
             </div>
