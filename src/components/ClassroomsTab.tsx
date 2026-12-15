@@ -15,6 +15,7 @@ import {
 import type { User } from 'firebase/auth';
 import type { ClassroomMemberRecord, ClassroomRecord, ExamKeyRecord } from '../types/exam';
 import {
+  countClassroomsMembersBatch,
   createClassroom,
   deleteClassroom,
   formatFirestoreErrorForUser,
@@ -54,6 +55,7 @@ export function ClassroomsTab({
 
   // Selected class members & actions
   const [members, setMembers] = useState<ClassroomMemberRecord[]>([]);
+  const [memberCounts, setMemberCounts] = useState<Record<string, number>>({});
   const [loadingMembers, setLoadingMembers] = useState(false);
   const [savingExams, setSavingExams] = useState(false);
   const [confirmDeleteClass, setConfirmDeleteClass] = useState(false);
@@ -69,6 +71,15 @@ export function ClassroomsTab({
         if (prev && items.some((c) => c.code === prev)) return prev;
         return items[0]?.code || '';
       });
+      if (items.length > 0) {
+        countClassroomsMembersBatch(items.map((c) => c.code))
+          .then((counts) => {
+            setMemberCounts((prev) => ({ ...prev, ...counts }));
+          })
+          .catch(() => {
+            // ignore non-critical badge count failure
+          });
+      }
     } catch (err) {
       onNotify(formatFirestoreErrorForUser(err, 'Không tải được danh sách lớp học.'));
     } finally {
@@ -92,6 +103,7 @@ export function ClassroomsTab({
       try {
         const list = await listClassroomMembers(code);
         setMembers(list);
+        setMemberCounts((prev) => ({ ...prev, [code]: list.length }));
       } catch (err) {
         onNotify(formatFirestoreErrorForUser(err, 'Không tải được danh sách học sinh trong lớp.'));
       } finally {
@@ -135,6 +147,7 @@ export function ClassroomsTab({
         examCodes: [],
       });
       setClassrooms((prev) => [created, ...prev.filter((c) => c.code !== created.code)]);
+      setMemberCounts((prev) => ({ ...prev, [created.code]: 0 }));
       setSelectedCode(created.code);
       setNewName('');
       setNewGrade('');
@@ -203,6 +216,11 @@ export function ClassroomsTab({
         setSelectedCode(remaining[0]?.code || '');
         return remaining;
       });
+      setMemberCounts((prev) => {
+        const next = { ...prev };
+        delete next[targetCode];
+        return next;
+      });
       onNotify(`Đã xóa lớp ${targetCode}.`);
     } catch (err) {
       onNotify(formatFirestoreErrorForUser(err, 'Không xóa được lớp học này.'));
@@ -214,7 +232,11 @@ export function ClassroomsTab({
     try {
       await removeClassroomMember(selectedClassroom.code, member);
       setConfirmRemoveMemberKey(null);
-      setMembers((prev) => prev.filter((m) => m.authKey !== member.authKey));
+      setMembers((prev) => {
+        const next = prev.filter((m) => m.authKey !== member.authKey);
+        setMemberCounts((counts) => ({ ...counts, [selectedClassroom.code]: next.length }));
+        return next;
+      });
       onNotify(`Đã xóa ${member.fullName} khỏi lớp ${selectedClassroom.code} (học sinh có thể đăng ký mật khẩu mới).`);
     } catch (err) {
       onNotify(formatFirestoreErrorForUser(err, 'Không xóa được học sinh khỏi lớp.'));
@@ -437,8 +459,19 @@ export function ClassroomsTab({
                         {cls.active ? 'Đang mở' : 'Tạm khóa'}
                       </span>
                     </div>
-                    <div className="font-bold text-sm text-[#17231e] dark:text-[#e6eee9] mt-2 truncate">
-                      {cls.name}
+                    <div className="flex items-center gap-2 mt-2">
+                      <span className="font-bold text-sm text-[#17231e] dark:text-[#e6eee9] truncate">
+                        {cls.name}
+                      </span>
+                      {memberCounts[cls.code] !== undefined && (
+                        <span
+                          title={`${memberCounts[cls.code]} học sinh đã tham gia lớp`}
+                          aria-label={`${memberCounts[cls.code]} học sinh đã tham gia lớp`}
+                          className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-red-600 text-white text-[11px] font-bold leading-none tabular-nums shadow-xs shrink-0"
+                        >
+                          {memberCounts[cls.code]}
+                        </span>
+                      )}
                     </div>
                     <div className="text-xs text-[#546960] dark:text-[#98aea3] mt-0.5 flex items-center justify-between gap-2">
                       <span className="truncate">{cls.school || cls.grade || 'Chưa ghi trường'}</span>
@@ -463,9 +496,18 @@ export function ClassroomsTab({
                       <span className="font-mono text-lg font-bold tracking-widest px-3 py-1 rounded-lg bg-[#14503c] text-[#f2c14e]">
                         {selectedClassroom.code}
                       </span>
-                      <h2 className="text-lg font-bold text-[#17231e] dark:text-[#e6eee9]">
-                        {selectedClassroom.name}
-                      </h2>
+                      <div className="inline-flex items-center gap-2 min-w-0">
+                        <h2 className="text-lg font-bold text-[#17231e] dark:text-[#e6eee9]">
+                          {selectedClassroom.name}
+                        </h2>
+                        <span
+                          title={`${memberCounts[selectedClassroom.code] ?? members.length} học sinh đã tham gia lớp`}
+                          aria-label={`${memberCounts[selectedClassroom.code] ?? members.length} học sinh đã tham gia lớp`}
+                          className="inline-flex items-center justify-center min-w-[22px] h-[22px] px-1.5 rounded-full bg-red-600 text-white text-xs font-bold leading-none tabular-nums shadow-xs shrink-0"
+                        >
+                          {memberCounts[selectedClassroom.code] ?? members.length}
+                        </span>
+                      </div>
                     </div>
                     <p className="text-xs text-[#546960] dark:text-[#98aea3] mt-1.5">
                       {[

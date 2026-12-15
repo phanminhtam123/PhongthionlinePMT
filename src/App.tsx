@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LogIn, LogOut, Moon, ShieldCheck, Sun } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import type {
-  ClassroomStudentSession,
-  ExamDraft,
-  ExamKeyRecord,
-  FileImportSummary,
-  PortableExamPayload,
-  UserProfile,
+import {
+  DEFAULT_EXAM_RESULT_OPTIONS,
+  resolveExamResultOptions,
+  type ClassroomStudentSession,
+  type ExamDraft,
+  type ExamKeyRecord,
+  type FileImportSummary,
+  type PortableExamPayload,
+  type UserProfile,
 } from './types/exam';
 import {
   activateTeacherWithPhone,
@@ -108,6 +110,7 @@ function createInitialDraft(): ExamDraft {
     cls: '',
     minutes: 0,
     show: true,
+    resultOptions: { ...DEFAULT_EXAM_RESULT_OPTIONS },
     src: DEFAULT_EXAM_SRC,
   };
 }
@@ -573,14 +576,43 @@ export default function App() {
 
     try {
       setUser(signedInUser);
+      const isAdminAccount = signedInUser.emailVerified && isAdminEmail(signedInUser.email);
+      if (!isAdminAccount) {
+        // Optimistically unlock Student UI immediately (<10ms) while Firestore profile sync completes
+        const optimisticProfile: UserProfile = {
+          uid: signedInUser.uid,
+          email: (signedInUser.email || '').toLowerCase(),
+          displayName: signedInUser.displayName || 'Học sinh',
+          phone: '',
+          role: 'student',
+          verifiedTeacher: false,
+        };
+        setUserProfile((prev) => prev || optimisticProfile);
+        setPendingTeacherVerify(false);
+        setAuthBusy(false);
+        setProfileLoading(false);
+        notify('Đã đăng nhập với vai trò Học sinh.');
+
+        void ensureStudentProfile(signedInUser)
+          .then((prof) => {
+            setUserProfile(prof);
+            if (prof.role === 'teacher' || prof.role === 'admin') {
+              notify('Đã đăng nhập tài khoản Giáo viên.');
+            }
+          })
+          .catch((err) => {
+            console.warn('Background student profile sync warning:', err);
+          })
+          .finally(() => {
+            handlingExplicitLoginRef.current = false;
+          });
+        return;
+      }
+
       const prof = await ensureStudentProfile(signedInUser);
       setUserProfile(prof);
       setPendingTeacherVerify(false);
-      if (prof.role === 'teacher' || prof.role === 'admin') {
-        notify('Đã đăng nhập tài khoản Giáo viên.');
-      } else {
-        notify('Đã đăng nhập với vai trò Học sinh.');
-      }
+      notify('Đã đăng nhập tài khoản Giáo viên.');
     } catch (err) {
       const msg = formatFirestoreErrorForUser(err, 'Đã đăng nhập Google nhưng chưa thể tạo hồ sơ Học sinh.');
       setVerifyError(msg);
@@ -1103,6 +1135,7 @@ export default function App() {
               defaultCls={draft.cls}
               defaultMinutes={draft.minutes}
               defaultShow={draft.show}
+              defaultResultOptions={resolveExamResultOptions(draft)}
               pendingBatchFiles={pendingBatchFiles}
               onConsumePendingBatchFiles={() => setPendingBatchFiles(null)}
               onRefreshExams={() => refreshCloudExams(user.uid)}
@@ -1117,6 +1150,7 @@ export default function App() {
                   cls: ex.cls,
                   minutes: ex.minutes,
                   show: ex.show,
+                  resultOptions: resolveExamResultOptions(ex),
                   src: ex.src,
                 });
                 setLastImport(null);
@@ -1131,6 +1165,7 @@ export default function App() {
                   cls: ex.cls,
                   minutes: ex.minutes,
                   show: ex.show,
+                  resultOptions: resolveExamResultOptions(ex),
                   src: ex.src,
                 });
                 setLastImport(null);
@@ -1271,6 +1306,7 @@ export default function App() {
                 cls: ex.cls,
                 minutes: ex.minutes,
                 show: ex.show,
+                resultOptions: resolveExamResultOptions(ex),
                 src: ex.src,
               });
               setLastImport(null);
@@ -1288,6 +1324,7 @@ export default function App() {
                   cls: examToLoad.cls,
                   minutes: examToLoad.minutes,
                   show: examToLoad.show,
+                  resultOptions: resolveExamResultOptions(examToLoad),
                   src: examToLoad.src,
                 });
                 setLastImport(null);

@@ -2,6 +2,156 @@ import type { Timestamp } from 'firebase/firestore';
 
 export type QuestionType = 'mc' | 'tf' | 'sa' | 'tl';
 
+export interface ExamResultOptions {
+  /** Hiển thị tổng điểm (/10) sau khi nộp bài */
+  showScore: boolean;
+  /** Hiển thị trạng thái đúng / sai của từng câu */
+  showCorrectWrong: boolean;
+  /** Hiển thị đáp án đúng của từng câu */
+  showAnswerKey: boolean;
+  /** Hiển thị lời giải chi tiết (\loigiai{...}) */
+  showSolutions: boolean;
+  /** Chỉ hiển thị kết quả khi học sinh đã đăng nhập (Google hoặc Mã lớp) */
+  requireLoginForResults: boolean;
+}
+
+export type ExamResultPreset =
+  | 'hidden'
+  | 'score_only'
+  | 'correct_wrong'
+  | 'answer_key'
+  | 'full_solution';
+
+export const DEFAULT_EXAM_RESULT_OPTIONS: ExamResultOptions = {
+  showScore: true,
+  showCorrectWrong: true,
+  showAnswerKey: true,
+  showSolutions: true,
+  requireLoginForResults: true,
+};
+
+export function hasAnyStudentResult(opts: ExamResultOptions): boolean {
+  return Boolean(
+    opts.showScore || opts.showCorrectWrong || opts.showAnswerKey || opts.showSolutions,
+  );
+}
+
+export function resolveExamResultOptions(
+  source?: { show?: boolean; resultOptions?: Partial<ExamResultOptions> | null } | null,
+  config?: { defaultRequireLogin?: boolean },
+): ExamResultOptions {
+  const defaultRequireLogin = config?.defaultRequireLogin ?? true;
+  if (source?.resultOptions && typeof source.resultOptions === 'object') {
+    const raw = source.resultOptions;
+    return {
+      showScore: Boolean(raw.showScore),
+      showCorrectWrong: Boolean(raw.showCorrectWrong),
+      showAnswerKey: Boolean(raw.showAnswerKey),
+      showSolutions: Boolean(raw.showSolutions),
+      requireLoginForResults:
+        typeof raw.requireLoginForResults === 'boolean'
+          ? raw.requireLoginForResults
+          : defaultRequireLogin,
+    };
+  }
+  const legacyShow = Boolean(source?.show);
+  if (!legacyShow) {
+    return {
+      showScore: false,
+      showCorrectWrong: false,
+      showAnswerKey: false,
+      showSolutions: false,
+      requireLoginForResults: defaultRequireLogin,
+    };
+  }
+  return {
+    showScore: true,
+    showCorrectWrong: true,
+    showAnswerKey: true,
+    showSolutions: false,
+    requireLoginForResults: defaultRequireLogin,
+  };
+}
+
+export function getPresetResultOptions(
+  preset: ExamResultPreset,
+  requireLoginForResults = true,
+): ExamResultOptions {
+  switch (preset) {
+    case 'hidden':
+      return {
+        showScore: false,
+        showCorrectWrong: false,
+        showAnswerKey: false,
+        showSolutions: false,
+        requireLoginForResults,
+      };
+    case 'score_only':
+      return {
+        showScore: true,
+        showCorrectWrong: false,
+        showAnswerKey: false,
+        showSolutions: false,
+        requireLoginForResults,
+      };
+    case 'correct_wrong':
+      return {
+        showScore: true,
+        showCorrectWrong: true,
+        showAnswerKey: false,
+        showSolutions: false,
+        requireLoginForResults,
+      };
+    case 'answer_key':
+      return {
+        showScore: true,
+        showCorrectWrong: true,
+        showAnswerKey: true,
+        showSolutions: false,
+        requireLoginForResults,
+      };
+    case 'full_solution':
+      return {
+        showScore: true,
+        showCorrectWrong: true,
+        showAnswerKey: true,
+        showSolutions: true,
+        requireLoginForResults,
+      };
+  }
+}
+
+export function detectResultPreset(opts: ExamResultOptions): ExamResultPreset | 'custom' {
+  if (!hasAnyStudentResult(opts)) return 'hidden';
+  if (opts.showScore && !opts.showCorrectWrong && !opts.showAnswerKey && !opts.showSolutions) {
+    return 'score_only';
+  }
+  if (opts.showScore && opts.showCorrectWrong && !opts.showAnswerKey && !opts.showSolutions) {
+    return 'correct_wrong';
+  }
+  if (opts.showScore && opts.showCorrectWrong && opts.showAnswerKey && !opts.showSolutions) {
+    return 'answer_key';
+  }
+  if (opts.showScore && opts.showCorrectWrong && opts.showAnswerKey && opts.showSolutions) {
+    return 'full_solution';
+  }
+  return 'custom';
+}
+
+export function describeExamResultOptions(opts: ExamResultOptions): string {
+  if (!hasAnyStudentResult(opts)) {
+    return 'Ẩn kết quả (giáo viên công bố sau)';
+  }
+  const parts: string[] = [];
+  if (opts.showScore) parts.push('Điểm');
+  if (opts.showCorrectWrong) parts.push('Đúng/sai');
+  if (opts.showAnswerKey) parts.push('Đáp án');
+  if (opts.showSolutions) parts.push('Lời giải');
+  const label =
+    parts.length === 1 && opts.showScore ? 'Chỉ biết điểm' : parts.join(' + ');
+  return opts.requireLoginForResults ? `${label} (khi đã đăng nhập)` : label;
+}
+
 export interface ParsedQuestion {
   type: QuestionType;
   /** Question text / prompt (may include LaTeX, \dothi, \bieudo, \hinh, tikzpicture, tabular) */
@@ -10,6 +160,8 @@ export interface ParsedQuestion {
   o: string[];
   /** Answer key ('A'..'D' for mc, 'DDSD' for tf, string for sa, '' for tl) */
   a: string;
+  /** Detailed solution extracted from \loigiai{...}, if present */
+  sol?: string;
   /** Exact source provenance for 1-to-1 verification */
   rawBlock?: string;
   startLine?: number;
@@ -36,6 +188,7 @@ export interface ExamDraft {
   cls: string;
   minutes: number;
   show: boolean;
+  resultOptions?: ExamResultOptions;
   src: string;
 }
 
@@ -54,8 +207,11 @@ export interface PublishedExam {
   cls: string;
   minutes: number;
   show: boolean;
+  resultOptions?: ExamResultOptions;
   qs: StudentQuestion[];
   ans: string[];
+  /** Parallel array of cleaned LaTeX solutions; empty unless resultOptions.showSolutions is true */
+  sols?: string[];
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -81,8 +237,10 @@ export interface PortableExamPayload {
   cls: string;
   minutes: number;
   show: boolean;
+  resultOptions?: ExamResultOptions;
   qs: StudentQuestion[];
   ans: string[];
+  sols?: string[];
 }
 
 export type AuditSeverity = 'error' | 'warning';

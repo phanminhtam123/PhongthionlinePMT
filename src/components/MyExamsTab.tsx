@@ -21,12 +21,20 @@ import {
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
+  DEFAULT_EXAM_RESULT_OPTIONS,
   FIELD_LIMITS,
+  describeExamResultOptions,
+  detectResultPreset,
   formatExamMinutes,
+  getPresetResultOptions,
+  hasAnyStudentResult,
   normalizeExamMinutes,
+  resolveExamResultOptions,
   type ExamAuditReport,
   type ExamDraft,
   type ExamKeyRecord,
+  type ExamResultOptions,
+  type ExamResultPreset,
   type FileImportSummary,
   type UserProfile,
 } from '../types/exam';
@@ -57,6 +65,7 @@ export interface BatchExamItem {
   minutes: number;
   minutesText: string;
   show: boolean;
+  resultOptions: ExamResultOptions;
   status: BatchItemStatus;
   progressLabel?: string;
   summary?: FileImportSummary;
@@ -74,6 +83,7 @@ interface MyExamsTabProps {
   defaultCls: string;
   defaultMinutes: number;
   defaultShow: boolean;
+  defaultResultOptions?: ExamResultOptions;
   pendingBatchFiles: File[] | null;
   onConsumePendingBatchFiles: () => void;
   onRefreshExams: () => Promise<void>;
@@ -114,6 +124,7 @@ export function MyExamsTab({
   defaultCls,
   defaultMinutes,
   defaultShow,
+  defaultResultOptions,
   pendingBatchFiles,
   onConsumePendingBatchFiles,
   onRefreshExams,
@@ -138,7 +149,11 @@ export function MyExamsTab({
   const [batchMinutesText, setBatchMinutesText] = useState<string>(
     String(normalizeExamMinutes(defaultMinutes)),
   );
-  const [batchShow, setBatchShow] = useState(defaultShow);
+  const [batchResultOptions, setBatchResultOptions] = useState<ExamResultOptions>(() =>
+    defaultResultOptions
+      ? { ...defaultResultOptions }
+      : resolveExamResultOptions({ show: defaultShow, resultOptions: DEFAULT_EXAM_RESULT_OPTIONS }),
+  );
   const [autoSaveValid, setAutoSaveValid] = useState(true);
   const [isDragging, setIsDragging] = useState(false);
 
@@ -225,7 +240,8 @@ export function MyExamsTab({
         school: item.school.trim(),
         cls: item.cls.trim(),
         minutes: normalizeExamMinutes(item.minutes),
-        show: item.show,
+        show: hasAnyStudentResult(item.resultOptions),
+        resultOptions: item.resultOptions,
         src: item.summary.latex,
       };
       const saved = await saveExamToCloud(itemDraft, item.audit.questions);
@@ -409,7 +425,8 @@ export function MyExamsTab({
       cls: batchCls.trim(),
       minutes: initialMins,
       minutesText: String(initialMins),
-      show: batchShow,
+      show: hasAnyStudentResult(batchResultOptions),
+      resultOptions: { ...batchResultOptions },
       status: 'queued',
     }));
 
@@ -630,14 +647,47 @@ export function MyExamsTab({
             />
             <span>Tự động lưu lên kho đề riêng ngay sau khi nhận dạng xong (với đề không có lỗi)</span>
           </label>
+          <label className="inline-flex flex-wrap items-center gap-2 select-none">
+            <span className="font-medium text-[#4a5d54] dark:text-[#a2b5ab]">
+              Hiển thị sau nộp bài:
+            </span>
+            <select
+              value={
+                detectResultPreset(batchResultOptions) === 'custom'
+                  ? 'full_solution'
+                  : detectResultPreset(batchResultOptions)
+              }
+              onChange={(e) =>
+                setBatchResultOptions(
+                  getPresetResultOptions(
+                    e.target.value as ExamResultPreset,
+                    batchResultOptions.requireLoginForResults,
+                  ),
+                )
+              }
+              className="px-2.5 py-1 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-[#fafcfb] dark:bg-[#121a17] text-xs font-medium text-[#17231e] dark:text-[#e6eee9]"
+              title={describeExamResultOptions(batchResultOptions)}
+            >
+              <option value="score_only">Chỉ biết điểm</option>
+              <option value="correct_wrong">Điểm &amp; Các câu đúng/sai</option>
+              <option value="answer_key">Điểm, Đúng/sai &amp; Đáp án</option>
+              <option value="full_solution">Đầy đủ + Lời giải chi tiết</option>
+              <option value="hidden">Ẩn kết quả (công bố sau)</option>
+            </select>
+          </label>
           <label className="inline-flex items-center gap-2 cursor-pointer select-none">
             <input
               type="checkbox"
-              checked={batchShow}
-              onChange={(e) => setBatchShow(e.target.checked)}
+              checked={batchResultOptions.requireLoginForResults}
+              onChange={(e) =>
+                setBatchResultOptions((prev) => ({
+                  ...prev,
+                  requireLoginForResults: e.target.checked,
+                }))
+              }
               className="w-4 h-4 accent-[#14503c] rounded"
             />
-            <span>Cho học sinh xem điểm và đáp án sau khi nộp</span>
+            <span>Chỉ xem kết quả khi đã đăng nhập</span>
           </label>
         </div>
 

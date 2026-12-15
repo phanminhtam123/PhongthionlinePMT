@@ -578,6 +578,7 @@ export function ExamEditorTab({
                       index={idx}
                       mode="preview"
                       answerKey={q.a}
+                      solution={q.sol}
                     />
                   </div>
                 );

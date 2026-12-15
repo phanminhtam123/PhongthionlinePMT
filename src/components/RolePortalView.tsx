@@ -95,13 +95,35 @@ export function RolePortalView({
   // Student Card Tab (default to Classroom Code login so students can enter immediately without Google email verification)
   const [studentCardMode, setStudentCardMode] = useState<StudentCardTab>('classroom');
 
+  // Remember non-sensitive last classroom code & accountId (NEVER password/tokens) for 1-step returning login
+  const [savedClassHint] = useState<{ classCode: string; accountId: string } | null>(() => {
+    if (typeof window === 'undefined') return null;
+    try {
+      const raw = localStorage.getItem('math_exam_last_classroom_hint');
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as { classCode?: string; accountId?: string };
+      const code = normalizeClassCode(parsed.classCode || '');
+      const acc = String(parsed.accountId || '').trim();
+      if (code.length === 6 && acc.length >= 3) {
+        return { classCode: code, accountId: acc };
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return null;
+  });
+
   // Classroom Code Join / Login State
-  const [classAuthAction, setClassAuthAction] = useState<'join' | 'login'>('join');
-  const [classCodeInput, setClassCodeInput] = useState(() => normalizeClassCode(initialClassCode));
+  const [classAuthAction, setClassAuthAction] = useState<'join' | 'login'>(() =>
+    !normalizeClassCode(initialClassCode) && savedClassHint ? 'login' : 'join',
+  );
+  const [classCodeInput, setClassCodeInput] = useState(
+    () => normalizeClassCode(initialClassCode) || savedClassHint?.classCode || '',
+  );
   const [previewClassroom, setPreviewClassroom] = useState<ClassroomRecord | null>(null);
   const [previewChecking, setPreviewChecking] = useState(false);
   const [previewNotFound, setPreviewNotFound] = useState(false);
-  const [classAccountId, setClassAccountId] = useState('');
+  const [classAccountId, setClassAccountId] = useState(() => savedClassHint?.accountId || '');
   const [classFullName, setClassFullName] = useState('');
   const [classSchool, setClassSchool] = useState('');
   const [classPassword, setClassPassword] = useState('');
@@ -258,6 +280,17 @@ export function RolePortalView({
               password: classPassword,
             });
       setClassPassword('');
+      try {
+        localStorage.setItem(
+          'math_exam_last_classroom_hint',
+          JSON.stringify({
+            classCode: session.classroom.code,
+            accountId: session.member.accountId,
+          }),
+        );
+      } catch {
+        // ignore storage errors
+      }
       onClassroomLoginSuccess(session);
       onNotify?.(`Đã vào lớp ${session.classroom.name} (${session.classroom.code})!`);
     } catch (err) {

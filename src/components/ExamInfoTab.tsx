@@ -14,8 +14,15 @@ import {
 } from 'lucide-react';
 import {
   FIELD_LIMITS,
+  describeExamResultOptions,
+  detectResultPreset,
+  getPresetResultOptions,
+  hasAnyStudentResult,
+  resolveExamResultOptions,
   type ExamAuditReport,
   type ExamDraft,
+  type ExamResultOptions,
+  type ExamResultPreset,
   type FileImportSummary,
 } from '../types/exam';
 import { extractUploadedExamFile, importWordAnswerKeyFile } from '../lib/webExport';
@@ -542,20 +549,182 @@ export function ExamInfoTab({
           )}
         </div>
 
-        <label className="flex items-start gap-3 cursor-pointer select-none">
-          <input
-            type="checkbox"
-            checked={draft.show}
-            onChange={(e) => onUpdateDraft({ show: e.target.checked })}
-            className="mt-0.5 w-4 h-4 accent-[#14503c] rounded"
-          />
-          <span className="text-sm text-[#17231e] dark:text-[#e6eee9]">
-            Cho học sinh xem điểm và đáp án ngay sau khi nộp bài{' '}
-            <span className="text-[#546960] dark:text-[#98aea3]">
-              (đáp án sẽ được gửi kèm đề tới trình duyệt học sinh)
-            </span>
-          </span>
-        </label>
+        {(() => {
+          const resultOpts = resolveExamResultOptions(draft);
+          const activePreset = detectResultPreset(resultOpts);
+          const solutionCount = audit.questions.filter((q) => Boolean(q.sol?.trim())).length;
+          const totalCount = audit.questions.length;
+
+          const applyResultOptions = (next: ExamResultOptions) => {
+            onUpdateDraft({
+              resultOptions: next,
+              show: hasAnyStudentResult(next),
+            });
+          };
+
+          const presets: Array<{ id: ExamResultPreset; label: string; hint: string }> = [
+            { id: 'score_only', label: 'Chỉ biết điểm', hint: 'Chỉ hiện điểm /10' },
+            { id: 'correct_wrong', label: 'Điểm & Đúng/sai', hint: 'Báo câu đúng/sai, ẩn đáp án' },
+            { id: 'answer_key', label: 'Đúng/sai & Đáp án', hint: 'Hiện đáp án đúng từng câu' },
+            { id: 'full_solution', label: 'Đầy đủ & Lời giải', hint: 'Kèm \\loigiai{...} chi tiết' },
+            { id: 'hidden', label: 'Ẩn kết quả', hint: 'Giáo viên công bố sau' },
+          ];
+
+          return (
+            <div className="rounded-xl border border-[#cdd9d2] dark:border-[#34463d] bg-[#f8faf9] dark:bg-[#131c18] p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="space-y-0.5">
+                  <h3 className="text-sm font-bold text-[#17231e] dark:text-[#e6eee9]">
+                    Tùy chọn hiển thị cho học sinh sau khi làm bài xong
+                  </h3>
+                  <p className="text-xs text-[#546960] dark:text-[#98aea3]">
+                    Chế độ đang chọn:{' '}
+                    <strong className="text-[#14503c] dark:text-[#8fd3b6]">
+                      {describeExamResultOptions(resultOpts)}
+                    </strong>
+                  </p>
+                </div>
+                {totalCount > 0 && (
+                  <span className="text-[11px] font-medium text-[#546960] dark:text-[#98aea3] tabular-nums">
+                    Nhận diện sẵn lời giải: {solutionCount}/{totalCount} câu
+                  </span>
+                )}
+              </div>
+
+              {/* Quick preset buttons */}
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                {presets.map((p) => {
+                  const isActive = activePreset === p.id;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() =>
+                        applyResultOptions(
+                          getPresetResultOptions(p.id, resultOpts.requireLoginForResults),
+                        )
+                      }
+                      className={`text-left px-3 py-2 rounded-lg border text-xs transition-colors cursor-pointer ${
+                        isActive
+                          ? 'border-[#14503c] dark:border-[#8fd3b6] bg-[#edf6f1] dark:bg-[#163026] text-[#14503c] dark:text-[#8fd3b6] font-bold'
+                          : 'border-[#cdd9d2] dark:border-[#34463d] bg-white dark:bg-[#18221e] text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6]'
+                      }`}
+                    >
+                      <div className="font-semibold leading-snug">{p.label}</div>
+                      <div className="text-[11px] text-[#546960] dark:text-[#98aea3] font-normal mt-0.5 leading-tight">
+                        {p.hint}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Granular checkboxes */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                <label className="flex items-start gap-2.5 cursor-pointer select-none text-sm">
+                  <input
+                    type="checkbox"
+                    checked={resultOpts.showScore}
+                    onChange={(e) =>
+                      applyResultOptions({ ...resultOpts, showScore: e.target.checked })
+                    }
+                    className="mt-0.5 w-4 h-4 accent-[#14503c] rounded"
+                  />
+                  <span className="text-[#17231e] dark:text-[#e6eee9]">
+                    <span className="font-medium">Hiển thị tổng điểm (/10)</span>
+                    <span className="block text-xs text-[#546960] dark:text-[#98aea3]">
+                      Học sinh biết ngay điểm bài làm sau khi nộp
+                    </span>
+                  </span>
+                </label>
+
+                <label className="flex items-start gap-2.5 cursor-pointer select-none text-sm">
+                  <input
+                    type="checkbox"
+                    checked={resultOpts.showCorrectWrong}
+                    onChange={(e) =>
+                      applyResultOptions({
+                        ...resultOpts,
+                        showCorrectWrong: e.target.checked,
+                        ...(e.target.checked ? {} : { showAnswerKey: false }),
+                      })
+                    }
+                    className="mt-0.5 w-4 h-4 accent-[#14503c] rounded"
+                  />
+                  <span className="text-[#17231e] dark:text-[#e6eee9]">
+                    <span className="font-medium">Hiển thị các câu đúng / sai</span>
+                    <span className="block text-xs text-[#546960] dark:text-[#98aea3]">
+                      Cho phép lọc xem câu đúng, câu sai (có thể ẩn đáp án đúng)
+                    </span>
+                  </span>
+                </label>
+
+                <label className="flex items-start gap-2.5 cursor-pointer select-none text-sm">
+                  <input
+                    type="checkbox"
+                    checked={resultOpts.showAnswerKey}
+                    onChange={(e) =>
+                      applyResultOptions({
+                        ...resultOpts,
+                        showAnswerKey: e.target.checked,
+                        ...(e.target.checked ? { showCorrectWrong: true } : {}),
+                      })
+                    }
+                    className="mt-0.5 w-4 h-4 accent-[#14503c] rounded"
+                  />
+                  <span className="text-[#17231e] dark:text-[#e6eee9]">
+                    <span className="font-medium">Hiển thị đáp án đúng từng câu</span>
+                    <span className="block text-xs text-[#546960] dark:text-[#98aea3]">
+                      So sánh trực tiếp bài làm với đáp án chuẩn
+                    </span>
+                  </span>
+                </label>
+
+                <label className="flex items-start gap-2.5 cursor-pointer select-none text-sm">
+                  <input
+                    type="checkbox"
+                    checked={resultOpts.showSolutions}
+                    onChange={(e) =>
+                      applyResultOptions({ ...resultOpts, showSolutions: e.target.checked })
+                    }
+                    className="mt-0.5 w-4 h-4 accent-[#14503c] rounded"
+                  />
+                  <span className="text-[#17231e] dark:text-[#e6eee9]">
+                    <span className="font-medium">Hiển thị lời giải chi tiết</span>
+                    <span className="block text-xs text-[#546960] dark:text-[#98aea3]">
+                      Tự động trích từ <code className="font-mono">\loigiai&#123;...&#125;</code> trong đề (hiện có {solutionCount}/{totalCount} câu)
+                    </span>
+                  </span>
+                </label>
+              </div>
+
+              {/* Login gate toggle */}
+              <div className="pt-2.5 border-t border-[#dde6e1] dark:border-[#2a3a33]">
+                <label className="flex items-start gap-2.5 cursor-pointer select-none text-sm">
+                  <input
+                    type="checkbox"
+                    checked={resultOpts.requireLoginForResults}
+                    onChange={(e) =>
+                      applyResultOptions({
+                        ...resultOpts,
+                        requireLoginForResults: e.target.checked,
+                      })
+                    }
+                    className="mt-0.5 w-4 h-4 accent-[#14503c] rounded"
+                  />
+                  <span className="text-[#17231e] dark:text-[#e6eee9]">
+                    <span className="font-semibold">
+                      Chỉ hiển thị kết quả khi học sinh đã đăng nhập
+                    </span>{' '}
+                    <span className="text-xs text-[#546960] dark:text-[#98aea3]">
+                      (bằng Mã lớp 6 ký tự hoặc tài khoản Google — nếu chưa đăng nhập, học sinh sẽ được yêu cầu đăng nhập để mở xem điểm, câu đúng/sai và lời giải)
+                    </span>
+                  </span>
+                </label>
+              </div>
+            </div>
+          );
+        })()}
 
         <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-[#e5ede8] dark:border-[#26352e]">
           <button

@@ -1,9 +1,30 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Clock, Hash, LogIn, Send } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  BookOpen,
+  CheckCircle2,
+  Clock,
+  Eye,
+  EyeOff,
+  Hash,
+  Loader2,
+  Lock,
+  LogIn,
+  RefreshCw,
+  Send,
+  Sparkles,
+  Volume2,
+  VolumeX,
+  XCircle,
+} from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
+  describeExamResultOptions,
   formatExamMinutes,
+  hasAnyStudentResult,
   normalizeExamMinutes,
+  resolveExamResultOptions,
   type ClassroomStudentSession,
   type PortableExamPayload,
   type PublishedExam,
@@ -16,7 +37,15 @@ import {
   formatFirestoreErrorForUser,
   submitExamAnswers,
 } from '../lib/firebase';
-import { calculateExamScore } from '../lib/mathParser';
+import { calculateExamScore, gradeQuestionPart } from '../lib/mathParser';
+import {
+  isCelebrationSoundMuted,
+  playCelebrationSound,
+  setCelebrationSoundMuted,
+  stopCelebrationSound,
+  unlockCelebrationAudio,
+} from '../lib/celebrationSound';
+import { FireworksCelebration } from './FireworksCelebration';
 import { QuestionCard } from './QuestionCard';
 
 interface StudentExamViewProps {
@@ -61,15 +90,146 @@ export function StudentExamView({
     studentClass: string;
     answers: string[];
     syncedToTeacher: boolean;
+    syncStatus: 'idle' | 'syncing' | 'synced' | 'error';
+    syncError?: string;
+    syncMs?: number;
   } | null>(null);
+  const [studentViewMode, setStudentViewMode] = useState<'score_only' | 'details'>('details');
+  const [reviewFilter, setReviewFilter] = useState<'all' | 'correct' | 'wrong'>('all');
+  const [studentShowAnswerKey, setStudentShowAnswerKey] = useState(true);
+  const [studentShowSolutions, setStudentShowSolutions] = useState(true);
+  const [celebrationKey, setCelebrationKey] = useState(0);
+  const [celebrationScore, setCelebrationScore] = useState<number | null>(null);
+  const [soundMuted, setSoundMuted] = useState<boolean>(() => isCelebrationSoundMuted());
 
   const answersRef = useRef<string[]>([]);
   answersRef.current = answers;
+  const stageRef = useRef<Stage>(stage);
+  stageRef.current = stage;
+  const submittedRef = useRef(submittedRecord);
+  submittedRef.current = submittedRecord;
+  const syncingRef = useRef(false);
+
+  const triggerCelebration = useCallback((scoreValue: number | null) => {
+    setCelebrationScore(scoreValue);
+    setCelebrationKey((k) => k + 1);
+    playCelebrationSound({ score: scoreValue });
+  }, []);
+
+  const toggleCelebrationSound = useCallback(() => {
+    setSoundMuted((prev) => {
+      const next = !prev;
+      setCelebrationSoundMuted(next);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopCelebrationSound();
+    };
+  }, []);
 
   const activeExam = mode === 'portable' ? portableExam : onlineExam;
   const activeStudentUid = user?.uid || classroomSession?.member.authKey || '';
   const isOwnerPreview = Boolean(
     mode === 'online' && onlineExam && user && onlineExam.ownerId === user.uid,
+  );
+  const pendingBackupKey = activeExam ? `math_exam_pending_sub_${activeExam.code}` : '';
+
+  const syncSubmissionToCloud = useCallback(
+    async (
+      targetExamCode: string,
+      recordName: string,
+      recordClass: string,
+      recordAnswers: string[],
+      ownerPreviewFlag: boolean,
+      celebrateScoreOnSuccess?: number | null,
+    ) => {
+      if (syncingRef.current) return;
+      if (mode !== 'online' || (!user && !classroomSession)) return;
+      syncingRef.current = true;
+      const startedAt = performance.now();
+      setSubmittedRecord((prev) =>
+        prev
+          ? { ...prev, syncStatus: 'syncing', syncError: undefined }
+          : {
+              studentName: recordName,
+              studentClass: recordClass,
+              answers: recordAnswers,
+              syncedToTeacher: false,
+              syncStatus: 'syncing',
+            },
+      );
+
+      let lastErr: unknown = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          await submitExamAnswers(
+            targetExamCode,
+            recordName,
+            recordClass,
+            recordAnswers,
+            ownerPreviewFlag,
+            classroomSession,
+          );
+          const elapsedMs = Math.max(1, Math.round(performance.now() - startedAt));
+          try {
+            localStorage.removeItem(`math_exam_pending_sub_${targetExamCode}`);
+          } catch {
+            // ignore storage errors
+          }
+          setSubmittedRecord((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  syncedToTeacher: true,
+                  syncStatus: 'synced',
+                  syncError: undefined,
+                  syncMs: elapsedMs,
+                }
+              : prev,
+          );
+          if (celebrateScoreOnSuccess !== undefined) {
+            triggerCelebration(celebrateScoreOnSuccess);
+          }
+          syncingRef.current = false;
+          return;
+        } catch (err) {
+          lastErr = err;
+          const msg = err instanceof Error ? err.message.toLowerCase() : '';
+          const isDuplicateOrPermission =
+            msg.includes('đã nộp bài thi này') ||
+            msg.includes('permission') ||
+            msg.includes('insufficient');
+          if (isDuplicateOrPermission || attempt === 1) {
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 1100));
+        }
+      }
+
+      const friendly = formatFirestoreErrorForUser(
+        lastErr,
+        'Chưa lưu được điểm lên máy chủ. Em hãy bấm "Lưu điểm lại" khi mạng ổn định.',
+      );
+      const alreadySubmittedEarlier = friendly.includes('đã nộp bài thi này');
+      setSubmittedRecord((prev) =>
+        prev
+          ? {
+              ...prev,
+              syncedToTeacher: alreadySubmittedEarlier ? true : prev.syncedToTeacher,
+              syncStatus: alreadySubmittedEarlier ? 'synced' : 'error',
+              syncError: alreadySubmittedEarlier ? undefined : friendly,
+            }
+          : prev,
+      );
+      if (!alreadySubmittedEarlier) {
+        onNotify(friendly);
+      }
+      syncingRef.current = false;
+    },
+    [mode, user, classroomSession, onNotify, triggerCelebration],
   );
 
   // Sync default studentName & registered/classroom class when user or classroomSession updates
@@ -99,11 +259,16 @@ export function StudentExamView({
     };
   }, [user?.displayName, user?.email, classroomSession]);
 
-  // Load exam (online or portable)
+  // Effect 1: Load exam cleanly when route/examCode changes (parallelizing prior submission lookup when already logged in).
+  // Deliberately does NOT re-run or wipe submittedRecord when the student logs in mid-session!
   useEffect(() => {
     let cancelled = false;
     setConfirmSubmit(false);
     setSubmittedRecord(null);
+    setReviewFilter('all');
+    setStudentViewMode('details');
+    setCelebrationKey(0);
+    setCelebrationScore(null);
 
     if (mode === 'portable') {
       if (!portableExam) {
@@ -123,6 +288,7 @@ export function StudentExamView({
               studentClass: String(parsed.studentClass || ''),
               answers: parsed.answers,
               syncedToTeacher: false,
+              syncStatus: 'idle',
             });
             setStage('submitted');
             return;
@@ -142,8 +308,17 @@ export function StudentExamView({
     }
 
     setStage('loading');
-    fetchPublishedExam(examCode)
-      .then(async (exam) => {
+    const cleanCode = examCode.trim().toLowerCase();
+    const initialUid = activeStudentUid;
+
+    // Fetch exam and prior submission in parallel instead of sequentially!
+    const examPromise = fetchPublishedExam(cleanCode);
+    const subPromise = initialUid
+      ? fetchMySubmission(cleanCode, initialUid).catch(() => null)
+      : Promise.resolve<SubmissionRecord | null>(null);
+
+    Promise.all([examPromise, subPromise])
+      .then(([exam, prevSub]) => {
         if (cancelled) return;
         if (!exam) {
           setOnlineExam(null);
@@ -154,22 +329,16 @@ export function StudentExamView({
         setStudentClass((prev) => prev || exam.cls || '');
         setAnswers(exam.qs.map(() => ''));
 
-        if (activeStudentUid && exam.ownerId !== user?.uid) {
-          try {
-            const prev: SubmissionRecord | null = await fetchMySubmission(exam.code, activeStudentUid);
-            if (!cancelled && prev) {
-              setSubmittedRecord({
-                studentName: prev.studentName,
-                studentClass: prev.studentClass,
-                answers: prev.answers,
-                syncedToTeacher: true,
-              });
-              setStage('submitted');
-              return;
-            }
-          } catch {
-            // Proceed to entry if no prior submission
-          }
+        if (prevSub && exam.ownerId !== user?.uid) {
+          setSubmittedRecord({
+            studentName: prevSub.studentName,
+            studentClass: prevSub.studentClass,
+            answers: prevSub.answers,
+            syncedToTeacher: true,
+            syncStatus: 'synced',
+          });
+          setStage('submitted');
+          return;
         }
         setStage('entry');
       })
@@ -183,61 +352,137 @@ export function StudentExamView({
     return () => {
       cancelled = true;
     };
-  }, [mode, examCode, portableExam, activeStudentUid, user?.uid]);
+  }, [mode, examCode, portableExam]);
+
+  // Effect 2: React smoothly when student logs in AFTER the exam is already loaded —
+  // never flashes loading or loses answers; auto-syncs an un-synced submission if student just logged in on the result screen!
+  useEffect(() => {
+    if (mode !== 'online' || !onlineExam || !activeStudentUid) return;
+    const ownerPreview = Boolean(user && onlineExam.ownerId === user.uid);
+
+    if (
+      stageRef.current === 'submitted' &&
+      submittedRef.current &&
+      !submittedRef.current.syncedToTeacher &&
+      submittedRef.current.syncStatus !== 'syncing'
+    ) {
+      const rec = submittedRef.current;
+      void syncSubmissionToCloud(
+        onlineExam.code,
+        rec.studentName || classroomSession?.member.fullName || user?.displayName || 'Học sinh',
+        rec.studentClass || classroomSession?.classroom.grade || classroomSession?.classroom.name || '',
+        rec.answers,
+        ownerPreview,
+      );
+      return;
+    }
+
+    if (stageRef.current !== 'entry' || ownerPreview) return;
+
+    let cancelled = false;
+    fetchMySubmission(onlineExam.code, activeStudentUid)
+      .then((prev) => {
+        if (cancelled || !prev || stageRef.current !== 'entry') return;
+        setSubmittedRecord({
+          studentName: prev.studentName,
+          studentClass: prev.studentClass,
+          answers: prev.answers,
+          syncedToTeacher: true,
+          syncStatus: 'synced',
+        });
+        setStage('submitted');
+      })
+      .catch(() => {
+        // ignore if no prior submission
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, onlineExam?.code, onlineExam?.ownerId, activeStudentUid, user?.uid, classroomSession, syncSubmissionToCloud]);
 
   const storageKey = activeExam ? `math_exam_end_${mode}_${activeExam.code}` : '';
 
   const finishExam = async (autoTimeUp = false) => {
     if (!activeExam || submitting) return;
     setSubmitting(true);
-    const currentAns = answersRef.current;
+    const currentAns = [...answersRef.current];
+    const resolvedName =
+      studentName.trim() || classroomSession?.member.fullName || user?.displayName || 'Học sinh';
+    const resolvedClass =
+      studentClass.trim() || classroomSession?.classroom.grade || classroomSession?.classroom.name || '';
+    const canSyncNow = mode === 'online' && Boolean(user || classroomSession);
 
     try {
-      let synced = false;
-      if (mode === 'online' && (user || classroomSession)) {
-        await submitExamAnswers(
-          activeExam.code,
-          studentName.trim() || classroomSession?.member.fullName || 'Học sinh',
-          studentClass.trim(),
-          currentAns,
-          isOwnerPreview,
-          classroomSession,
-        );
-        synced = true;
-      }
+      if (storageKey) localStorage.removeItem(storageKey);
+    } catch {
+      // ignore storage restrictions
+    }
 
+    const record = {
+      studentName: resolvedName,
+      studentClass: resolvedClass,
+      answers: currentAns,
+      syncedToTeacher: false,
+      syncStatus: (canSyncNow ? 'syncing' : 'idle') as 'idle' | 'syncing' | 'synced' | 'error',
+    };
+
+    // Backup locally immediately so a sudden network drop never loses student answers
+    if (mode === 'online' && pendingBackupKey) {
       try {
-        if (storageKey) localStorage.removeItem(storageKey);
+        localStorage.setItem(
+          pendingBackupKey,
+          JSON.stringify({
+            examCode: activeExam.code,
+            studentName: resolvedName,
+            studentClass: resolvedClass,
+            answers: currentAns,
+            savedAt: Date.now(),
+          }),
+        );
       } catch {
         // ignore storage restrictions
       }
+    } else if (mode === 'portable') {
+      try {
+        const key = `math_exam_portable_done_${window.location.hash.slice(0, 64)}`;
+        sessionStorage.setItem(key, JSON.stringify(record));
+      } catch {
+        // ignore storage restrictions
+      }
+    }
 
-      const record = {
-        studentName: studentName.trim() || 'Học sinh',
-        studentClass: studentClass.trim(),
-        answers: currentAns,
-        syncedToTeacher: synced,
-      };
-      if (mode === 'portable') {
-        try {
-          const key = `math_exam_portable_done_${window.location.hash.slice(0, 64)}`;
-          sessionStorage.setItem(key, JSON.stringify(record));
-        } catch {
-          // ignore storage restrictions
-        }
-      }
-      setSubmittedRecord(record);
-      setStage('submitted');
-      if (autoTimeUp) {
-        onNotify('Đã hết thời gian làm bài. Hệ thống đã tự động nộp bài.');
-      }
-    } catch (err) {
-      onNotify(
-        formatFirestoreErrorForUser(err, 'Chưa nộp được bài. Vui lòng thử lại.'),
+    // Compute visible score (only if allowed to be revealed, so sound never spoils a hidden score)
+    const submitOpts = resolveExamResultOptions(activeExam, {
+      defaultRequireLogin: mode === 'online',
+    });
+    const isLoggedInNow = mode === 'portable' || Boolean(user || classroomSession);
+    const canRevealScoreNow =
+      submitOpts.showScore &&
+      Boolean(activeExam.ans && activeExam.ans.length > 0) &&
+      !(mode === 'online' && submitOpts.requireLoginForResults && !isLoggedInNow);
+    const revealedScore = canRevealScoreNow
+      ? calculateExamScore(activeExam.qs, activeExam.ans, currentAns)
+      : null;
+
+    // Show score & review instantaneously (<10ms) with celebratory fireworks + sound while saving to Firestore in parallel!
+    setSubmittedRecord(record);
+    setStage('submitted');
+    setSubmitting(false);
+    triggerCelebration(revealedScore);
+
+    if (autoTimeUp) {
+      onNotify('Đã hết thời gian làm bài. Hệ thống đã tự động nộp bài.');
+    }
+
+    if (canSyncNow) {
+      void syncSubmissionToCloud(
+        activeExam.code,
+        resolvedName,
+        resolvedClass,
+        currentAns,
+        isOwnerPreview,
       );
-      setConfirmSubmit(false);
-    } finally {
-      setSubmitting(false);
     }
   };
 
@@ -312,6 +557,9 @@ export function StudentExamView({
 
   if (stage === 'entry') {
     const needsLoginToSubmit = mode === 'online' && !user && !classroomSession;
+    const entryResultOpts = resolveExamResultOptions(activeExam, {
+      defaultRequireLogin: mode === 'online',
+    });
     return (
       <div className="max-w-2xl mx-auto bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-6 sm:p-8 space-y-6">
         {classroomSession && onBackToClassroom && (
@@ -341,12 +589,18 @@ export function StudentExamView({
               .filter(Boolean)
               .join(' · ')}
           </p>
+          <p className="text-xs text-[#14503c] dark:text-[#8fd3b6] font-medium pt-0.5">
+            Sau khi nộp bài: {describeExamResultOptions(entryResultOpts)}
+          </p>
         </div>
 
         {needsLoginToSubmit && (
           <div className="rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-[#f8faf9] dark:bg-[#131c18] p-4 space-y-3">
             <p className="text-sm text-[#4a5d54] dark:text-[#a2b5ab]">
-              Đăng nhập bằng <strong>Mã lớp (6 ký tự)</strong> hoặc tài khoản <strong>Google</strong> để bài làm của em được gửi thẳng vào bảng điểm của giáo viên.
+              Đăng nhập bằng <strong>Mã lớp (6 ký tự)</strong> hoặc tài khoản <strong>Google</strong> để bài làm được gửi về bảng điểm của giáo viên
+              {hasAnyStudentResult(entryResultOpts) && entryResultOpts.requireLoginForResults
+                ? ' và mở xem điểm, các câu đúng/sai, lời giải sau khi nộp bài.'
+                : '.'}
             </p>
             <div className="flex flex-wrap items-center gap-2">
               {onGoToClassroomLogin && (
@@ -412,6 +666,7 @@ export function StudentExamView({
                 onNotify('Đề thi yêu cầu đăng nhập (Mã lớp hoặc Google) để nộp bài cho giáo viên.');
                 return;
               }
+              unlockCelebrationAudio();
               setStage('taking');
             }}
             className="px-6 py-2.5 rounded-lg bg-[#14503c] text-white text-sm font-semibold hover:bg-[#0f3f2f] transition-colors cursor-pointer"
@@ -480,6 +735,7 @@ export function StudentExamView({
             type="button"
             disabled={submitting}
             onClick={() => {
+              unlockCelebrationAudio();
               if (confirmSubmit) {
                 finishExam(false);
               } else {
@@ -507,45 +763,254 @@ export function StudentExamView({
   }
 
   // Submitted / Graded Review screen
-  const hasAnswers = Boolean(activeExam.show && activeExam.ans && activeExam.ans.length > 0);
+  const resultOpts = resolveExamResultOptions(activeExam, {
+    defaultRequireLogin: mode === 'online',
+  });
+  const isStudentLoggedIn = mode === 'portable' || Boolean(user || classroomSession);
+  const hasAnswerKeys = Boolean(activeExam.ans && activeExam.ans.length > 0);
+  const anyResultAllowed = hasAnyStudentResult(resultOpts) && hasAnswerKeys;
+  const blockedByLogin = Boolean(
+    mode === 'online' && anyResultAllowed && resultOpts.requireLoginForResults && !isStudentLoggedIn,
+  );
+  const canViewResults = Boolean(anyResultAllowed && !blockedByLogin && submittedRecord);
+
   const finalScore =
-    hasAnswers && submittedRecord
+    canViewResults && resultOpts.showScore && submittedRecord
       ? calculateExamScore(activeExam.qs, activeExam.ans, submittedRecord.answers)
       : null;
 
+  const questionSummaries =
+    canViewResults && submittedRecord
+      ? activeExam.qs.map((q, idx) => {
+          const [earned, maxPts] = gradeQuestionPart(
+            q,
+            activeExam.ans[idx] || '',
+            submittedRecord.answers[idx] || '',
+          );
+          const isFullCredit = maxPts > 0 && earned === maxPts;
+          const sol = activeExam.sols?.[idx] || '';
+          return {
+            q,
+            idx,
+            earned,
+            maxPts,
+            isFullCredit,
+            sol,
+            hasSol: Boolean(sol.trim()),
+          };
+        })
+      : [];
+
+  const gradableSummaries = questionSummaries.filter((item) => item.maxPts > 0);
+  const correctCount = gradableSummaries.filter((item) => item.isFullCredit).length;
+  const wrongCount = gradableSummaries.length - correctCount;
+  const availableSolutionCount = questionSummaries.filter((item) => item.hasSol).length;
+  const canShowAnyDetails = Boolean(
+    canViewResults &&
+      (resultOpts.showCorrectWrong || resultOpts.showAnswerKey || resultOpts.showSolutions),
+  );
+  const effectiveViewMode: 'score_only' | 'details' = !canShowAnyDetails
+    ? 'score_only'
+    : !resultOpts.showScore
+      ? 'details'
+      : studentViewMode;
+
+  const filteredQuestions = questionSummaries.filter((item) => {
+    if (!resultOpts.showCorrectWrong || reviewFilter === 'all') return true;
+    if (reviewFilter === 'correct') return item.maxPts > 0 && item.isFullCredit;
+    return item.maxPts > 0 && !item.isFullCredit;
+  });
+
+  const unlockedFeaturesList = [
+    resultOpts.showScore ? 'Điểm số (/10)' : '',
+    resultOpts.showCorrectWrong ? 'Các câu đúng / sai' : '',
+    resultOpts.showAnswerKey ? 'Đáp án đúng từng câu' : '',
+    resultOpts.showSolutions ? 'Lời giải chi tiết' : '',
+  ].filter(Boolean);
+
+  const congratulationSubtitle =
+    finalScore !== null
+      ? finalScore >= 9
+        ? 'Xuất sắc! Chúc mừng em đã đạt kết quả tuyệt vời!'
+        : finalScore >= 8
+          ? 'Chúc mừng em đã hoàn thành xuất sắc bài thi!'
+          : finalScore >= 5
+            ? 'Chúc mừng em đã hoàn thành bài thi!'
+            : 'Em đã hoàn thành bài thi. Cố gắng hơn ở lần sau nhé!'
+      : 'Chúc mừng em đã hoàn thành và nộp bài thi thành công!';
+
   return (
     <div className="max-w-4xl mx-auto space-y-6">
-      <div className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-6 sm:p-8 space-y-4">
-        <h2 className="text-2xl font-bold text-[#17231e] dark:text-[#e6eee9]">
-          Đã hoàn thành bài thi
-        </h2>
-        <p className="text-sm text-[#546960] dark:text-[#98aea3]">
-          {[
-            submittedRecord?.studentName,
-            submittedRecord?.studentClass ? `Lớp ${submittedRecord.studentClass}` : '',
-            activeExam.name,
-          ]
-            .filter(Boolean)
-            .join(' · ')}
-        </p>
+      <FireworksCelebration triggerKey={celebrationKey} score={celebrationScore} />
 
-        {finalScore !== null ? (
-          <div className="pt-2">
-            <div className="text-xs text-[#546960] dark:text-[#98aea3]">Điểm số của em</div>
-            <div className="text-4xl font-bold font-mono tabular-nums text-[#14503c] dark:text-[#8fd3b6] mt-1">
-              {finalScore.toFixed(2)} / 10
-            </div>
+      <div className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-6 sm:p-8 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <h2 className="text-2xl font-bold text-[#17231e] dark:text-[#e6eee9]">
+              Đã hoàn thành bài thi
+            </h2>
+            <p className="text-sm font-semibold text-[#14503c] dark:text-[#8fd3b6]">
+              {congratulationSubtitle}
+            </p>
+            <p className="text-sm text-[#546960] dark:text-[#98aea3]">
+              {[
+                submittedRecord?.studentName,
+                submittedRecord?.studentClass ? `Lớp ${submittedRecord.studentClass}` : '',
+                activeExam.name,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </p>
           </div>
-        ) : (
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                unlockCelebrationAudio();
+                triggerCelebration(finalScore);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#f2c14e] bg-[#fff9eb] hover:bg-[#fef2cf] dark:bg-[#2a2414] dark:border-[#b88c24] dark:hover:bg-[#382f18] text-[#8a6108] dark:text-[#f7d277] text-xs font-semibold transition-colors cursor-pointer"
+              title="Phát lại hiệu ứng pháo hoa và âm thanh chúc mừng"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Pháo hoa</span>
+            </button>
+            <button
+              type="button"
+              onClick={toggleCelebrationSound}
+              aria-label={soundMuted ? 'Bật âm thanh chúc mừng' : 'Tắt âm thanh chúc mừng'}
+              title={soundMuted ? 'Bật âm thanh chúc mừng' : 'Tắt âm thanh chúc mừng'}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                soundMuted
+                  ? 'border-[#cdd9d2] dark:border-[#34463d] text-[#546960] dark:text-[#98aea3] hover:border-[#14503c]'
+                  : 'border-[#14503c]/40 dark:border-[#8fd3b6]/40 bg-[#edf6f1] dark:bg-[#163026] text-[#14503c] dark:text-[#8fd3b6]'
+              }`}
+            >
+              {soundMuted ? (
+                <VolumeX className="w-3.5 h-3.5" />
+              ) : (
+                <Volume2 className="w-3.5 h-3.5" />
+              )}
+              <span className="hidden sm:inline">{soundMuted ? 'Đã tắt tiếng' : 'Âm thanh'}</span>
+            </button>
+          </div>
+        </div>
+
+        {!anyResultAllowed ? (
           <p className="text-sm text-[#17231e] dark:text-[#e6eee9]">
             Bài làm đã được ghi nhận. Giáo viên sẽ công bố điểm sau khi tổng hợp.
           </p>
+        ) : blockedByLogin ? (
+          <div className="rounded-xl border border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/30 p-4 sm:p-5 space-y-3">
+            <div className="flex items-start gap-2.5 text-amber-950 dark:text-amber-200">
+              <Lock className="w-5 h-5 shrink-0 mt-0.5" />
+              <div className="space-y-1 text-sm">
+                <p className="font-bold">Đăng nhập để mở xem kết quả bài làm</p>
+                <p className="text-xs sm:text-sm opacity-90">
+                  Giáo viên cài đặt chỉ hiển thị{' '}
+                  <strong>{unlockedFeaturesList.join(', ')}</strong> khi học sinh đã đăng nhập.
+                  Hãy đăng nhập bằng <strong>Mã lớp</strong> hoặc tài khoản <strong>Google</strong> ngay bên dưới để xem kết quả.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              {onGoToClassroomLogin && (
+                <button
+                  type="button"
+                  onClick={onGoToClassroomLogin}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#f2c14e] hover:bg-[#e5b33d] text-[#17231e] text-xs sm:text-sm font-bold transition-colors cursor-pointer"
+                >
+                  <Hash className="w-4 h-4" />
+                  <span>Vào lớp bằng mã lớp</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onSignIn}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#14503c] hover:bg-[#0f3f2f] text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+              >
+                <LogIn className="w-4 h-4" />
+                <span>Đăng nhập Google</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {finalScore !== null && (
+              <div className="pt-1 flex flex-wrap items-end justify-between gap-4">
+                <div>
+                  <div className="text-xs text-[#546960] dark:text-[#98aea3]">Điểm số của em</div>
+                  <div className="text-4xl font-bold font-mono tabular-nums text-[#14503c] dark:text-[#8fd3b6] mt-1">
+                    {finalScore.toFixed(2)} / 10
+                  </div>
+                </div>
+                {resultOpts.showCorrectWrong && gradableSummaries.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-4 text-sm tabular-nums">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-[#0f6b4b] dark:text-[#7ee0b8]">
+                      <CheckCircle2 className="w-4 h-4" />
+                      Đúng trọn điểm: {correctCount}/{gradableSummaries.length}
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-[#b42318] dark:text-[#fda29b]">
+                      <XCircle className="w-4 h-4" />
+                      Chưa trọn điểm: {wrongCount}/{gradableSummaries.length}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {!canShowAnyDetails && resultOpts.showScore && (
+              <p className="text-xs text-[#546960] dark:text-[#98aea3]">
+                Giáo viên đang bật chế độ <strong>Chỉ biết điểm</strong> (ẩn chi tiết các câu đúng/sai, đáp án và lời giải).
+              </p>
+            )}
+          </div>
         )}
 
-        {submittedRecord?.syncedToTeacher && (
-          <p className="text-xs font-medium text-[#0f6b4b] dark:text-[#7ee0b8]">
-            Bài làm đã được gửi thành công về bảng thống kê của giáo viên.
+        {submittedRecord?.syncStatus === 'syncing' && (
+          <div className="inline-flex items-center gap-2 text-xs font-medium text-[#14503c] dark:text-[#8fd3b6]">
+            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            <span>Đang lưu điểm và bài làm về bảng thống kê của giáo viên...</span>
+          </div>
+        )}
+
+        {submittedRecord?.syncStatus === 'synced' && submittedRecord.syncedToTeacher && (
+          <p className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0f6b4b] dark:text-[#7ee0b8]">
+            <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              Đã lưu điểm thành công về bảng thống kê của giáo viên
+              {submittedRecord.syncMs ? ` (${(submittedRecord.syncMs / 1000).toFixed(2)}s)` : ''}.
+            </span>
           </p>
+        )}
+
+        {submittedRecord?.syncStatus === 'error' && (
+          <div className="rounded-lg border border-[#f04438]/40 bg-[#fef3f2] dark:bg-[#2b1414] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs text-[#912018] dark:text-[#fda29b]">
+            <span className="inline-flex items-center gap-1.5 font-medium">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>{submittedRecord.syncError || 'Chưa gửi được điểm về máy chủ (bài làm vẫn được giữ an toàn trên máy).'}</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                if (!activeExam || !submittedRecord) return;
+                unlockCelebrationAudio();
+                void syncSubmissionToCloud(
+                  activeExam.code,
+                  submittedRecord.studentName,
+                  submittedRecord.studentClass,
+                  submittedRecord.answers,
+                  isOwnerPreview,
+                  finalScore,
+                );
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#b42318] hover:bg-[#912018] text-white font-semibold transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Lưu điểm lại ngay</span>
+            </button>
+          </div>
         )}
 
         <div className="pt-2 flex flex-wrap items-center gap-2.5">
@@ -565,6 +1030,10 @@ export function StudentExamView({
               onClick={() => {
                 setAnswers(activeExam.qs.map(() => ''));
                 setConfirmSubmit(false);
+                setReviewFilter('all');
+                setStudentViewMode('details');
+                setCelebrationKey(0);
+                stopCelebrationSound();
                 setStage('entry');
               }}
               className="px-4 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-sm font-semibold hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors cursor-pointer"
@@ -575,19 +1044,149 @@ export function StudentExamView({
         </div>
       </div>
 
-      {hasAnswers && submittedRecord && (
+      {canShowAnyDetails && submittedRecord && (
         <div className="space-y-4">
-          <h3 className="text-lg font-bold">Chi tiết đáp án và bài làm</h3>
-          {activeExam.qs.map((q, idx) => (
-            <QuestionCard
-              key={idx}
-              question={q}
-              index={idx}
-              mode="review"
-              answerKey={activeExam.ans[idx] || ''}
-              studentAnswer={submittedRecord.answers[idx] || ''}
-            />
-          ))}
+          {/* Student Post-Submission Display Options Toolbar */}
+          <div className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-4 sm:p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-base font-bold text-[#17231e] dark:text-[#e6eee9]">
+                Tùy chọn xem bài làm sau khi nộp
+              </h3>
+              {resultOpts.showScore && (
+                <div className="inline-flex items-center gap-1 p-1 rounded-lg bg-[#eef3f0] dark:bg-[#121a17]">
+                  <button
+                    type="button"
+                    onClick={() => setStudentViewMode('score_only')}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                      effectiveViewMode === 'score_only'
+                        ? 'bg-white dark:bg-[#1d2b25] text-[#14503c] dark:text-[#8fd3b6] shadow-xs'
+                        : 'text-[#4a5d54] dark:text-[#98aea3] hover:text-[#17231e] dark:hover:text-[#e6eee9]'
+                    }`}
+                  >
+                    Chỉ xem điểm
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStudentViewMode('details')}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                      effectiveViewMode === 'details'
+                        ? 'bg-white dark:bg-[#1d2b25] text-[#14503c] dark:text-[#8fd3b6] shadow-xs'
+                        : 'text-[#4a5d54] dark:text-[#98aea3] hover:text-[#17231e] dark:hover:text-[#e6eee9]'
+                    }`}
+                  >
+                    Xem chi tiết từng câu
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {effectiveViewMode === 'details' && (
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#e5ede8] dark:border-[#26352e]">
+                {resultOpts.showCorrectWrong && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setReviewFilter('all')}
+                      className={`px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
+                        reviewFilter === 'all'
+                          ? 'border-[#14503c] dark:border-[#8fd3b6] bg-[#edf6f1] dark:bg-[#163026] text-[#14503c] dark:text-[#8fd3b6]'
+                          : 'border-[#cdd9d2] dark:border-[#34463d] text-[#4a5d54] dark:text-[#a2b5ab] hover:border-[#14503c]'
+                      }`}
+                    >
+                      Tất cả ({activeExam.qs.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReviewFilter('correct')}
+                      className={`px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
+                        reviewFilter === 'correct'
+                          ? 'border-[#0f6b4b] dark:border-[#7ee0b8] bg-[#edf6f1] dark:bg-[#142b22] text-[#0f6b4b] dark:text-[#7ee0b8]'
+                          : 'border-[#cdd9d2] dark:border-[#34463d] text-[#4a5d54] dark:text-[#a2b5ab] hover:border-[#0f6b4b]'
+                      }`}
+                    >
+                      Câu đúng ({correctCount})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReviewFilter('wrong')}
+                      className={`px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
+                        reviewFilter === 'wrong'
+                          ? 'border-[#b42318] dark:border-[#fda29b] bg-[#fef3f2] dark:bg-[#2b1414] text-[#b42318] dark:text-[#fda29b]'
+                          : 'border-[#cdd9d2] dark:border-[#34463d] text-[#4a5d54] dark:text-[#a2b5ab] hover:border-[#b42318]'
+                      }`}
+                    >
+                      Câu sai ({wrongCount})
+                    </button>
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {resultOpts.showAnswerKey && (
+                    <button
+                      type="button"
+                      onClick={() => setStudentShowAnswerKey((v) => !v)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                        studentShowAnswerKey
+                          ? 'border-[#14503c] dark:border-[#8fd3b6] bg-[#edf6f1] dark:bg-[#163026] text-[#14503c] dark:text-[#8fd3b6]'
+                          : 'border-[#cdd9d2] dark:border-[#34463d] text-[#4a5d54] dark:text-[#a2b5ab]'
+                      }`}
+                    >
+                      {studentShowAnswerKey ? (
+                        <Eye className="w-3.5 h-3.5" />
+                      ) : (
+                        <EyeOff className="w-3.5 h-3.5" />
+                      )}
+                      <span>{studentShowAnswerKey ? 'Đang hiện đáp án đúng' : 'Hiện đáp án đúng'}</span>
+                    </button>
+                  )}
+
+                  {resultOpts.showSolutions && availableSolutionCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setStudentShowSolutions((v) => !v)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                        studentShowSolutions
+                          ? 'border-[#14503c] dark:border-[#8fd3b6] bg-[#edf6f1] dark:bg-[#163026] text-[#14503c] dark:text-[#8fd3b6]'
+                          : 'border-[#cdd9d2] dark:border-[#34463d] text-[#4a5d54] dark:text-[#a2b5ab]'
+                      }`}
+                    >
+                      <BookOpen className="w-3.5 h-3.5" />
+                      <span>
+                        {studentShowSolutions
+                          ? `Đang hiện lời giải (${availableSolutionCount})`
+                          : `Hiện lời giải (${availableSolutionCount})`}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {effectiveViewMode === 'details' && (
+            filteredQuestions.length === 0 ? (
+              <div className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-6 text-center text-sm text-[#546960] dark:text-[#98aea3]">
+                {reviewFilter === 'wrong'
+                  ? 'Tuyệt vời! Em không có câu nào làm sai.'
+                  : 'Không có câu hỏi nào khớp với bộ lọc đang chọn.'}
+              </div>
+            ) : (
+              filteredQuestions.map(({ q, idx, sol }) => (
+                <QuestionCard
+                  key={idx}
+                  question={q}
+                  index={idx}
+                  mode="review"
+                  answerKey={activeExam.ans[idx] || ''}
+                  studentAnswer={submittedRecord.answers[idx] || ''}
+                  showCorrectWrong={resultOpts.showCorrectWrong}
+                  showAnswerKey={resultOpts.showAnswerKey && studentShowAnswerKey}
+                  solution={sol}
+                  showSolution={resultOpts.showSolutions && studentShowSolutions}
+                />
+              ))
+            )
+          )}
         </div>
       )}
     </div>

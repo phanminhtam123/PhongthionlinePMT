@@ -2,8 +2,11 @@ import LZString from 'lz-string';
 import mammoth from 'mammoth';
 import {
   formatExamMinutes,
+  hasAnyStudentResult,
   normalizeExamMinutes,
+  resolveExamResultOptions,
   type ExamDraft,
+  type ExamResultOptions,
   type FileImportSummary,
   type ParsedQuestion,
   type PortableExamPayload,
@@ -86,11 +89,32 @@ export function buildOnlineExamUrl(code: string, customBase?: string): string {
 
 /** Self-contained portable web link (#web=<lz-compressed>) — opens anywhere without database lookup or login */
 export function encodePortableExamUrl(
-  draft: Pick<ExamDraft, 'code' | 'name' | 'school' | 'cls' | 'minutes' | 'show'>,
+  draft: Pick<ExamDraft, 'code' | 'name' | 'school' | 'cls' | 'minutes' | 'show' | 'resultOptions'>,
   parsedQs: ParsedQuestion[],
   includeAnswers: boolean,
   customBase?: string,
 ): { url: string; charCount: number; qrCompatible: boolean } {
+  const baseOpts = resolveExamResultOptions(draft, { defaultRequireLogin: false });
+  const effectiveOpts: ExamResultOptions = includeAnswers
+    ? hasAnyStudentResult(baseOpts)
+      ? { ...baseOpts, requireLoginForResults: false }
+      : {
+          showScore: true,
+          showCorrectWrong: true,
+          showAnswerKey: true,
+          showSolutions: parsedQs.some((q) => Boolean(q.sol)),
+          requireLoginForResults: false,
+        }
+    : {
+        showScore: false,
+        showCorrectWrong: false,
+        showAnswerKey: false,
+        showSolutions: false,
+        requireLoginForResults: false,
+      };
+  const showResults = hasAnyStudentResult(effectiveOpts);
+  const sols = effectiveOpts.showSolutions ? parsedQs.map((q) => String(q.sol ?? '')) : [];
+
   const payload: PortableExamPayload = {
     v: 1,
     code: draft.code || 'web',
@@ -98,9 +122,11 @@ export function encodePortableExamUrl(
     school: draft.school || '',
     cls: draft.cls || '',
     minutes: normalizeExamMinutes(draft.minutes),
-    show: includeAnswers,
+    show: showResults,
+    resultOptions: effectiveOpts,
     qs: parsedQs.map(({ type, t, o }) => ({ type, t, o })),
-    ans: includeAnswers ? parsedQs.map((q) => q.a) : [],
+    ans: showResults ? parsedQs.map((q) => q.a) : [],
+    ...(sols.some(Boolean) ? { sols } : {}),
   };
 
   const compressed = LZString.compressToEncodedURIComponent(JSON.stringify(payload));
@@ -123,6 +149,10 @@ export function decodePortableExamFromHash(hash: string): PortableExamPayload | 
     if (data.v !== 1 || !Array.isArray(data.qs) || data.qs.length === 0) {
       return null;
     }
+    const resultOptions = resolveExamResultOptions(
+      { show: Boolean(data.show), resultOptions: data.resultOptions },
+      { defaultRequireLogin: false },
+    );
     return {
       v: 1,
       code: String(data.code || 'web'),
@@ -130,13 +160,17 @@ export function decodePortableExamFromHash(hash: string): PortableExamPayload | 
       school: String(data.school || ''),
       cls: String(data.cls || ''),
       minutes: normalizeExamMinutes(data.minutes),
-      show: Boolean(data.show),
+      show: Boolean(data.show) || hasAnyStudentResult(resultOptions),
+      resultOptions,
       qs: data.qs.slice(0, 120).map((q) => ({
         type: q.type === 'tf' || q.type === 'sa' || q.type === 'tl' ? q.type : 'mc',
         t: String(q.t ?? ''),
         o: Array.isArray(q.o) ? q.o.slice(0, 4).map(String) : [],
       })),
       ans: Array.isArray(data.ans) ? data.ans.slice(0, 120).map(String) : [],
+      ...(Array.isArray(data.sols)
+        ? { sols: data.sols.slice(0, 120).map(String) }
+        : {}),
     };
   } catch {
     return null;
@@ -192,14 +226,35 @@ export function slugifyFilename(name: string): string {
 
 /** Exports a complete standalone single-file HTML web page that teachers can host anywhere or send directly */
 export function generateStandaloneExamHtml(
-  draft: Pick<ExamDraft, 'code' | 'name' | 'school' | 'cls' | 'minutes' | 'show'>,
+  draft: Pick<ExamDraft, 'code' | 'name' | 'school' | 'cls' | 'minutes' | 'show' | 'resultOptions'>,
   parsedQs: ParsedQuestion[],
   includeAnswers: boolean,
 ): string {
+  const baseOpts = resolveExamResultOptions(draft, { defaultRequireLogin: false });
+  const effectiveOpts: ExamResultOptions = includeAnswers
+    ? hasAnyStudentResult(baseOpts)
+      ? { ...baseOpts, requireLoginForResults: false }
+      : {
+          showScore: true,
+          showCorrectWrong: true,
+          showAnswerKey: true,
+          showSolutions: parsedQs.some((q) => Boolean(q.sol)),
+          requireLoginForResults: false,
+        }
+    : {
+        showScore: false,
+        showCorrectWrong: false,
+        showAnswerKey: false,
+        showSolutions: false,
+        requireLoginForResults: false,
+      };
+  const showResults = hasAnyStudentResult(effectiveOpts);
+
   const renderedQuestions = parsedQs.map((q) => ({
     type: q.type,
     tHtml: renderRichMathHtml(q.t),
     oHtml: q.o.map((opt) => renderRichMathHtml(opt)),
+    solHtml: effectiveOpts.showSolutions && q.sol ? renderRichMathHtml(q.sol) : '',
   }));
 
   const examData = {
@@ -207,9 +262,10 @@ export function generateStandaloneExamHtml(
     school: draft.school || '',
     cls: draft.cls || '',
     minutes: normalizeExamMinutes(draft.minutes),
-    show: includeAnswers,
+    show: showResults,
+    opts: effectiveOpts,
     qs: renderedQuestions,
-    ans: includeAnswers ? parsedQs.map((q) => q.a) : [],
+    ans: showResults ? parsedQs.map((q) => q.a) : [],
   };
 
   // Safely escape </script> inside JSON embedded in HTML
@@ -319,16 +375,22 @@ function startExam(name,cls){
     if(iv)clearInterval(iv);
     const getVal=nm=>app.querySelector('[name="'+nm+'"]:checked')?.value||'-';
     const ans=EXAM.qs.map((q,i)=>q.type==='tf'?[0,1,2,3].map(k=>getVal('q'+i+'_'+k)).join(''):q.type==='sa'?(app.querySelector('[name="q'+i+'"]')?.value||''):q.type==='mc'?getVal('q'+i):'');
-    const sc=EXAM.show?score(ans):null;
+    const opts=EXAM.opts||{showScore:EXAM.show,showCorrectWrong:EXAM.show,showAnswerKey:EXAM.show,showSolutions:false};
+    const sc=EXAM.show&&opts.showScore?score(ans):null;
+    const showDetails=EXAM.show&&(opts.showCorrectWrong||opts.showAnswerKey||opts.showSolutions);
     let rev='';
-    if(EXAM.show){
+    if(showDetails){
       rev=EXAM.qs.map((q,i)=>{
         const[g,m]=part(q,EXAM.ans[i]||'',ans[i]||'');
         const ok=m>0&&g===m;
-        return '<div class="card"><b>Câu '+(i+1)+'</b> — <span class="'+(ok?'ok':'bad')+'">'+(ok?'Đúng hoàn toàn':'Chưa đạt trọn điểm')+'</span><div style="margin-top:6px;font-size:14px">Bài làm: <b>'+(ans[i]||'Chưa trả lời')+'</b> · Đáp án đúng: <b>'+(EXAM.ans[i]||'–')+'</b></div></div>';
+        const statusHtml=opts.showCorrectWrong?' — <span class="'+(ok?'ok':'bad')+'">'+(ok?'Đúng hoàn toàn':'Chưa đạt trọn điểm')+' ('+g+'/'+m+')</span>':'';
+        const keyHtml=opts.showAnswerKey?' · Đáp án đúng: <b>'+(EXAM.ans[i]||'–')+'</b>':'';
+        const solHtml=opts.showSolutions&&q.solHtml?'<div style="margin-top:10px;padding:10px 12px;border-left:3px solid var(--accent);background:rgba(20,80,60,.06);border-radius:6px"><div style="font-weight:700;font-size:13px;color:var(--accent);margin-bottom:4px">Lời giải chi tiết</div><div>'+q.solHtml+'</div></div>':'';
+        return '<div class="card"><b>Câu '+(i+1)+'</b>'+statusHtml+'<div style="margin-top:6px;font-size:14px">Bài làm: <b>'+(ans[i]||'Chưa trả lời')+'</b>'+keyHtml+'</div>'+solHtml+'</div>';
       }).join('');
     }
-    app.innerHTML='<div class="card"><h2 style="margin-top:0">Đã hoàn thành bài thi</h2><p>Học sinh: <b>'+name+'</b>'+(cls?' · Lớp <b>'+cls+'</b>':'')+'</p>'+(EXAM.show?'<p style="font-size:22px">Điểm của em: <b>'+sc+'/10</b></p>':'<p>Bài làm đã ghi nhận. Giáo viên sẽ công bố điểm sau khi tổng hợp.</p>')+'</div>'+rev;
+    const scoreBlock=!EXAM.show?'<p>Bài làm đã ghi nhận. Giáo viên sẽ công bố điểm sau khi tổng hợp.</p>':(sc!==null?'<p style="font-size:22px">Điểm của em: <b>'+sc+'/10</b></p>':'')+(EXAM.show&&!showDetails?'<p style="color:var(--muted);font-size:13px">Chế độ hiện tại chỉ hiển thị điểm số (ẩn chi tiết câu đúng/sai và đáp án).</p>':'');
+    app.innerHTML='<div class="card"><h2 style="margin-top:0">Đã hoàn thành bài thi</h2><p>Học sinh: <b>'+name+'</b>'+(cls?' · Lớp <b>'+cls+'</b>':'')+'</p>'+scoreBlock+'</div>'+rev;
     typeset();
   };
   document.getElementById('sub').onclick=function(){if(confirmClick)return finish();confirmClick=true;this.textContent='Bấm lần nữa để xác nhận nộp bài'};

@@ -106,9 +106,10 @@ function unwrapBalancedCommands(s: string, commands: string[]): string {
   return out;
 }
 
-/** Removes \loigiai{...} cleanly using balanced braces without deleting content after it. */
-function stripLoigiai(body: string): string {
+/** Extracts and removes \loigiai{...} cleanly using balanced braces without deleting content after it. */
+function extractAndStripLoigiai(body: string): { body: string; rawSolution: string } {
   let out = body;
+  const extracted: string[] = [];
   let guard = 0;
   while (guard++ < 20) {
     const m = /\\loigiai(?![a-zA-Z])/.exec(out);
@@ -118,13 +119,20 @@ function stripLoigiai(body: string): string {
     if (opt) cursor = opt[1];
     const g = readGroup(out, cursor);
     if (g) {
+      const solPart = g[0].trim();
+      if (solPart) extracted.push(solPart);
       out = out.slice(0, m.index) + out.slice(g[1]);
     } else {
+      const tail = out.slice(cursor).trim();
+      if (tail) extracted.push(tail);
       out = out.slice(0, m.index);
       break;
     }
   }
-  return out;
+  return {
+    body: out,
+    rawSolution: extracted.join('\n\n'),
+  };
 }
 
 /** Strips unescaped LaTeX line comments (% ...) while preserving exact character offsets and line numbers 1-to-1. */
@@ -3079,8 +3087,9 @@ function parseLatexExamFromBlocks(
       body = body.slice(leadingBracket[0].length);
     }
 
-    body = stripLoigiai(body);
-    body = expandImmini(body);
+    const { body: bodyWithoutSol, rawSolution } = extractAndStripLoigiai(body);
+    body = expandImmini(bodyWithoutSol);
+    const cleanedSolution = rawSolution ? cleanLatexText(expandImmini(rawSolution)) : '';
 
     const cmd = /\\(choiceTFt?|choice|motcot|haicot|boncot|shortans)(?![a-zA-Z])[*!]?/.exec(body);
     if (!cmd) {
@@ -3089,6 +3098,7 @@ function parseLatexExamFromBlocks(
         t: cleanLatexText(body),
         o: [],
         a: '',
+        ...(cleanedSolution ? { sol: cleanedSolution } : {}),
         rawBlock,
         startLine,
         endLine,
@@ -3133,6 +3143,7 @@ function parseLatexExamFromBlocks(
         t: trailingRaw ? `${prompt}\n${trailingRaw}` : prompt,
         o: [],
         a: rawAns,
+        ...(cleanedSolution ? { sol: cleanedSolution } : {}),
         rawBlock,
         startLine,
         endLine,
@@ -3169,6 +3180,7 @@ function parseLatexExamFromBlocks(
       t: trailingRaw ? `${prompt}\n${trailingRaw}` : prompt,
       o: cleanedOptions,
       a: answer,
+      ...(cleanedSolution ? { sol: cleanedSolution } : {}),
       rawBlock,
       startLine,
       endLine,

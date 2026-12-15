@@ -18,6 +18,7 @@ import {
   getDoc,
   getDocFromServer,
   getDocs,
+  getCountFromServer,
   setDoc,
   updateDoc,
   deleteDoc,
@@ -31,7 +32,9 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
   FIELD_LIMITS,
+  hasAnyStudentResult,
   normalizeExamMinutes,
+  resolveExamResultOptions,
   type ClassroomMemberRecord,
   type ClassroomRecord,
   type ClassroomStudentSession,
@@ -54,6 +57,39 @@ export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+// Streamlined provider for students (1-tap sign-in when already logged into a single Google account)
+const studentGoogleProvider = new GoogleAuthProvider();
+
+// Lightweight in-memory TTL caches to eliminate duplicate Firestore round-trips during login & exam entry
+const CACHE_TTL_MS = 60_000;
+interface TimedCacheEntry<T> {
+  value: T;
+  ts: number;
+}
+const userProfileCache = new Map<string, TimedCacheEntry<UserProfile>>();
+const classroomCache = new Map<string, TimedCacheEntry<ClassroomRecord>>();
+const publishedExamCache = new Map<string, TimedCacheEntry<PublishedExam>>();
+const submissionCache = new Map<string, TimedCacheEntry<SubmissionRecord>>();
+let studentRegSettingsCache: TimedCacheEntry<StudentRegistrationSettings> | null = null;
+
+function readTimedCache<T>(map: Map<string, TimedCacheEntry<T>>, key: string): T | undefined {
+  const entry = map.get(key);
+  if (!entry) return undefined;
+  if (Date.now() - entry.ts > CACHE_TTL_MS) {
+    map.delete(key);
+    return undefined;
+  }
+  return entry.value;
+}
+
+function writeTimedCache<T>(map: Map<string, TimedCacheEntry<T>>, key: string, value: T): void {
+  map.set(key, { value, ts: Date.now() });
+}
+
+export function clearUserSessionCaches(): void {
+  userProfileCache.clear();
+  submissionCache.clear();
+}
 
 export enum OperationType {
   CREATE = 'create',
@@ -155,16 +191,30 @@ export function formatFirestoreErrorForUser(error: unknown, fallback: string): s
   return fallback;
 }
 
-async function testConnection() {
+// Pre-warm Firestore channel early using a legitimately readable zero-PII settings doc
+async function warmFirestoreConnection() {
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
+    const snap = await getDocFromServer(doc(db, 'appSettings', 'studentRegistration'));
+    if (snap.exists()) {
+      const data = snap.data() as Partial<StudentRegistrationSettings>;
+      studentRegSettingsCache = {
+        value: {
+          autoApprove: data.autoApprove !== false,
+          registrationOpen: data.registrationOpen !== false,
+          updatedBy: data.updatedBy,
+          createdAt: data.createdAt ?? null,
+          updatedAt: data.updatedAt ?? null,
+        },
+        ts: Date.now(),
+      };
+    }
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.error('Please check your Firebase configuration.');
     }
   }
 }
-testConnection();
+void warmFirestoreConnection();
 
 export interface PendingAuthIntent {
   role: 'teacher' | 'student';
@@ -295,17 +345,18 @@ export async function loginWithGoogle(
 ): Promise<User> {
   const isTopLevel = typeof window !== 'undefined' && window.self === window.top;
   const standalone = isStandalonePWA();
+  const provider = intent?.role === 'student' ? studentGoogleProvider : googleProvider;
 
   // iOS standalone PWAs (added to Home Screen) cannot communicate back via window.opener
   // from signInWithPopup; redirect flow works natively inside the standalone window.
   if (isTopLevel && standalone && isIOSDevice()) {
     savePendingAuthIntent(intent);
-    await signInWithRedirect(auth, googleProvider);
+    await signInWithRedirect(auth, provider);
     return new Promise<never>(() => {});
   }
 
   try {
-    const result = await signInWithPopup(auth, googleProvider);
+    const result = await signInWithPopup(auth, provider);
     clearPendingAuthIntent();
     return result.user;
   } catch (err) {
@@ -325,7 +376,7 @@ export async function loginWithGoogle(
 
     if (shouldFallbackToRedirect) {
       savePendingAuthIntent(intent);
-      await signInWithRedirect(auth, googleProvider);
+      await signInWithRedirect(auth, provider);
       return new Promise<never>(() => {});
     }
 
@@ -335,6 +386,7 @@ export async function loginWithGoogle(
 }
 
 export async function logoutUser(): Promise<void> {
+  clearUserSessionCaches();
   await signOut(auth);
 }
 
@@ -383,12 +435,21 @@ export function isAdminEmail(email?: string | null): boolean {
   return normalizeEmail(email || '') === ADMIN_EMAIL;
 }
 
-export async function fetchUserProfile(uid: string): Promise<UserProfile | null> {
+export async function fetchUserProfile(
+  uid: string,
+  options?: { forceFresh?: boolean },
+): Promise<UserProfile | null> {
+  if (!options?.forceFresh) {
+    const cached = readTimedCache(userProfileCache, uid);
+    if (cached) return cached;
+  }
   const path = `users/${uid}`;
   try {
     const snap = await getDoc(doc(db, 'users', uid));
     if (!snap.exists()) return null;
-    return snap.data() as UserProfile;
+    const profile = snap.data() as UserProfile;
+    writeTimedCache(userProfileCache, uid, profile);
+    return profile;
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
@@ -430,7 +491,7 @@ export async function ensureAdminProfile(user: User): Promise<UserProfile> {
     handleFirestoreError(error, existing ? OperationType.UPDATE : OperationType.CREATE, path);
   }
 
-  return {
+  const saved: UserProfile = {
     uid: user.uid,
     email,
     displayName,
@@ -438,6 +499,8 @@ export async function ensureAdminProfile(user: User): Promise<UserProfile> {
     role: 'admin',
     verifiedTeacher: true,
   };
+  writeTimedCache(userProfileCache, user.uid, saved);
+  return saved;
 }
 
 export async function ensureStudentProfile(user: User): Promise<UserProfile> {
@@ -472,7 +535,7 @@ export async function ensureStudentProfile(user: User): Promise<UserProfile> {
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 
-  return {
+  const created: UserProfile = {
     uid: user.uid,
     email,
     displayName,
@@ -480,6 +543,8 @@ export async function ensureStudentProfile(user: User): Promise<UserProfile> {
     role: 'student',
     verifiedTeacher: false,
   };
+  writeTimedCache(userProfileCache, user.uid, created);
+  return created;
 }
 
 export interface TeacherActivationResult {
@@ -543,16 +608,18 @@ export async function activateTeacherWithPhone(
       });
     }
 
+    const activated: UserProfile = {
+      uid: user.uid,
+      email,
+      displayName,
+      phone: normalizedPhone,
+      role: 'teacher',
+      verifiedTeacher: true,
+    };
+    writeTimedCache(userProfileCache, user.uid, activated);
     return {
       status: 'verified',
-      profile: {
-        uid: user.uid,
-        email,
-        displayName,
-        phone: normalizedPhone,
-        role: 'teacher',
-        verifiedTeacher: true,
-      },
+      profile: activated,
     };
   } catch (error) {
     const msg = error instanceof Error ? error.message.toLowerCase() : '';
@@ -685,20 +752,27 @@ export const DEFAULT_STUDENT_REG_SETTINGS: StudentRegistrationSettings = {
 };
 
 export async function fetchStudentRegistrationSettings(): Promise<StudentRegistrationSettings> {
+  if (studentRegSettingsCache && Date.now() - studentRegSettingsCache.ts <= CACHE_TTL_MS) {
+    return studentRegSettingsCache.value;
+  }
   const path = 'appSettings/studentRegistration';
   try {
     const snap = await getDoc(doc(db, 'appSettings', 'studentRegistration'));
     if (!snap.exists()) {
-      return { ...DEFAULT_STUDENT_REG_SETTINGS };
+      const def = { ...DEFAULT_STUDENT_REG_SETTINGS };
+      studentRegSettingsCache = { value: def, ts: Date.now() };
+      return def;
     }
     const data = snap.data() as Partial<StudentRegistrationSettings>;
-    return {
+    const resolved: StudentRegistrationSettings = {
       autoApprove: data.autoApprove !== false,
       registrationOpen: data.registrationOpen !== false,
       updatedBy: data.updatedBy,
       createdAt: data.createdAt ?? null,
       updatedAt: data.updatedAt ?? null,
     };
+    studentRegSettingsCache = { value: resolved, ts: Date.now() };
+    return resolved;
   } catch (error) {
     console.warn(`Could not read ${path}, falling back to default settings:`, error);
     return { ...DEFAULT_STUDENT_REG_SETTINGS };
@@ -748,11 +822,13 @@ export async function updateStudentRegistrationSettings(input: {
     handleFirestoreError(error, existsAlready ? OperationType.UPDATE : OperationType.CREATE, path);
   }
 
-  return {
+  const savedSettings: StudentRegistrationSettings = {
     autoApprove,
     registrationOpen,
     updatedBy: user.uid,
   };
+  studentRegSettingsCache = { value: savedSettings, ts: Date.now() };
+  return savedSettings;
 }
 
 export async function submitStudentRegistration(input: {
@@ -929,14 +1005,23 @@ export function generateClassCode(prefixHint?: string): string {
   return out.slice(0, FIELD_LIMITS.CLASS_CODE_LENGTH);
 }
 
-export async function fetchClassroomByCode(codeRaw: string): Promise<ClassroomRecord | null> {
+export async function fetchClassroomByCode(
+  codeRaw: string,
+  options?: { forceFresh?: boolean },
+): Promise<ClassroomRecord | null> {
   const code = normalizeClassCode(codeRaw);
   if (!FIELD_LIMITS.CLASS_CODE_PATTERN.test(code)) return null;
+  if (!options?.forceFresh) {
+    const cached = readTimedCache(classroomCache, code);
+    if (cached) return cached;
+  }
   const path = `classrooms/${code}`;
   try {
     const snap = await getDoc(doc(db, 'classrooms', code));
     if (!snap.exists()) return null;
-    return snap.data() as ClassroomRecord;
+    const classroom = snap.data() as ClassroomRecord;
+    writeTimedCache(classroomCache, code, classroom);
+    return classroom;
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
@@ -1097,6 +1182,7 @@ export async function updateClassroom(
 
   try {
     await updateDoc(doc(db, 'classrooms', code), updates);
+    classroomCache.delete(code);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1117,6 +1203,33 @@ export async function listClassroomMembers(codeRaw: string): Promise<ClassroomMe
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
+}
+
+export async function countClassroomMembers(codeRaw: string): Promise<number> {
+  const code = normalizeClassCode(codeRaw);
+  const colRef = collection(db, 'classrooms', code, 'members');
+  try {
+    const snap = await getCountFromServer(colRef);
+    return snap.data().count;
+  } catch {
+    try {
+      const snap = await getDocs(query(colRef, limit(200)));
+      return snap.size;
+    } catch {
+      return 0;
+    }
+  }
+}
+
+export async function countClassroomsMembersBatch(
+  codes: string[],
+): Promise<Record<string, number>> {
+  const uniqueCodes = Array.from(new Set(codes.map((c) => normalizeClassCode(c)).filter(Boolean)));
+  if (uniqueCodes.length === 0) return {};
+  const pairs = await Promise.all(
+    uniqueCodes.map(async (code) => [code, await countClassroomMembers(code)] as const),
+  );
+  return Object.fromEntries(pairs);
 }
 
 export async function removeClassroomMember(
@@ -1154,6 +1267,7 @@ export async function deleteClassroom(codeRaw: string): Promise<void> {
     }
 
     await deleteDoc(doc(db, 'classrooms', code));
+    classroomCache.delete(code);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -1173,6 +1287,39 @@ async function callStudentAuthApi<T>(
     throw new Error(data.error || 'Không thể kết nối máy chủ xác thực lớp học.');
   }
   return data;
+}
+
+/** Mirrors server.ts normalizeStudentAccountId verbatim so SHA-256 accountHash matches 100% locally in 0ms */
+function normalizeStudentAccountIdClient(raw: string): string {
+  const trimmed = String(raw ?? '').trim().toLowerCase();
+  if (!trimmed) return '';
+  if (trimmed.includes('@')) {
+    return trimmed.replace(/\s+/g, '').slice(0, FIELD_LIMITS.ACCOUNT_ID_MAX);
+  }
+  const compact = trimmed.replace(/\s+/g, '');
+  if (/^\+?84[0-9]{8,10}$/.test(compact)) {
+    return ('0' + compact.replace(/^\+?84/, '')).slice(0, 11);
+  }
+  return compact.slice(0, FIELD_LIMITS.ACCOUNT_ID_MAX);
+}
+
+async function computeClassroomAccountHashFast(
+  classCode: string,
+  rawAccount: string,
+): Promise<string> {
+  const normalizedAccountId = normalizeStudentAccountIdClient(rawAccount);
+  if (typeof crypto !== 'undefined' && crypto.subtle && typeof TextEncoder !== 'undefined') {
+    const bytes = new TextEncoder().encode(`${classCode}:${normalizedAccountId}`);
+    const digest = await crypto.subtle.digest('SHA-256', bytes);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  }
+  const res = await callStudentAuthApi<{ accountHash: string }>('/api/student-auth/account-hash', {
+    classCode,
+    accountId: rawAccount,
+  });
+  return res.accountHash;
 }
 
 export async function registerAndEnterClassroom(input: {
@@ -1203,29 +1350,33 @@ export async function registerAndEnterClassroom(input: {
     throw new Error(`Mật khẩu phải có ít nhất ${FIELD_LIMITS.PASSWORD_MIN} ký tự.`);
   }
 
-  const classroom = await fetchClassroomByCode(classCode);
+  const expectedAccountHash = await computeClassroomAccountHashFast(classCode, rawAccount);
+  const saltRef = doc(db, 'classrooms', classCode, 'salts', expectedAccountHash);
+
+  // Parallelize classroom lookup (often 0ms cached), duplicate salt check, and server scrypt key derivation
+  const [classroom, existingSalt, prepared] = await Promise.all([
+    fetchClassroomByCode(classCode),
+    getDoc(saltRef),
+    callStudentAuthApi<{
+      classCode: string;
+      accountId: string;
+      accountHash: string;
+      salt: string;
+      authKey: string;
+      sessionToken: string;
+    }>('/api/student-auth/prepare-register', {
+      classCode,
+      accountId: rawAccount,
+      password: input.password,
+    }),
+  ]);
+
   if (!classroom) {
     throw new Error(`Không tìm thấy lớp học với mã "${classCode}". Em hãy kiểm tra lại mã lớp 6 ký tự từ giáo viên.`);
   }
   if (!classroom.active) {
     throw new Error(`Lớp "${classroom.name}" (${classCode}) hiện đang tạm khóa nhận học sinh mới.`);
   }
-
-  const prepared = await callStudentAuthApi<{
-    classCode: string;
-    accountId: string;
-    accountHash: string;
-    salt: string;
-    authKey: string;
-    sessionToken: string;
-  }>('/api/student-auth/prepare-register', {
-    classCode,
-    accountId: rawAccount,
-    password: input.password,
-  });
-
-  const saltRef = doc(db, 'classrooms', classCode, 'salts', prepared.accountHash);
-  const existingSalt = await getDoc(saltRef);
   if (existingSalt.exists()) {
     throw new Error(
       `Tài khoản "${prepared.accountId}" đã tham gia lớp ${classCode} trước đó. Em hãy chuyển sang mục "Đã có tài khoản" và nhập mật khẩu để vào lớp.`,
@@ -1244,10 +1395,11 @@ export async function registerAndEnterClassroom(input: {
       : '';
   const school = clampUtf8Bytes(input.school || classroom.school || '', FIELD_LIMITS.SCHOOL_MAX);
 
+  const finalSaltRef = doc(db, 'classrooms', classCode, 'salts', prepared.accountHash);
   const memberRef = doc(db, 'classrooms', classCode, 'members', prepared.authKey);
   try {
     const batch = writeBatch(db);
-    batch.set(saltRef, {
+    batch.set(finalSaltRef, {
       classCode,
       accountHash: prepared.accountHash,
       salt: prepared.salt,
@@ -1303,24 +1455,19 @@ export async function loginToClassroom(input: {
     throw new Error('Vui lòng nhập mật khẩu của em.');
   }
 
-  const classroom = await fetchClassroomByCode(classCode);
+  // Compute accountHash locally in 0ms and fetch classroom (often cached) + salt in parallel!
+  const accountHash = await computeClassroomAccountHashFast(classCode, rawAccount);
+  const [classroom, saltSnap] = await Promise.all([
+    fetchClassroomByCode(classCode),
+    getDoc(doc(db, 'classrooms', classCode, 'salts', accountHash)),
+  ]);
+
   if (!classroom) {
     throw new Error(`Không tìm thấy lớp học với mã "${classCode}". Em hãy kiểm tra lại mã lớp 6 ký tự từ giáo viên.`);
   }
   if (!classroom.active) {
     throw new Error(`Lớp "${classroom.name}" (${classCode}) hiện đang tạm khóa.`);
   }
-
-  const { accountHash } = await callStudentAuthApi<{
-    classCode: string;
-    accountId: string;
-    accountHash: string;
-  }>('/api/student-auth/account-hash', {
-    classCode,
-    accountId: rawAccount,
-  });
-
-  const saltSnap = await getDoc(doc(db, 'classrooms', classCode, 'salts', accountHash));
   if (!saltSnap.exists()) {
     throw new Error(
       `Tài khoản này chưa đăng ký trong lớp ${classCode}. Nếu đây là lần đầu vào lớp, hãy chọn "Lần đầu vào lớp" để tạo thông tin & mật khẩu.`,
@@ -1481,17 +1628,24 @@ export async function saveExamToCloud(
   const finalKeyRef = doc(db, 'keys', code);
   const finalExamRef = doc(db, 'exams', code);
 
+  const resultOptions = resolveExamResultOptions(draft);
+  const effectiveShow = hasAnyStudentResult(resultOptions);
   const studentQuestions = boundedQs.map(({ type, t, o }) => ({
     type: type || 'mc',
     t: String(t ?? ''),
     o: Array.isArray(o) ? o.map((opt) => String(opt ?? '')) : [],
   }));
-  const answerKeys = draft.show ? boundedQs.map((q) => String(q.a ?? '')) : [];
+  const answerKeys = effectiveShow ? boundedQs.map((q) => String(q.a ?? '')) : [];
+  const solutions = resultOptions.showSolutions
+    ? boundedQs.map((q) => clampUtf8Bytes(String(q.sol ?? ''), 6000))
+    : [];
 
-  const publishedPayloadBytes = utf8ByteLength(JSON.stringify({ qs: studentQuestions, ans: answerKeys }));
+  const publishedPayloadBytes = utf8ByteLength(
+    JSON.stringify({ qs: studentQuestions, ans: answerKeys, sols: solutions }),
+  );
   if (publishedPayloadBytes > 880000) {
     throw new Error(
-      `Dung lượng đề thi xuất bản (${Math.round(publishedPayloadBytes / 1024)} KB) vượt giới hạn lưu trữ đám mây (do ảnh minh họa quá lớn). Hãy nén ảnh hoặc xuất file HTML rời.`,
+      `Dung lượng đề thi xuất bản (${Math.round(publishedPayloadBytes / 1024)} KB) vượt giới hạn lưu trữ đám mây (do ảnh minh họa hoặc lời giải quá lớn). Hãy nén ảnh, tắt kèm lời giải hoặc xuất file HTML rời.`,
     );
   }
 
@@ -1503,7 +1657,8 @@ export async function saveExamToCloud(
         school,
         cls,
         minutes,
-        show: Boolean(draft.show),
+        show: effectiveShow,
+        resultOptions,
         src: trimmedSrc,
         questionCount: boundedQs.length,
         updatedAt: serverTimestamp(),
@@ -1516,7 +1671,8 @@ export async function saveExamToCloud(
         school,
         cls,
         minutes,
-        show: Boolean(draft.show),
+        show: effectiveShow,
+        resultOptions,
         src: trimmedSrc,
         questionCount: boundedQs.length,
         createdAt: serverTimestamp(),
@@ -1530,9 +1686,11 @@ export async function saveExamToCloud(
         school,
         cls,
         minutes,
-        show: Boolean(draft.show),
+        show: effectiveShow,
+        resultOptions,
         qs: studentQuestions,
         ans: answerKeys,
+        sols: solutions,
         updatedAt: serverTimestamp(),
       });
     } else {
@@ -1543,9 +1701,11 @@ export async function saveExamToCloud(
         school,
         cls,
         minutes,
-        show: Boolean(draft.show),
+        show: effectiveShow,
+        resultOptions,
         qs: studentQuestions,
         ans: answerKeys,
+        sols: solutions,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -1560,6 +1720,8 @@ export async function saveExamToCloud(
     );
   }
 
+  publishedExamCache.delete(code);
+
   return {
     code,
     ownerId: user.uid,
@@ -1567,7 +1729,8 @@ export async function saveExamToCloud(
     school,
     cls,
     minutes,
-    show: Boolean(draft.show),
+    show: effectiveShow,
+    resultOptions,
     src: trimmedSrc,
     questionCount: boundedQs.length,
   };
@@ -1602,21 +1765,31 @@ export async function deleteExamFromCloud(code: string): Promise<void> {
     batch.delete(doc(db, 'keys', code));
     batch.delete(doc(db, 'exams', code));
     await batch.commit();
+    publishedExamCache.delete(code.trim().toLowerCase());
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
-export async function fetchPublishedExam(code: string): Promise<PublishedExam | null> {
+export async function fetchPublishedExam(
+  code: string,
+  options?: { forceFresh?: boolean },
+): Promise<PublishedExam | null> {
   const cleanCode = code.trim().toLowerCase();
   if (!FIELD_LIMITS.CODE_PATTERN.test(cleanCode) || cleanCode.length < FIELD_LIMITS.CODE_MIN) {
     return null;
+  }
+  if (!options?.forceFresh) {
+    const cached = readTimedCache(publishedExamCache, cleanCode);
+    if (cached) return cached;
   }
   const path = `exams/${cleanCode}`;
   try {
     const snap = await getDoc(doc(db, 'exams', cleanCode));
     if (!snap.exists()) return null;
-    return snap.data() as PublishedExam;
+    const exam = snap.data() as PublishedExam;
+    writeTimedCache(publishedExamCache, cleanCode, exam);
+    return exam;
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
@@ -1625,12 +1798,20 @@ export async function fetchPublishedExam(code: string): Promise<PublishedExam | 
 export async function fetchMySubmission(
   examCode: string,
   studentUid: string,
+  options?: { forceFresh?: boolean },
 ): Promise<SubmissionRecord | null> {
+  const cacheKey = `${examCode}:${studentUid}`;
+  if (!options?.forceFresh) {
+    const cached = readTimedCache(submissionCache, cacheKey);
+    if (cached) return cached;
+  }
   const path = `exams/${examCode}/submissions/${studentUid}`;
   try {
     const snap = await getDoc(doc(db, 'exams', examCode, 'submissions', studentUid));
     if (!snap.exists()) return null;
-    return { id: snap.id, ...(snap.data() as SubmissionRecord) };
+    const rec: SubmissionRecord = { id: snap.id, ...(snap.data() as SubmissionRecord) };
+    writeTimedCache(submissionCache, cacheKey, rec);
+    return rec;
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
@@ -1667,48 +1848,77 @@ export async function submitExamAnswers(
 
   const subRef = doc(db, 'exams', examCode, 'submissions', studentUid);
   const path = `exams/${examCode}/submissions/${studentUid}`;
+  const cacheKey = `${examCode}:${studentUid}`;
 
-  let existingSub = false;
-  try {
-    const snap = await getDoc(subRef);
-    existingSub = snap.exists();
-  } catch {
-    existingSub = false;
-  }
+  const payload = {
+    examCode,
+    studentUid,
+    studentName: cleanName,
+    studentClass: cleanClass,
+    classCode,
+    answers: cleanAnswers,
+    status: 'submitted' as const,
+    submittedAt: serverTimestamp(),
+  };
 
-  if (existingSub && !isExamOwnerPreview) {
-    throw new Error('Em đã nộp bài thi này trước đó rồi. Mỗi tài khoản học sinh chỉ được nộp một lần.');
-  }
-
-  try {
-    if (existingSub && isExamOwnerPreview && user) {
-      await updateDoc(subRef, {
-        studentName: cleanName,
-        studentClass: cleanClass,
-        answers: cleanAnswers,
-        submittedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(subRef, {
-        examCode,
-        studentUid,
-        studentName: cleanName,
-        studentClass: cleanClass,
-        classCode,
-        answers: cleanAnswers,
-        status: 'submitted',
-        submittedAt: serverTimestamp(),
-      });
+  // Fast single-write path: for students, write directly in 1 round-trip instead of pre-reading with getDoc.
+  // Firestore Rules enforce terminal create-only submissions for students; only check existing doc on owner preview or conflict error.
+  if (isExamOwnerPreview && user) {
+    let existingSub = false;
+    try {
+      const snap = await getDoc(subRef);
+      existingSub = snap.exists();
+    } catch {
+      existingSub = false;
     }
-  } catch (error) {
-    handleFirestoreError(
-      error,
-      existingSub ? OperationType.UPDATE : OperationType.CREATE,
-      path,
-    );
+    try {
+      if (existingSub) {
+        await updateDoc(subRef, {
+          studentName: cleanName,
+          studentClass: cleanClass,
+          answers: cleanAnswers,
+          submittedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(subRef, payload);
+      }
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        existingSub ? OperationType.UPDATE : OperationType.CREATE,
+        path,
+      );
+    }
+  } else {
+    try {
+      await setDoc(subRef, payload);
+    } catch (error) {
+      const errCode = (error as { code?: string })?.code || '';
+      const errMsg = error instanceof Error ? error.message.toLowerCase() : '';
+      if (errCode === 'permission-denied' || errMsg.includes('permission') || errMsg.includes('insufficient')) {
+        try {
+          const existingSnap = await getDoc(subRef);
+          if (existingSnap.exists()) {
+            const existingRec: SubmissionRecord = {
+              id: existingSnap.id,
+              ...(existingSnap.data() as SubmissionRecord),
+            };
+            writeTimedCache(submissionCache, cacheKey, existingRec);
+            throw new Error(
+              'Em đã nộp bài thi này trước đó rồi. Mỗi tài khoản học sinh chỉ được nộp một lần.',
+            );
+          }
+        } catch (innerErr) {
+          if (innerErr instanceof Error && innerErr.message.includes('đã nộp bài thi này')) {
+            throw innerErr;
+          }
+        }
+      }
+      handleFirestoreError(error, OperationType.CREATE, path);
+    }
   }
 
-  return {
+  const savedRec: SubmissionRecord = {
     id: studentUid,
     examCode,
     studentUid,
@@ -1718,6 +1928,8 @@ export async function submitExamAnswers(
     answers: cleanAnswers,
     status: 'submitted',
   };
+  writeTimedCache(submissionCache, cacheKey, savedRec);
+  return savedRec;
 }
 
 export async function listExamSubmissions(examCode: string): Promise<SubmissionRecord[]> {

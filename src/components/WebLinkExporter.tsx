@@ -19,7 +19,9 @@ import {
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
+  describeExamResultOptions,
   formatExamMinutes,
+  resolveExamResultOptions,
   type ExamDraft,
   type ExamKeyRecord,
   type ParsedQuestion,
@@ -393,6 +395,9 @@ export function WebLinkExporter({
                 </p>
                 <p>
                   Học sinh mở link này để làm bài. Khi nộp bài, điểm và bài làm được lưu tự động để giáo viên xem phổ điểm và tải file CSV ở mục Thống kê.
+                </p>
+                <p className="text-xs text-[#14503c] dark:text-[#8fd3b6] font-medium pt-0.5">
+                  Hiển thị sau khi nộp bài: {describeExamResultOptions(resolveExamResultOptions(activeExam))}
                 </p>
               </div>
 

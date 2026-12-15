@@ -149,6 +149,24 @@
         "show": {
           "type": "boolean"
         },
+        "resultOptions": {
+          "type": "object",
+          "description": "Granular post-submission display options for students (score only, correct/wrong, answer key, solutions, and login requirement).",
+          "properties": {
+            "showScore": { "type": "boolean" },
+            "showCorrectWrong": { "type": "boolean" },
+            "showAnswerKey": { "type": "boolean" },
+            "showSolutions": { "type": "boolean" },
+            "requireLoginForResults": { "type": "boolean" }
+          },
+          "required": [
+            "showScore",
+            "showCorrectWrong",
+            "showAnswerKey",
+            "showSolutions",
+            "requireLoginForResults"
+          ]
+        },
         "src": {
           "type": "string",
           "minLength": 1,
@@ -219,6 +237,24 @@
         "show": {
           "type": "boolean"
         },
+        "resultOptions": {
+          "type": "object",
+          "description": "Granular post-submission display options for students (score only, correct/wrong, answer key, solutions, and login requirement).",
+          "properties": {
+            "showScore": { "type": "boolean" },
+            "showCorrectWrong": { "type": "boolean" },
+            "showAnswerKey": { "type": "boolean" },
+            "showSolutions": { "type": "boolean" },
+            "requireLoginForResults": { "type": "boolean" }
+          },
+          "required": [
+            "showScore",
+            "showCorrectWrong",
+            "showAnswerKey",
+            "showSolutions",
+            "requireLoginForResults"
+          ]
+        },
         "qs": {
           "type": "array",
           "description": "Parsed question objects without answers (max 120)."
@@ -226,6 +262,10 @@
         "ans": {
           "type": "array",
           "description": "Answer key strings; empty when show is false, populated when show is true (max 120)."
+        },
+        "sols": {
+          "type": "array",
+          "description": "Detailed LaTeX solutions matching question indices; empty unless resultOptions.showSolutions is true (max 120)."
         },
         "createdAt": {
           "type": "string",

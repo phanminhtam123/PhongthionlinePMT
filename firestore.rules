@@ -238,6 +238,21 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidExamResultOptions(opts) {
+      return opts is map
+        && opts.keys().hasAll([
+          'showScore', 'showCorrectWrong', 'showAnswerKey', 'showSolutions', 'requireLoginForResults'
+        ])
+        && opts.keys().hasOnly([
+          'showScore', 'showCorrectWrong', 'showAnswerKey', 'showSolutions', 'requireLoginForResults'
+        ])
+        && opts.showScore is bool
+        && opts.showCorrectWrong is bool
+        && opts.showAnswerKey is bool
+        && opts.showSolutions is bool
+        && opts.requireLoginForResults is bool;
+    }
+
     function isValidExamKey(data) {
       return data.keys().hasAll([
           'code', 'ownerId', 'name', 'school', 'cls',
@@ -246,7 +261,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'code', 'ownerId', 'name', 'school', 'cls',
-          'minutes', 'show', 'src', 'questionCount',
+          'minutes', 'show', 'resultOptions', 'src', 'questionCount',
           'createdAt', 'updatedAt'
         ])
         && isValidExamCode(data.code)
@@ -257,6 +272,7 @@ service cloud.firestore {
         && data.cls is string && data.cls.size() <= 120
         && data.minutes is number && data.minutes >= 0 && data.minutes <= 300
         && data.show is bool
+        && (!('resultOptions' in data) || isValidExamResultOptions(data.resultOptions))
         && data.src is string && data.src.size() >= 1 && data.src.size() <= 750000
         && data.questionCount is number && data.questionCount >= 1 && data.questionCount <= 120
         && data.createdAt is timestamp
@@ -271,7 +287,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'code', 'ownerId', 'name', 'school', 'cls',
-          'minutes', 'show', 'qs', 'ans',
+          'minutes', 'show', 'resultOptions', 'qs', 'ans', 'sols',
           'createdAt', 'updatedAt'
         ])
         && isValidExamCode(data.code)
@@ -282,11 +298,21 @@ service cloud.firestore {
         && data.cls is string && data.cls.size() <= 120
         && data.minutes is number && data.minutes >= 0 && data.minutes <= 300
         && data.show is bool
+        && (!('resultOptions' in data) || isValidExamResultOptions(data.resultOptions))
         && data.qs is list && data.qs.size() >= 1 && data.qs.size() <= 120
         && data.qs[0] is map
         && data.ans is list && data.ans.size() <= 120
         && (data.show == true || data.ans.size() == 0)
         && (data.ans.size() == 0 || data.ans[0] is string)
+        && (
+          !('sols' in data)
+          || (
+            data.sols is list
+            && data.sols.size() <= 120
+            && (data.sols.size() == 0 || data.sols[0] is string)
+            && ((('resultOptions' in data) && data.resultOptions.showSolutions == true) || data.sols.size() == 0)
+          )
+        )
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -613,7 +639,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'school', 'cls', 'minutes', 'show', 'src', 'questionCount', 'updatedAt'
+          'name', 'school', 'cls', 'minutes', 'show', 'resultOptions', 'src', 'questionCount', 'updatedAt'
         ])
         && isApprovedTeacher();
 
@@ -649,7 +675,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'school', 'cls', 'minutes', 'show', 'qs', 'ans', 'updatedAt'
+          'name', 'school', 'cls', 'minutes', 'show', 'resultOptions', 'qs', 'ans', 'sols', 'updatedAt'
         ])
         && isApprovedTeacher();
 
