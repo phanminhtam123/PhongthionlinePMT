@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
+  ArrowLeft,
   BookOpen,
   Check,
+  ChevronRight,
   Copy,
   Link2,
   Lock,
@@ -43,6 +45,8 @@ export function ClassroomsTab({
   const [classrooms, setClassrooms] = useState<ClassroomRecord[]>([]);
   const [loadingList, setLoadingList] = useState(false);
   const [selectedCode, setSelectedCode] = useState<string>('');
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const detailContainerRef = useRef<HTMLDivElement>(null);
 
   // Create form state
   const [showCreateForm, setShowCreateForm] = useState(false);
@@ -123,6 +127,20 @@ export function ClassroomsTab({
     }
   }, [selectedCode, loadMembers]);
 
+  const handleSelectClassroom = (code: string) => {
+    const isSame = code === selectedCode;
+    setSelectedCode(code);
+    setMobileDetailOpen(true);
+    if (isSame) {
+      void loadMembers(code);
+    }
+    requestAnimationFrame(() => {
+      if (detailContainerRef.current && window.innerWidth < 1024) {
+        detailContainerRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    });
+  };
+
   const copyText = async (text: string, id: string, label: string) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -149,6 +167,7 @@ export function ClassroomsTab({
       setClassrooms((prev) => [created, ...prev.filter((c) => c.code !== created.code)]);
       setMemberCounts((prev) => ({ ...prev, [created.code]: 0 }));
       setSelectedCode(created.code);
+      setMobileDetailOpen(true);
       setNewName('');
       setNewGrade('');
       setNewDesc('');
@@ -214,6 +233,9 @@ export function ClassroomsTab({
       setClassrooms((prev) => {
         const remaining = prev.filter((c) => c.code !== targetCode);
         setSelectedCode(remaining[0]?.code || '');
+        if (remaining.length === 0) {
+          setMobileDetailOpen(false);
+        }
         return remaining;
       });
       setMemberCounts((prev) => {
@@ -426,8 +448,12 @@ export function ClassroomsTab({
       {/* Classrooms List & Detail Split */}
       {classrooms.length > 0 && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Left: Classroom selector */}
-          <div className="lg:col-span-4 space-y-2.5">
+          {/* Left: Classroom selector (hidden on mobile while inspecting a class so student list appears immediately) */}
+          <div
+            className={`lg:col-span-4 space-y-2.5 ${
+              mobileDetailOpen && selectedClassroom ? 'hidden lg:block' : 'block'
+            }`}
+          >
             <h3 className="text-xs font-bold uppercase tracking-wider text-[#546960] dark:text-[#98aea3] px-1">
               Danh sách lớp ({classrooms.length})
             </h3>
@@ -438,7 +464,7 @@ export function ClassroomsTab({
                   <button
                     key={cls.code}
                     type="button"
-                    onClick={() => setSelectedCode(cls.code)}
+                    onClick={() => handleSelectClassroom(cls.code)}
                     className={`w-full text-left p-4 rounded-xl border transition-colors cursor-pointer ${
                       isSelected
                         ? 'bg-[#eef6f2] dark:bg-[#14271f] border-[#14503c] dark:border-[#8fd3b6]'
@@ -459,19 +485,22 @@ export function ClassroomsTab({
                         {cls.active ? 'Đang mở' : 'Tạm khóa'}
                       </span>
                     </div>
-                    <div className="flex items-center gap-2 mt-2">
-                      <span className="font-bold text-sm text-[#17231e] dark:text-[#e6eee9] truncate">
-                        {cls.name}
-                      </span>
-                      {memberCounts[cls.code] !== undefined && (
-                        <span
-                          title={`${memberCounts[cls.code]} học sinh đã tham gia lớp`}
-                          aria-label={`${memberCounts[cls.code]} học sinh đã tham gia lớp`}
-                          className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-red-600 text-white text-[11px] font-bold leading-none tabular-nums shadow-xs shrink-0"
-                        >
-                          {memberCounts[cls.code]}
+                    <div className="flex items-center justify-between gap-2 mt-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-bold text-sm text-[#17231e] dark:text-[#e6eee9] truncate">
+                          {cls.name}
                         </span>
-                      )}
+                        {memberCounts[cls.code] !== undefined && (
+                          <span
+                            title={`${memberCounts[cls.code]} học sinh đã tham gia lớp`}
+                            aria-label={`${memberCounts[cls.code]} học sinh đã tham gia lớp`}
+                            className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-red-600 text-white text-[11px] font-bold leading-none tabular-nums shadow-xs shrink-0"
+                          >
+                            {memberCounts[cls.code]}
+                          </span>
+                        )}
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-[#546960] dark:text-[#98aea3] shrink-0 lg:hidden" />
                     </div>
                     <div className="text-xs text-[#546960] dark:text-[#98aea3] mt-0.5 flex items-center justify-between gap-2">
                       <span className="truncate">{cls.school || cls.grade || 'Chưa ghi trường'}</span>
@@ -487,7 +516,22 @@ export function ClassroomsTab({
 
           {/* Right: Selected classroom management */}
           {selectedClassroom && (
-            <div className="lg:col-span-8 space-y-5">
+            <div
+              ref={detailContainerRef}
+              className={`lg:col-span-8 space-y-5 scroll-mt-4 ${
+                mobileDetailOpen ? 'block' : 'hidden lg:block'
+              }`}
+            >
+              {/* Mobile back to classroom list button */}
+              <button
+                type="button"
+                onClick={() => setMobileDetailOpen(false)}
+                className="lg:hidden inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#ccd8d2] dark:border-[#2c3d35] bg-white dark:bg-[#17211d] text-xs font-bold text-[#14503c] dark:text-[#8fd3b6] hover:bg-[#eef6f2] dark:hover:bg-[#14271f] cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Quay lại danh sách lớp ({classrooms.length})</span>
+              </button>
+
               {/* Overview & Share Card */}
               <div className="bg-white dark:bg-[#17211d] border border-[#dde6e1] dark:border-[#24322b] rounded-2xl p-5 space-y-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -599,67 +643,13 @@ export function ClassroomsTab({
                 </div>
               </div>
 
-              {/* Assigned Exams Section */}
-              <div className="bg-white dark:bg-[#17211d] border border-[#dde6e1] dark:border-[#24322b] rounded-2xl p-5 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <BookOpen className="w-4 h-4 text-[#14503c] dark:text-[#8fd3b6]" />
-                    <h3 className="text-sm font-bold text-[#17231e] dark:text-[#e6eee9]">
-                      Đề thi giao cho lớp ({(selectedClassroom.examCodes || []).length})
-                    </h3>
-                  </div>
-                  <span className="text-[11px] text-[#546960] dark:text-[#98aea3]">
-                    Chọn đề để học sinh trong lớp thấy ngay khi đăng nhập
-                  </span>
-                </div>
-
-                {cloudExams.length === 0 ? (
-                  <p className="text-xs text-[#546960] dark:text-[#98aea3] py-4 text-center border border-dashed border-[#ccd8d2] dark:border-[#2c3d35] rounded-xl">
-                    Bạn chưa có đề thi nào trên đám mây. Hãy lưu đề ở mục &quot;Kho đề của tôi&quot; rồi quay lại giao cho lớp.
-                  </p>
-                ) : (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-64 overflow-y-auto pr-1">
-                    {cloudExams.map((ex) => {
-                      const assigned = (selectedClassroom.examCodes || []).includes(ex.code);
-                      return (
-                        <label
-                          key={ex.code}
-                          className={`flex items-start gap-2.5 p-3 rounded-xl border text-xs cursor-pointer transition-colors ${
-                            assigned
-                              ? 'bg-[#eef6f2] dark:bg-[#14271f] border-[#14503c] dark:border-[#8fd3b6]'
-                              : 'bg-[#fafcfb] dark:bg-[#121a16] border-[#dde6e1] dark:border-[#24322b] hover:border-[#14503c]/50'
-                          }`}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={assigned}
-                            disabled={savingExams}
-                            onChange={() => handleToggleExamAssignment(ex.code)}
-                            className="mt-0.5 accent-[#14503c] cursor-pointer"
-                          />
-                          <div className="min-w-0">
-                            <div className="font-bold text-[#17231e] dark:text-[#e6eee9] truncate">
-                              {ex.name}
-                            </div>
-                            <div className="text-[11px] text-[#546960] dark:text-[#98aea3] mt-0.5">
-                              Mã: <span className="font-mono font-semibold">{ex.code}</span> · {ex.questionCount} câu ·{' '}
-                              {ex.minutes > 0 ? `${ex.minutes} phút` : 'Làm tự do'}
-                            </div>
-                          </div>
-                        </label>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {/* Enrolled Students Roster */}
+              {/* Enrolled Students Roster (shown immediately right below class header) */}
               <div className="bg-white dark:bg-[#17211d] border border-[#dde6e1] dark:border-[#24322b] rounded-2xl p-5 space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <Users className="w-4 h-4 text-[#14503c] dark:text-[#8fd3b6]" />
                     <h3 className="text-sm font-bold text-[#17231e] dark:text-[#e6eee9]">
-                      Học sinh đã tham gia lớp ({members.length})
+                      Danh sách học sinh đã tham gia ({members.length})
                     </h3>
                   </div>
                   <button
@@ -738,6 +728,60 @@ export function ClassroomsTab({
                         </div>
                       </div>
                     ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Assigned Exams Section */}
+              <div className="bg-white dark:bg-[#17211d] border border-[#dde6e1] dark:border-[#24322b] rounded-2xl p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <BookOpen className="w-4 h-4 text-[#14503c] dark:text-[#8fd3b6]" />
+                    <h3 className="text-sm font-bold text-[#17231e] dark:text-[#e6eee9]">
+                      Đề thi giao cho lớp ({(selectedClassroom.examCodes || []).length})
+                    </h3>
+                  </div>
+                  <span className="text-[11px] text-[#546960] dark:text-[#98aea3]">
+                    Chọn đề để học sinh trong lớp thấy ngay khi đăng nhập
+                  </span>
+                </div>
+
+                {cloudExams.length === 0 ? (
+                  <p className="text-xs text-[#546960] dark:text-[#98aea3] py-4 text-center border border-dashed border-[#ccd8d2] dark:border-[#2c3d35] rounded-xl">
+                    Bạn chưa có đề thi nào trên đám mây. Hãy lưu đề ở mục &quot;Kho đề của tôi&quot; rồi quay lại giao cho lớp.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-64 overflow-y-auto pr-1">
+                    {cloudExams.map((ex) => {
+                      const assigned = (selectedClassroom.examCodes || []).includes(ex.code);
+                      return (
+                        <label
+                          key={ex.code}
+                          className={`flex items-start gap-2.5 p-3 rounded-xl border text-xs cursor-pointer transition-colors ${
+                            assigned
+                              ? 'bg-[#eef6f2] dark:bg-[#14271f] border-[#14503c] dark:border-[#8fd3b6]'
+                              : 'bg-[#fafcfb] dark:bg-[#121a16] border-[#dde6e1] dark:border-[#24322b] hover:border-[#14503c]/50'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={assigned}
+                            disabled={savingExams}
+                            onChange={() => handleToggleExamAssignment(ex.code)}
+                            className="mt-0.5 accent-[#14503c] cursor-pointer"
+                          />
+                          <div className="min-w-0">
+                            <div className="font-bold text-[#17231e] dark:text-[#e6eee9] truncate">
+                              {ex.name}
+                            </div>
+                            <div className="text-[11px] text-[#546960] dark:text-[#98aea3] mt-0.5">
+                              Mã: <span className="font-mono font-semibold">{ex.code}</span> · {ex.questionCount} câu ·{' '}
+                              {ex.minutes > 0 ? `${ex.minutes} phút` : 'Làm tự do'}
+                            </div>
+                          </div>
+                        </label>
+                      );
+                    })}
                   </div>
                 )}
               </div>
