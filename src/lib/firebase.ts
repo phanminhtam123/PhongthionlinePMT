@@ -2052,6 +2052,36 @@ export async function listExamSubmissions(examCode: string): Promise<SubmissionR
   }
 }
 
+export async function countExamSubmissions(examCode: string): Promise<number> {
+  const code = String(examCode || '').trim().toLowerCase();
+  if (!code) return 0;
+  const colRef = collection(db, 'exams', code, 'submissions');
+  try {
+    const snap = await getCountFromServer(colRef);
+    return snap.data().count;
+  } catch {
+    try {
+      const snap = await getDocs(query(colRef, limit(200)));
+      return snap.size;
+    } catch {
+      return 0;
+    }
+  }
+}
+
+export async function countExamsSubmissionsBatch(
+  examCodes: string[],
+): Promise<Record<string, number>> {
+  const uniqueCodes = Array.from(
+    new Set(examCodes.map((c) => String(c || '').trim().toLowerCase()).filter(Boolean)),
+  );
+  if (uniqueCodes.length === 0) return {};
+  const pairs = await Promise.all(
+    uniqueCodes.map(async (code) => [code, await countExamSubmissions(code)] as const),
+  );
+  return Object.fromEntries(pairs);
+}
+
 export async function deleteSubmission(examCode: string, studentUid: string): Promise<void> {
   const path = `exams/${examCode}/submissions/${studentUid}`;
   try {

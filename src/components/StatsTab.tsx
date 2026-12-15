@@ -1,8 +1,16 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Download, RefreshCw, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  ChevronRight,
+  Download,
+  RefreshCw,
+  Search,
+  Trash2,
+} from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type { ExamKeyRecord, SubmissionRecord } from '../types/exam';
 import {
+  countExamsSubmissionsBatch,
   deleteSubmission,
   formatFirestoreErrorForUser,
   listExamSubmissions,
@@ -32,13 +40,26 @@ export function StatsTab({
   const [selectedCode, setSelectedCode] = useState<string>(
     initialSelectedCode || ownExams[0]?.code || '',
   );
+  const [mobileDetailOpen, setMobileDetailOpen] = useState<boolean>(Boolean(initialSelectedCode));
+  const [examSearch, setExamSearch] = useState('');
+  const [examFilter, setExamFilter] = useState<'all' | 'submitted'>('all');
+  const [studentSearch, setStudentSearch] = useState('');
+
+  const [submissionCounts, setSubmissionCounts] = useState<Record<string, number>>({});
+  const [loadingCounts, setLoadingCounts] = useState(false);
+
   const [submissions, setSubmissions] = useState<SubmissionRecord[]>([]);
+  const [loadedCode, setLoadedCode] = useState<string>('');
   const [loading, setLoading] = useState(false);
   const [confirmDeleteUid, setConfirmDeleteUid] = useState<string | null>(null);
+
+  const detailRef = useRef<HTMLElement | null>(null);
+  const loadSeqRef = useRef(0);
 
   useEffect(() => {
     if (initialSelectedCode && ownExams.some((e) => e.code === initialSelectedCode)) {
       setSelectedCode(initialSelectedCode);
+      setMobileDetailOpen(true);
     }
   }, [initialSelectedCode, ownExams]);
 
@@ -46,6 +67,8 @@ export function StatsTab({
     if (ownExams.length === 0) {
       setSelectedCode('');
       setSubmissions([]);
+      setLoadedCode('');
+      setMobileDetailOpen(false);
     } else if (!selectedCode || !ownExams.some((e) => e.code === selectedCode)) {
       setSelectedCode(ownExams[0].code);
     }
@@ -56,26 +79,100 @@ export function StatsTab({
     [ownExams, selectedCode],
   );
 
-  const loadSubs = async (code: string) => {
-    if (!user || !code) return;
-    setLoading(true);
-    try {
-      const list = await listExamSubmissions(code);
-      setSubmissions(list);
-    } catch (err) {
-      onNotify(formatFirestoreErrorForUser(err, 'Không tải được danh sách bài nộp.'));
-    } finally {
-      setLoading(false);
+  const ownExamCodesKey = useMemo(
+    () => ownExams.map((e) => e.code).join(','),
+    [ownExams],
+  );
+
+  const loadAllCounts = useCallback(async () => {
+    if (!user || ownExams.length === 0) {
+      setSubmissionCounts({});
+      return;
     }
-  };
+    setLoadingCounts(true);
+    try {
+      const counts = await countExamsSubmissionsBatch(ownExams.map((e) => e.code));
+      setSubmissionCounts(counts);
+    } catch {
+      // Keep previous counts on transient network issues
+    } finally {
+      setLoadingCounts(false);
+    }
+  }, [user, ownExamCodesKey]);
+
+  useEffect(() => {
+    loadAllCounts();
+  }, [loadAllCounts]);
+
+  const loadSubs = useCallback(
+    async (code: string) => {
+      if (!user || !code) return;
+      const reqId = ++loadSeqRef.current;
+      setLoading(true);
+      setConfirmDeleteUid(null);
+      try {
+        const list = await listExamSubmissions(code);
+        if (loadSeqRef.current !== reqId) return;
+        setSubmissions(list);
+        setLoadedCode(code);
+        setSubmissionCounts((prev) => ({ ...prev, [code]: list.length }));
+      } catch (err) {
+        if (loadSeqRef.current !== reqId) return;
+        onNotify(formatFirestoreErrorForUser(err, 'Không tải được danh sách bài nộp.'));
+      } finally {
+        if (loadSeqRef.current === reqId) {
+          setLoading(false);
+        }
+      }
+    },
+    [user, onNotify],
+  );
 
   useEffect(() => {
     if (user && activeExam?.code) {
       loadSubs(activeExam.code);
     } else {
       setSubmissions([]);
+      setLoadedCode('');
     }
-  }, [user?.uid, activeExam?.code]);
+  }, [user?.uid, activeExam?.code, loadSubs]);
+
+  const handleSelectExam = (code: string) => {
+    setSelectedCode(code);
+    setStudentSearch('');
+    setConfirmDeleteUid(null);
+    setMobileDetailOpen(true);
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      window.setTimeout(() => {
+        detailRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 60);
+    }
+  };
+
+  const handleRefreshAll = async () => {
+    if (!activeExam) return;
+    await Promise.all([loadSubs(activeExam.code), loadAllCounts()]);
+  };
+
+  const filteredExams = useMemo(() => {
+    const q = examSearch.trim().toLowerCase();
+    return ownExams.filter((ex) => {
+      if (examFilter === 'submitted' && (submissionCounts[ex.code] ?? 0) === 0) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        ex.name.toLowerCase().includes(q) ||
+        ex.code.toLowerCase().includes(q) ||
+        (ex.school || '').toLowerCase().includes(q)
+      );
+    });
+  }, [ownExams, examSearch, examFilter, submissionCounts]);
+
+  const totalSubmissionsAllExams = useMemo(
+    () => ownExams.reduce((sum, ex) => sum + (submissionCounts[ex.code] ?? 0), 0),
+    [ownExams, submissionCounts],
+  );
 
   const parsedQs = useMemo(
     () => (activeExam ? parseLatexExam(activeExam.src) : []),
@@ -83,14 +180,27 @@ export function StatsTab({
   );
   const answerKeys = useMemo(() => parsedQs.map((q) => q.a), [parsedQs]);
 
+  const isSwitchingExam = Boolean(activeExam && loading && loadedCode !== activeExam.code);
+  const effectiveSubmissions = isSwitchingExam ? [] : submissions;
+
   const gradedRows = useMemo(() => {
-    return submissions
+    return effectiveSubmissions
       .map((sub) => ({
         ...sub,
         score: calculateExamScore(parsedQs, answerKeys, sub.answers || []),
       }))
       .sort((a, b) => b.score - a.score);
-  }, [submissions, parsedQs, answerKeys]);
+  }, [effectiveSubmissions, parsedQs, answerKeys]);
+
+  const filteredRows = useMemo(() => {
+    const q = studentSearch.trim().toLowerCase();
+    if (!q) return gradedRows;
+    return gradedRows.filter(
+      (r) =>
+        (r.studentName || '').toLowerCase().includes(q) ||
+        (r.studentClass || '').toLowerCase().includes(q),
+    );
+  }, [gradedRows, studentSearch]);
 
   const totalCount = gradedRows.length;
   const avgScore = totalCount
@@ -135,14 +245,16 @@ export function StatsTab({
   if (!user) {
     return (
       <div className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-8 text-center space-y-4">
-        <h2 className="text-lg font-bold">Thống kê kết quả làm bài</h2>
+        <h2 className="text-lg font-bold text-[#17231e] dark:text-[#e6eee9]">
+          Thống kê kết quả làm bài
+        </h2>
         <p className="text-sm text-[#546960] dark:text-[#98aea3] max-w-md mx-auto">
           Đăng nhập Google để xem bài nộp, phổ điểm và xuất bảng điểm CSV từ các link thi trực tuyến.
         </p>
         <button
           type="button"
           onClick={onSignIn}
-          className="px-5 py-2.5 rounded-lg bg-[#14503c] text-white text-sm font-semibold hover:bg-[#0f3f2f] transition-colors"
+          className="px-5 py-2.5 rounded-lg bg-[#14503c] text-white text-sm font-semibold hover:bg-[#0f3f2f] transition-colors cursor-pointer"
         >
           Đăng nhập Google
         </button>
@@ -159,194 +271,446 @@ export function StatsTab({
   }
 
   return (
-    <div className="space-y-6">
-      {/* Controls */}
-      <div className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-3">
-          <select
-            aria-label="Chọn kỳ thi"
-            value={activeExam.code}
-            onChange={(e) => setSelectedCode(e.target.value)}
-            className="px-3.5 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-[#fafcfb] dark:bg-[#121a17] text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#14503c] dark:focus:ring-[#8fd3b6]"
-          >
-            {ownExams.map((ex) => (
-              <option key={ex.code} value={ex.code}>
-                {ex.name} ({ex.code})
-              </option>
-            ))}
-          </select>
+    <div className="grid grid-cols-1 lg:grid-cols-[320px_minmax(0,1fr)] gap-6 items-start">
+      {/* Left Sidebar: Exam List with Submission Counts */}
+      <aside
+        className={`${
+          mobileDetailOpen ? 'hidden lg:flex' : 'flex'
+        } flex-col bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl overflow-hidden lg:sticky lg:top-4`}
+      >
+        <div className="p-4 border-b border-[#e5ede8] dark:border-[#26352e] space-y-3">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-bold text-[#17231e] dark:text-[#e6eee9]">
+                Danh sách đề thi
+              </h2>
+              <p className="text-xs text-[#546960] dark:text-[#98aea3] mt-0.5 tabular-nums">
+                {ownExams.length} đề · {totalSubmissionsAllExams} lượt làm bài
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={loadingCounts || loading}
+              onClick={handleRefreshAll}
+              title="Cập nhật lại số lượt làm bài"
+              aria-label="Cập nhật lại số lượt làm bài"
+              className="p-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-[#546960] dark:text-[#98aea3] hover:text-[#14503c] dark:hover:text-[#8fd3b6] hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors cursor-pointer shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingCounts ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
 
-          <button
-            type="button"
-            disabled={loading}
-            onClick={() => loadSubs(activeExam.code)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-sm font-semibold hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors"
-          >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-            <span>Làm mới</span>
-          </button>
+          {/* Search input */}
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-[#546960] dark:text-[#98aea3] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={examSearch}
+              onChange={(e) => setExamSearch(e.target.value)}
+              placeholder="Tìm tên đề hoặc mã đề..."
+              aria-label="Tìm tên đề hoặc mã đề"
+              className="w-full pl-8 pr-3 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-[#fafcfb] dark:bg-[#121a17] text-xs text-[#17231e] dark:text-[#e6eee9] placeholder:text-[#788e84] focus:outline-none focus:ring-2 focus:ring-[#14503c] dark:focus:ring-[#8fd3b6]"
+            />
+          </div>
+
+          {/* Segmented filter */}
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#f1f5f3] dark:bg-[#121a17]">
+            <button
+              type="button"
+              onClick={() => setExamFilter('all')}
+              className={`py-1.5 px-2 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                examFilter === 'all'
+                  ? 'bg-white dark:bg-[#1e2c26] text-[#17231e] dark:text-[#e6eee9] shadow-xs'
+                  : 'text-[#546960] dark:text-[#98aea3] hover:text-[#17231e] dark:hover:text-[#e6eee9]'
+              }`}
+            >
+              Tất cả ({ownExams.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setExamFilter('submitted')}
+              className={`py-1.5 px-2 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                examFilter === 'submitted'
+                  ? 'bg-white dark:bg-[#1e2c26] text-[#17231e] dark:text-[#e6eee9] shadow-xs'
+                  : 'text-[#546960] dark:text-[#98aea3] hover:text-[#17231e] dark:hover:text-[#e6eee9]'
+              }`}
+            >
+              Có bài nộp (
+              {ownExams.filter((ex) => (submissionCounts[ex.code] ?? 0) > 0).length})
+            </button>
+          </div>
         </div>
 
+        {/* Scrollable Exam List */}
+        <div className="divide-y divide-[#e5ede8] dark:divide-[#26352e] max-h-[68vh] lg:max-h-[calc(100vh-250px)] overflow-y-auto">
+          {filteredExams.length === 0 ? (
+            <div className="p-6 text-center text-xs text-[#546960] dark:text-[#98aea3]">
+              Không tìm thấy đề thi phù hợp.
+            </div>
+          ) : (
+            filteredExams.map((ex) => {
+              const isSelected = ex.code === activeExam.code;
+              const count = submissionCounts[ex.code];
+              const hasSubmissions = typeof count === 'number' && count > 0;
+              return (
+                <button
+                  key={ex.code}
+                  type="button"
+                  onClick={() => handleSelectExam(ex.code)}
+                  aria-current={isSelected ? 'true' : undefined}
+                  className={`w-full text-left px-4 py-3.5 transition-colors cursor-pointer flex items-start justify-between gap-3 ${
+                    isSelected
+                      ? 'bg-[#edf5f0] dark:bg-[#1b2d25]'
+                      : 'hover:bg-[#f7faf8] dark:hover:bg-[#1c2823]'
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div
+                      className={`text-sm leading-snug line-clamp-2 ${
+                        isSelected
+                          ? 'font-bold text-[#14503c] dark:text-[#8fd3b6]'
+                          : 'font-semibold text-[#17231e] dark:text-[#e6eee9]'
+                      }`}
+                    >
+                      {ex.name}
+                    </div>
+                    <div className="mt-1 flex items-center flex-wrap gap-x-1.5 gap-y-0.5 text-xs text-[#546960] dark:text-[#98aea3] tabular-nums">
+                      <span className="font-mono font-medium">{ex.code}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{ex.questionCount} câu</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{ex.minutes} phút</span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0 pt-0.5">
+                    <div className="text-right">
+                      <div
+                        className={`font-mono text-sm font-bold tabular-nums leading-none ${
+                          hasSubmissions
+                            ? 'text-[#14503c] dark:text-[#8fd3b6]'
+                            : 'text-[#788e84] dark:text-[#6f857b]'
+                        }`}
+                      >
+                        {typeof count === 'number' ? count : loadingCounts ? '…' : 0}
+                      </div>
+                      <div className="text-[11px] text-[#546960] dark:text-[#98aea3] mt-0.5 whitespace-nowrap">
+                        lượt làm
+                      </div>
+                    </div>
+                    <ChevronRight
+                      className={`w-4 h-4 shrink-0 transition-transform ${
+                        isSelected
+                          ? 'text-[#14503c] dark:text-[#8fd3b6] translate-x-0.5'
+                          : 'text-[#9ab0a5] dark:text-[#556b61]'
+                      }`}
+                    />
+                  </div>
+                </button>
+              );
+            })
+          )}
+        </div>
+      </aside>
+
+      {/* Right Main Area: Detailed Statistics for Selected Exam */}
+      <section
+        ref={detailRef}
+        className={`${mobileDetailOpen ? 'block' : 'hidden lg:block'} space-y-6 min-w-0`}
+      >
+        {/* Mobile Back Button */}
         <button
           type="button"
-          onClick={handleExportCsv}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#14503c] text-white text-sm font-semibold hover:bg-[#0f3f2f] transition-colors"
+          onClick={() => setMobileDetailOpen(false)}
+          className="lg:hidden inline-flex items-center gap-1.5 text-sm font-semibold text-[#14503c] dark:text-[#8fd3b6] hover:underline cursor-pointer"
         >
-          <Download className="w-4 h-4" />
-          <span>Tải bảng điểm CSV</span>
+          <ArrowLeft className="w-4 h-4" />
+          <span>Quay lại danh sách đề ({ownExams.length})</span>
         </button>
-      </div>
 
-      {/* KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        {[
-          { label: 'Số bài đã nộp', value: String(totalCount) },
-          { label: 'Điểm trung bình', value: avgScore },
-          { label: 'Điểm cao nhất', value: maxScore },
-          { label: 'Tỉ lệ đạt từ 5,0', value: passRate },
-        ].map((kpi) => (
-          <div
-            key={kpi.label}
-            className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-4"
-          >
-            <div className="text-xs text-[#546960] dark:text-[#98aea3]">{kpi.label}</div>
-            <div className="text-2xl font-bold font-mono tabular-nums mt-1 text-[#17231e] dark:text-[#e6eee9]">
-              {kpi.value}
+        {/* Active Exam Header & Actions */}
+        <div className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
+          <div className="min-w-0 flex-1">
+            <h2 className="text-base sm:text-lg font-bold text-[#17231e] dark:text-[#e6eee9] break-words">
+              {activeExam.name}
+            </h2>
+            <div className="mt-1 flex items-center flex-wrap gap-x-2 gap-y-0.5 text-xs text-[#546960] dark:text-[#98aea3] tabular-nums">
+              <span>
+                Mã đề: <strong className="font-mono text-[#17231e] dark:text-[#e6eee9]">{activeExam.code}</strong>
+              </span>
+              <span aria-hidden="true">·</span>
+              <span>{parsedQs.length || activeExam.questionCount} câu hỏi</span>
+              <span aria-hidden="true">·</span>
+              <span>{activeExam.minutes} phút</span>
+              {activeExam.school && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>{activeExam.school}</span>
+                </>
+              )}
             </div>
           </div>
-        ))}
-      </div>
 
-      {/* Charts */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-5 space-y-3">
-          <h3 className="text-base font-bold">Phổ điểm</h3>
-          <div className="space-y-2.5">
-            {scoreDist.map((b) => (
-              <div key={b.label} className="grid grid-cols-[76px_1fr_44px] items-center gap-3 text-sm">
-                <span className="font-mono text-xs text-[#546960] dark:text-[#98aea3] tabular-nums">
-                  {b.label}
-                </span>
-                <div className="h-3.5 bg-[#eaf0ec] dark:bg-[#223029] rounded overflow-hidden">
-                  <div
-                    className="h-full bg-[#14503c] dark:bg-[#8fd3b6] rounded"
-                    style={{ width: `${totalCount ? (b.count / totalCount) * 100 : 0}%` }}
-                  />
-                </div>
-                <span className="font-mono text-xs font-semibold text-right tabular-nums">
-                  {b.count}
-                </span>
-              </div>
-            ))}
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={loading}
+              onClick={handleRefreshAll}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-sm font-semibold text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+              <span>Làm mới</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleExportCsv}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#14503c] text-white text-sm font-semibold hover:bg-[#0f3f2f] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Download className="w-4 h-4" />
+              <span>Tải bảng điểm CSV</span>
+            </button>
           </div>
         </div>
 
-        <div className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-5 space-y-3">
-          <h3 className="text-base font-bold">Tỉ lệ đạt trọn điểm từng câu (%)</h3>
-          <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
-            {parsedQs.map((q, i) => {
-              const pct = totalCount
-                ? Math.round(
-                    (gradedRows.filter((r) => {
-                      const [g, m] = gradeQuestionPart(q, q.a, r.answers?.[i] ?? '');
-                      return m > 0 && g === m;
-                    }).length /
-                      totalCount) *
-                      100,
-                  )
-                : 0;
-              return (
-                <div key={i} className="grid grid-cols-[76px_1fr_44px] items-center gap-3 text-sm">
-                  <span className="text-xs font-medium text-[#546960] dark:text-[#98aea3] tabular-nums">
-                    Câu {i + 1}
+        {/* KPI Strip */}
+        <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
+          {[
+            { label: 'Số bài đã nộp', value: String(totalCount) },
+            { label: 'Điểm trung bình', value: avgScore },
+            { label: 'Điểm cao nhất', value: maxScore },
+            { label: 'Tỉ lệ đạt từ 5,0', value: passRate },
+          ].map((kpi) => (
+            <div
+              key={kpi.label}
+              className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-4"
+            >
+              <div className="text-xs text-[#546960] dark:text-[#98aea3]">{kpi.label}</div>
+              {isSwitchingExam ? (
+                <div className="h-8 w-16 mt-1.5 rounded bg-[#eaf0ec] dark:bg-[#223029] animate-pulse" />
+              ) : (
+                <div className="text-2xl font-bold font-mono tabular-nums mt-1 text-[#17231e] dark:text-[#e6eee9]">
+                  {kpi.value}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+
+        {/* Charts */}
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
+          <div className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-5 space-y-3">
+            <h3 className="text-base font-bold text-[#17231e] dark:text-[#e6eee9]">Phổ điểm</h3>
+            <div className="space-y-2.5">
+              {scoreDist.map((b) => (
+                <div
+                  key={b.label}
+                  className="grid grid-cols-[76px_1fr_44px] items-center gap-3 text-sm"
+                >
+                  <span className="font-mono text-xs text-[#546960] dark:text-[#98aea3] tabular-nums">
+                    {b.label}
                   </span>
                   <div className="h-3.5 bg-[#eaf0ec] dark:bg-[#223029] rounded overflow-hidden">
                     <div
-                      className="h-full bg-[#14503c] dark:bg-[#8fd3b6] rounded"
-                      style={{ width: `${pct}%` }}
+                      className="h-full bg-[#14503c] dark:bg-[#8fd3b6] rounded transition-[width] duration-200"
+                      style={{ width: `${totalCount ? (b.count / totalCount) * 100 : 0}%` }}
                     />
                   </div>
-                  <span className="font-mono text-xs font-semibold text-right tabular-nums">
-                    {pct}%
+                  <span className="font-mono text-xs font-semibold text-right tabular-nums text-[#17231e] dark:text-[#e6eee9]">
+                    {b.count}
                   </span>
                 </div>
-              );
-            })}
+              ))}
+            </div>
+          </div>
+
+          <div className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-5 space-y-3">
+            <h3 className="text-base font-bold text-[#17231e] dark:text-[#e6eee9]">
+              Tỉ lệ đạt trọn điểm từng câu (%)
+            </h3>
+            <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
+              {parsedQs.map((q, i) => {
+                const pct = totalCount
+                  ? Math.round(
+                      (gradedRows.filter((r) => {
+                        const [g, m] = gradeQuestionPart(q, q.a, r.answers?.[i] ?? '');
+                        return m > 0 && g === m;
+                      }).length /
+                        totalCount) *
+                        100,
+                    )
+                  : 0;
+                return (
+                  <div
+                    key={i}
+                    className="grid grid-cols-[76px_1fr_44px] items-center gap-3 text-sm"
+                  >
+                    <span className="text-xs font-medium text-[#546960] dark:text-[#98aea3] tabular-nums">
+                      Câu {i + 1}
+                    </span>
+                    <div className="h-3.5 bg-[#eaf0ec] dark:bg-[#223029] rounded overflow-hidden">
+                      <div
+                        className="h-full bg-[#14503c] dark:bg-[#8fd3b6] rounded transition-[width] duration-200"
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                    <span className="font-mono text-xs font-semibold text-right tabular-nums text-[#17231e] dark:text-[#e6eee9]">
+                      {pct}%
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </div>
-      </div>
 
-      {/* Submissions Table */}
-      <div className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm text-left border-collapse">
-            <thead>
-              <tr className="border-b border-[#dde6e1] dark:border-[#2a3a33] bg-[#f8faf9] dark:bg-[#131c18] text-xs font-semibold text-[#546960] dark:text-[#98aea3]">
-                <th className="py-3 px-4">Họ và tên</th>
-                <th className="py-3 px-4">Lớp</th>
-                <th className="py-3 px-4">Điểm</th>
-                <th className="py-3 px-4">Nộp lúc</th>
-                <th className="py-3 px-4 text-right">Thao tác</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#e5ede8] dark:divide-[#26352e]">
-              {gradedRows.length === 0 ? (
-                <tr>
-                  <td colSpan={5} className="py-8 px-4 text-center text-[#546960] dark:text-[#98aea3]">
-                    Chưa có học sinh nào nộp bài cho kỳ thi này.
-                  </td>
+        {/* Submissions Table */}
+        <div className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl overflow-hidden">
+          <div className="px-4 py-3.5 border-b border-[#dde6e1] dark:border-[#2a3a33] flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold text-[#17231e] dark:text-[#e6eee9]">
+                Danh sách bài nộp
+              </h3>
+              <p className="text-xs text-[#546960] dark:text-[#98aea3] tabular-nums">
+                {filteredRows.length === gradedRows.length
+                  ? `${gradedRows.length} bài nộp · Sắp xếp điểm từ cao xuống thấp`
+                  : `Hiển thị ${filteredRows.length} / ${gradedRows.length} bài nộp`}
+              </p>
+            </div>
+
+            {gradedRows.length > 0 && (
+              <div className="relative w-full sm:w-64">
+                <Search className="w-3.5 h-3.5 text-[#546960] dark:text-[#98aea3] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={studentSearch}
+                  onChange={(e) => setStudentSearch(e.target.value)}
+                  placeholder="Tìm học sinh hoặc lớp..."
+                  aria-label="Tìm học sinh hoặc lớp"
+                  className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-[#fafcfb] dark:bg-[#121a17] text-xs text-[#17231e] dark:text-[#e6eee9] placeholder:text-[#788e84] focus:outline-none focus:ring-2 focus:ring-[#14503c] dark:focus:ring-[#8fd3b6]"
+                />
+              </div>
+            )}
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm text-left border-collapse">
+              <thead>
+                <tr className="border-b border-[#dde6e1] dark:border-[#2a3a33] bg-[#f8faf9] dark:bg-[#131c18] text-xs font-semibold text-[#546960] dark:text-[#98aea3]">
+                  <th className="py-3 px-4 w-12">#</th>
+                  <th className="py-3 px-4">Họ và tên</th>
+                  <th className="py-3 px-4">Lớp</th>
+                  <th className="py-3 px-4 text-right">Điểm</th>
+                  <th className="py-3 px-4">Nộp lúc</th>
+                  <th className="py-3 px-4 text-right">Thao tác</th>
                 </tr>
-              ) : (
-                gradedRows.map((row) => (
-                  <tr key={row.studentUid}>
-                    <td className="py-3 px-4 font-medium">{row.studentName}</td>
-                    <td className="py-3 px-4 text-[#546960] dark:text-[#98aea3]">
-                      {row.studentClass || '–'}
-                    </td>
-                    <td className="py-3 px-4 font-mono font-bold tabular-nums text-[#14503c] dark:text-[#8fd3b6]">
-                      {row.score.toFixed(2)}
-                    </td>
-                    <td className="py-3 px-4 font-mono text-xs text-[#546960] dark:text-[#98aea3] tabular-nums">
-                      {row.submittedAt?.toDate
-                        ? row.submittedAt.toDate().toLocaleString('vi-VN')
-                        : 'Vừa nộp'}
-                    </td>
-                    <td className="py-3 px-4 text-right">
-                      {confirmDeleteUid === row.studentUid ? (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            try {
-                              await deleteSubmission(activeExam.code, row.studentUid);
-                              setConfirmDeleteUid(null);
-                              onNotify(`Đã xóa bài nộp của ${row.studentName}.`);
-                              loadSubs(activeExam.code);
-                            } catch (err) {
-                              onNotify(formatFirestoreErrorForUser(err, 'Không xóa được bài nộp.'));
-                            }
-                          }}
-                          className="text-xs font-semibold text-[#b42318] dark:text-[#fda29b] hover:underline"
-                        >
-                          Xác nhận xóa
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteUid(row.studentUid)}
-                          className="inline-flex items-center text-[#7a312c] dark:text-[#f09b95] hover:opacity-80"
-                          aria-label={`Xóa bài nộp của ${row.studentName}`}
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
+              </thead>
+              <tbody className="divide-y divide-[#e5ede8] dark:divide-[#26352e]">
+                {isSwitchingExam ? (
+                  Array.from({ length: 4 }).map((_, idx) => (
+                    <tr key={idx}>
+                      <td className="py-3 px-4">
+                        <div className="h-4 w-5 rounded bg-[#eaf0ec] dark:bg-[#223029] animate-pulse" />
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="h-4 w-36 rounded bg-[#eaf0ec] dark:bg-[#223029] animate-pulse" />
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="h-4 w-16 rounded bg-[#eaf0ec] dark:bg-[#223029] animate-pulse" />
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="h-4 w-12 ml-auto rounded bg-[#eaf0ec] dark:bg-[#223029] animate-pulse" />
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="h-4 w-28 rounded bg-[#eaf0ec] dark:bg-[#223029] animate-pulse" />
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="h-4 w-6 ml-auto rounded bg-[#eaf0ec] dark:bg-[#223029] animate-pulse" />
+                      </td>
+                    </tr>
+                  ))
+                ) : filteredRows.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={6}
+                      className="py-8 px-4 text-center text-[#546960] dark:text-[#98aea3]"
+                    >
+                      {gradedRows.length === 0
+                        ? 'Chưa có học sinh nào nộp bài cho kỳ thi này.'
+                        : 'Không tìm thấy học sinh nào khớp với từ khóa tìm kiếm.'}
                     </td>
                   </tr>
-                ))
-              )}
-            </tbody>
-          </table>
+                ) : (
+                  filteredRows.map((row, idx) => (
+                    <tr
+                      key={row.studentUid}
+                      className="hover:bg-[#f7faf8] dark:hover:bg-[#1c2823] transition-colors"
+                    >
+                      <td className="py-3 px-4 font-mono text-xs text-[#546960] dark:text-[#98aea3] tabular-nums">
+                        {idx + 1}
+                      </td>
+                      <td className="py-3 px-4 font-medium text-[#17231e] dark:text-[#e6eee9]">
+                        {row.studentName}
+                      </td>
+                      <td className="py-3 px-4 text-[#546960] dark:text-[#98aea3]">
+                        {row.studentClass || '–'}
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono font-bold tabular-nums text-[#14503c] dark:text-[#8fd3b6]">
+                        {row.score.toFixed(2)}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-xs text-[#546960] dark:text-[#98aea3] tabular-nums whitespace-nowrap">
+                        {row.submittedAt?.toDate
+                          ? row.submittedAt.toDate().toLocaleString('vi-VN')
+                          : 'Vừa nộp'}
+                      </td>
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                        {confirmDeleteUid === row.studentUid ? (
+                          <span className="inline-flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                try {
+                                  await deleteSubmission(activeExam.code, row.studentUid);
+                                  setConfirmDeleteUid(null);
+                                  onNotify(`Đã xóa bài nộp của ${row.studentName}.`);
+                                  loadSubs(activeExam.code);
+                                } catch (err) {
+                                  onNotify(
+                                    formatFirestoreErrorForUser(err, 'Không xóa được bài nộp.'),
+                                  );
+                                }
+                              }}
+                              className="text-xs font-semibold text-[#b42318] dark:text-[#fda29b] hover:underline cursor-pointer"
+                            >
+                              Xác nhận xóa
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteUid(null)}
+                              className="text-xs text-[#546960] dark:text-[#98aea3] hover:underline cursor-pointer"
+                            >
+                              Hủy
+                            </button>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteUid(row.studentUid)}
+                            className="inline-flex items-center text-[#7a312c] dark:text-[#f09b95] hover:opacity-80 cursor-pointer"
+                            aria-label={`Xóa bài nộp của ${row.studentName}`}
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
-      </div>
+      </section>
     </div>
   );
 }
