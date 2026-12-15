@@ -408,8 +408,17 @@ function startExam(name,cls){
   const isUntimed=!EXAM.minutes||EXAM.minutes<=0;
   const end=isUntimed?0:Date.now()+EXAM.minutes*60000;
   let iv=null;
+  const secTitle={mc:'Câu trắc nghiệm nhiều phương án lựa chọn',tf:'Câu trắc nghiệm đúng sai',sa:'Câu trắc nghiệm trả lời ngắn',tl:'Tự luận'};
+  const romans=['I','II','III','IV'];
+  let secNum=0,prevType='';
   const qsHtml=RUN.qs.map((q,i)=>{
-    let body='<div class="card"><b>Câu '+(i+1)+'.</b> <div style="white-space:pre-line;margin-top:4px">'+q.tHtml+'</div>';
+    let hdr='';
+    if(q.type!==prevType){
+      prevType=q.type;
+      const cnt=RUN.qs.filter(x=>x.type===q.type).length;
+      hdr='<div style="margin:18px 0 10px;padding:10px 14px;border-left:4px solid var(--accent);background:rgba(20,80,60,.08);border-radius:0 8px 8px 0;font-weight:700;color:var(--accent)">PHẦN '+(romans[secNum++]||secNum)+'. '+(secTitle[q.type]||'Câu hỏi')+' ('+cnt+' câu)</div>';
+    }
+    let body=hdr+'<div class="card"><b>Câu '+(i+1)+'.</b> <div style="white-space:pre-line;margin-top:4px">'+q.tHtml+'</div>';
     if(q.type==='mc'){
       body+=q.oHtml.map((o,k)=>'<label class="opt"><input type="radio" name="q'+i+'" value="'+L[k]+'"><i>'+L[k]+'</i><span>'+o+'</span></label>').join('');
     }else if(q.type==='tf'){

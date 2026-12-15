@@ -68,6 +68,38 @@ interface StudentExamViewProps {
 
 type Stage = 'loading' | 'not_found' | 'entry' | 'taking' | 'submitted';
 
+const ROMAN_NUMERALS = ['I', 'II', 'III', 'IV'] as const;
+
+const SECTION_META: Record<
+  'mc' | 'tf' | 'sa' | 'tl',
+  { title: string; shortLabel: string; hint: string }
+> = {
+  mc: {
+    title: 'Câu trắc nghiệm nhiều phương án lựa chọn',
+    shortLabel: 'Trắc nghiệm',
+    hint: 'Mỗi câu hỏi thí sinh chỉ chọn một phương án.',
+  },
+  tf: {
+    title: 'Câu trắc nghiệm đúng sai',
+    shortLabel: 'Đúng / Sai',
+    hint: 'Trong mỗi ý a), b), c), d) ở mỗi câu, thí sinh chọn Đúng hoặc Sai.',
+  },
+  sa: {
+    title: 'Câu trắc nghiệm trả lời ngắn',
+    shortLabel: 'Trả lời ngắn',
+    hint: 'Thí sinh điền đáp số ngắn gọn vào ô trả lời.',
+  },
+  tl: {
+    title: 'Tự luận',
+    shortLabel: 'Tự luận',
+    hint: 'Câu hỏi tự luận.',
+  },
+};
+
+function isAnswerFilled(val: string | undefined): boolean {
+  return String(val || '').replace(/-/g, '').trim().length > 0;
+}
+
 export function StudentExamView({
   mode,
   examCode = '',
@@ -637,15 +669,38 @@ export function StudentExamView({
           <p className="text-xs text-[#14503c] dark:text-[#8fd3b6] font-medium pt-0.5">
             Sau khi nộp bài: {describeExamResultOptions(entryResultOpts)}
           </p>
-          {shuffledView.plan.isShuffled && (
-            <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#8a6108] dark:text-[#f7d277] pt-0.5">
-              <Shuffle className="w-3.5 h-3.5 shrink-0" />
-              <span>
-                Đề thi tự động trộn riêng cho mỗi học sinh (giữ thứ tự TN → Đúng/Sai → TLN · Mã đề{' '}
-                {shuffledView.plan.variantCode})
-              </span>
-            </p>
-          )}
+          {(() => {
+            const sectionCounts = (['mc', 'tf', 'sa', 'tl'] as const)
+              .map((type) => ({
+                type,
+                count: shuffledView.qs.filter((q) => q.type === type).length,
+              }))
+              .filter((s) => s.count > 0);
+            return (
+              <div className="space-y-1 pt-0.5">
+                {sectionCounts.length > 1 && (
+                  <p className="text-xs text-[#546960] dark:text-[#98aea3] tabular-nums">
+                    Cấu trúc đề:{' '}
+                    {sectionCounts
+                      .map(
+                        (s, idx) =>
+                          `Phần ${ROMAN_NUMERALS[idx] || idx + 1}: ${s.count} câu ${SECTION_META[s.type].shortLabel}`,
+                      )
+                      .join(' · ')}
+                  </p>
+                )}
+                {shuffledView.plan.isShuffled && (
+                  <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#8a6108] dark:text-[#f7d277]">
+                    <Shuffle className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      Hệ thống tự động trộn đề theo từng phần riêng cho em (giữ đúng thứ tự Phần I → II → III · Mã đề{' '}
+                      {shuffledView.plan.variantCode})
+                    </span>
+                  </p>
+                )}
+              </div>
+            );
+          })()}
         </div>
 
         {needsLoginToSubmit && (
@@ -763,23 +818,70 @@ export function StudentExamView({
           </div>
         </div>
 
-        <div className="space-y-4">
-          {shuffledView.qs.map((q, idx) => (
-            <QuestionCard
-              key={idx}
-              question={q}
-              index={idx}
-              mode="take"
-              studentAnswer={answers[idx] || ''}
-              onChange={(val) => {
-                setAnswers((prev) => {
-                  const next = [...prev];
-                  next[idx] = val;
-                  return next;
+        <div className="space-y-6">
+          {(() => {
+            const sections: Array<{
+              type: 'mc' | 'tf' | 'sa' | 'tl';
+              roman: string;
+              items: Array<{ q: (typeof shuffledView.qs)[number]; idx: number }>;
+            }> = [];
+            for (const type of ['mc', 'tf', 'sa', 'tl'] as const) {
+              const items = shuffledView.qs
+                .map((q, idx) => ({ q, idx }))
+                .filter((entry) => entry.q.type === type);
+              if (items.length > 0) {
+                sections.push({
+                  type,
+                  roman: ROMAN_NUMERALS[sections.length] || String(sections.length + 1),
+                  items,
                 });
-              }}
-            />
-          ))}
+              }
+            }
+
+            return sections.map((sec) => {
+              const meta = SECTION_META[sec.type];
+              const doneInSec = sec.items.filter((it) => isAnswerFilled(answers[it.idx])).length;
+              const firstNum = sec.items[0].idx + 1;
+              const lastNum = sec.items[sec.items.length - 1].idx + 1;
+              const rangeLabel =
+                firstNum === lastNum ? `Câu ${firstNum}` : `Câu ${firstNum} – ${lastNum}`;
+
+              return (
+                <section key={sec.type} className="space-y-3.5">
+                  <div className="bg-[#edf6f1] dark:bg-[#142b22] border-l-4 border-[#14503c] dark:border-[#8fd3b6] rounded-r-xl px-4 py-3 flex flex-wrap items-baseline justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <h3 className="text-sm sm:text-base font-bold text-[#14503c] dark:text-[#8fd3b6]">
+                        PHẦN {sec.roman}. {meta.title}
+                      </h3>
+                      <p className="text-xs text-[#4a5d54] dark:text-[#98aea3]">{meta.hint}</p>
+                    </div>
+                    <span className="text-xs font-semibold text-[#14503c] dark:text-[#8fd3b6] tabular-nums shrink-0">
+                      {rangeLabel} · Đã làm {doneInSec}/{sec.items.length}
+                    </span>
+                  </div>
+
+                  <div className="space-y-4">
+                    {sec.items.map(({ q, idx }) => (
+                      <QuestionCard
+                        key={idx}
+                        question={q}
+                        index={idx}
+                        mode="take"
+                        studentAnswer={answers[idx] || ''}
+                        onChange={(val) => {
+                          setAnswers((prev) => {
+                            const next = [...prev];
+                            next[idx] = val;
+                            return next;
+                          });
+                        }}
+                      />
+                    ))}
+                  </div>
+                </section>
+              );
+            });
+          })()}
         </div>
 
         <div className="pt-2 pb-8 flex flex-wrap items-center justify-between gap-4">
@@ -1232,20 +1334,57 @@ export function StudentExamView({
                   : 'Không có câu hỏi nào khớp với bộ lọc đang chọn.'}
               </div>
             ) : (
-              filteredQuestions.map(({ q, idx, sol }) => (
-                <QuestionCard
-                  key={idx}
-                  question={q}
-                  index={idx}
-                  mode="review"
-                  answerKey={shuffledView.ans[idx] || ''}
-                  studentAnswer={displayedSubmittedAnswers[idx] || ''}
-                  showCorrectWrong={resultOpts.showCorrectWrong}
-                  showAnswerKey={resultOpts.showAnswerKey && studentShowAnswerKey}
-                  solution={sol}
-                  showSolution={resultOpts.showSolutions && studentShowSolutions}
-                />
-              ))
+              (() => {
+                const activeTypes = (['mc', 'tf', 'sa', 'tl'] as const).filter((type) =>
+                  shuffledView.qs.some((q) => q.type === type),
+                );
+                const romanByType: Record<string, string> = {};
+                activeTypes.forEach((type, i) => {
+                  romanByType[type] = ROMAN_NUMERALS[i] || String(i + 1);
+                });
+
+                const grouped: Array<{
+                  type: 'mc' | 'tf' | 'sa' | 'tl';
+                  items: typeof filteredQuestions;
+                }> = [];
+                for (const type of activeTypes) {
+                  const items = filteredQuestions.filter((entry) => entry.q.type === type);
+                  if (items.length > 0) grouped.push({ type, items });
+                }
+
+                return (
+                  <div className="space-y-6">
+                    {grouped.map((sec) => (
+                      <section key={sec.type} className="space-y-3.5">
+                        <div className="bg-[#edf6f1] dark:bg-[#142b22] border-l-4 border-[#14503c] dark:border-[#8fd3b6] rounded-r-xl px-4 py-2.5 flex flex-wrap items-baseline justify-between gap-2">
+                          <h4 className="text-sm font-bold text-[#14503c] dark:text-[#8fd3b6]">
+                            PHẦN {romanByType[sec.type]}. {SECTION_META[sec.type].title}
+                          </h4>
+                          <span className="text-xs font-semibold text-[#14503c] dark:text-[#8fd3b6] tabular-nums">
+                            {sec.items.length} câu
+                          </span>
+                        </div>
+                        <div className="space-y-4">
+                          {sec.items.map(({ q, idx, sol }) => (
+                            <QuestionCard
+                              key={idx}
+                              question={q}
+                              index={idx}
+                              mode="review"
+                              answerKey={shuffledView.ans[idx] || ''}
+                              studentAnswer={displayedSubmittedAnswers[idx] || ''}
+                              showCorrectWrong={resultOpts.showCorrectWrong}
+                              showAnswerKey={resultOpts.showAnswerKey && studentShowAnswerKey}
+                              solution={sol}
+                              showSolution={resultOpts.showSolutions && studentShowSolutions}
+                            />
+                          ))}
+                        </div>
+                      </section>
+                    ))}
+                  </div>
+                );
+              })()
             )
           )}
         </div>

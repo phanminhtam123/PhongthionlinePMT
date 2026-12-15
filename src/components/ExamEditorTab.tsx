@@ -594,10 +594,10 @@ export function ExamEditorTab({
                 />
                 <span className="text-[#17231e] dark:text-[#e6eee9]">
                   <strong className="text-[#14503c] dark:text-[#8fd3b6]">
-                    Tự động trộn đề riêng cho từng học sinh khi mở link thi online / HTML
+                    Tự động trộn đề theo từng phần khi học sinh vào làm bài (mặc định bật)
                   </strong>{' '}
                   <span className="text-xs text-[#546960] dark:text-[#98aea3]">
-                    (mỗi học sinh nhận 1 mã đề trộn riêng theo các mục đã tick ở trên, bài nộp vẫn tự quy đổi về đáp án gốc để chấm và thống kê chuẩn xác)
+                    (mỗi học sinh nhận 1 mã đề trộn riêng từng phần TN → Đúng/Sai → TLN, bài nộp tự quy đổi về đáp án gốc để chấm và thống kê chuẩn xác)
                   </span>
                 </span>
               </label>

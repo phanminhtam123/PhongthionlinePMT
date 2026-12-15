@@ -168,7 +168,7 @@ export interface ExamShuffleConfig {
 }
 
 export const DEFAULT_EXAM_SHUFFLE_CONFIG: ExamShuffleConfig = {
-  enabled: false,
+  enabled: true,
   shuffleMcQuestions: true,
   shuffleTfQuestions: true,
   shuffleSaQuestions: true,
@@ -184,7 +184,7 @@ export function resolveExamShuffleConfig(
     return { ...DEFAULT_EXAM_SHUFFLE_CONFIG };
   }
   return {
-    enabled: Boolean(raw.enabled),
+    enabled: typeof raw.enabled === 'boolean' ? raw.enabled : true,
     shuffleMcQuestions:
       typeof raw.shuffleMcQuestions === 'boolean' ? raw.shuffleMcQuestions : true,
     shuffleTfQuestions:
@@ -231,7 +231,7 @@ export function describeExamShuffleConfig(cfg: ExamShuffleConfig): string {
     cfg.shuffleMcOptions ? 'đáp án A–D' : '',
     cfg.shuffleTfOptions ? 'ý a–d' : '',
   ].filter(Boolean);
-  return `Tự trộn riêng cho từng HS (${parts.join(', ')})`;
+  return `Tự trộn theo từng phần cho mỗi HS (${parts.join(', ')})`;
 }
 
 export interface ParsedQuestion {

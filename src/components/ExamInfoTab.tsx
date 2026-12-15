@@ -964,9 +964,9 @@ export function ExamInfoTab({
               />
               <span className="leading-snug text-[#17231e] dark:text-[#e6eee9]">
                 <strong className="text-[#14503c] dark:text-[#8fd3b6]">
-                  Tự trộn đề riêng cho từng học sinh
+                  Tự trộn đề theo từng phần khi học sinh vào làm bài
                 </strong>{' '}
-                khi mở link thi online / HTML (vẫn chấm điểm chuẩn về 1 bảng thống kê).
+                (mặc định bật cho link online / HTML — bài nộp tự quy đổi về đáp án gốc).
               </span>
             </label>
           </div>
