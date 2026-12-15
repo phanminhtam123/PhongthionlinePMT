@@ -299,6 +299,68 @@
         "status",
         "submittedAt"
       ]
+    },
+    "StudentRegistration": {
+      "title": "StudentRegistration",
+      "description": "Student account registration request containing email, phone, full name, class, and school submitted for admin approval.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 120,
+          "pattern": "^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$"
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 9,
+          "maxLength": 11,
+          "pattern": "^0[0-9]{8,10}$"
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "cls": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "school": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "reviewedBy": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "email",
+        "phone",
+        "fullName",
+        "cls",
+        "school",
+        "status",
+        "reviewedBy",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -309,6 +371,10 @@
     "/teacherAllowlist/{emailKey}": {
       "schema": { "$ref": "#/entities/TeacherAllowlist" },
       "description": "Admin-only allowlist of pre-approved teacher email and phone number pairs verified server-side on first teacher login."
+    },
+    "/studentRegistrations/{emailKey}": {
+      "schema": { "$ref": "#/entities/StudentRegistration" },
+      "description": "Student account registration requests submitted for admin review; readable only by admin or the matching verified student email."
     },
     "/keys/{examCode}": {
       "schema": { "$ref": "#/entities/ExamKey" },

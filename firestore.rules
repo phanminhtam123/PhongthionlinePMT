@@ -120,6 +120,26 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidStudentRegistration(data) {
+      return data.keys().hasAll([
+          'email', 'phone', 'fullName', 'cls', 'school',
+          'status', 'reviewedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'email', 'phone', 'fullName', 'cls', 'school',
+          'status', 'reviewedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidEmail(data.email)
+        && isValidPhone(data.phone)
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 200
+        && data.cls is string && data.cls.size() >= 1 && data.cls.size() <= 120
+        && data.school is string && data.school.size() >= 1 && data.school.size() <= 240
+        && data.status is string && data.status in ['pending', 'approved', 'rejected']
+        && data.reviewedBy is string && data.reviewedBy.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidExamKey(data) {
       return data.keys().hasAll([
           'code', 'ownerId', 'name', 'school', 'cls',
@@ -282,6 +302,46 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'phone', 'fullName', 'school', 'active', 'updatedAt'
+        ]);
+
+      allow delete: if isAdmin() && isValidEmail(emailKey);
+    }
+
+    // --- Collection: /studentRegistrations/{emailKey} (Student Account Registration & Admin Approval) ---
+    match /studentRegistrations/{emailKey} {
+      // Strictly isolate PII: only Admin or the signed-in verified owner matching emailKey may read.
+      allow get: if isValidEmail(emailKey)
+        && (
+          isAdmin()
+          || (
+            isVerifiedUser()
+            && request.auth.token.email is string
+            && request.auth.token.email.lower() == emailKey
+          )
+        );
+
+      allow list: if isAdmin();
+
+      // Students can submit a new pending registration request; existing records cannot be overwritten.
+      allow create: if isValidEmail(emailKey)
+        && isValidStudentRegistration(incoming())
+        && incoming().email == emailKey
+        && incoming().status == 'pending'
+        && incoming().reviewedBy == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      // Only Admin can approve, reject, or edit registration details.
+      allow update: if isAdmin()
+        && isValidEmail(emailKey)
+        && isValidStudentRegistration(incoming())
+        && incoming().email == existing().email
+        && incoming().email == emailKey
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().reviewedBy == request.auth.uid
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'reviewedBy', 'updatedAt', 'phone', 'fullName', 'cls', 'school'
         ]);
 
       allow delete: if isAdmin() && isValidEmail(emailKey);

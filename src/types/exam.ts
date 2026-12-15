@@ -185,6 +185,20 @@ export interface TeacherAllowlistEntry {
   updatedAt?: Timestamp | null;
 }
 
+export type StudentRegistrationStatus = 'pending' | 'approved' | 'rejected';
+
+export interface StudentRegistrationRecord {
+  email: string;
+  phone: string;
+  fullName: string;
+  cls: string;
+  school: string;
+  status: StudentRegistrationStatus;
+  reviewedBy: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
 /** Validation constants (UTF-8 byte ceilings) synchronized verbatim with firebase-blueprint.json and firestore.rules */
 export const FIELD_LIMITS = {
   CODE_MIN: 4,

@@ -18,6 +18,7 @@ import {
   formatFirestoreErrorForUser,
   isAdminEmail,
   isStandalonePWA,
+  listStudentRegistrations,
   listTeacherExams,
   loginWithGoogle,
   logoutUser,
@@ -145,6 +146,7 @@ export default function App() {
   const [authBusy, setAuthBusy] = useState(false);
   const [verifyError, setVerifyError] = useState('');
   const [accessManagerOpen, setAccessManagerOpen] = useState(false);
+  const [pendingStudentCount, setPendingStudentCount] = useState(0);
 
   const handlingExplicitLoginRef = useRef(false);
   const activeAccountUidRef = useRef<string | null>(null);
@@ -408,6 +410,26 @@ export default function App() {
       setCloudExams([]);
     }
   }, [authReady, user, isVerifiedTeacher, refreshCloudExams]);
+
+  useEffect(() => {
+    if (!authReady || !isAdmin) {
+      setPendingStudentCount(0);
+      return;
+    }
+    let cancelled = false;
+    listStudentRegistrations()
+      .then((items) => {
+        if (!cancelled) {
+          setPendingStudentCount(items.filter((it) => it.status === 'pending').length);
+        }
+      })
+      .catch(() => {
+        // Ignore transient badge fetch errors; Admin modal shows explicit errors on open
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, isAdmin]);
 
   const draftAudit = useMemo(() => auditExam(draft), [draft]);
 
@@ -902,10 +924,16 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setAccessManagerOpen(true)}
+                title="Trang Quản trị: Duyệt đăng ký Học sinh & Cấp quyền Giáo viên"
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#f2c14e] hover:bg-[#e7b540] text-[#17231e] text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <ShieldCheck className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Cấp quyền GV</span>
+                <span className="hidden sm:inline">Quản trị</span>
+                {pendingStudentCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded bg-[#b5382a] text-white text-[10px] font-bold leading-none tabular-nums">
+                    {pendingStudentCount}
+                  </span>
+                )}
               </button>
             )}
 
@@ -994,6 +1022,7 @@ export default function App() {
             }}
             onSignOut={handleSignOut}
             onEnterExamCode={handleEnterExamCode}
+            onNotify={notify}
           />
         )}
 
@@ -1264,12 +1293,13 @@ export default function App() {
         </div>
       </footer>
 
-      {/* Admin Modal for Granting Teacher Email + SĐT Access */}
+      {/* Admin Modal for Student Registration Approvals & Teacher Allowlist */}
       {isAdmin && (
         <TeacherAccessManagerModal
           open={accessManagerOpen}
           onClose={() => setAccessManagerOpen(false)}
           onNotify={notify}
+          onPendingStudentCountChange={setPendingStudentCount}
         />
       )}
 

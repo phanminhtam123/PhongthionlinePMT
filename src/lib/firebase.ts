@@ -36,6 +36,8 @@ import {
   type ExamKeyRecord,
   type ParsedQuestion,
   type PublishedExam,
+  type StudentRegistrationRecord,
+  type StudentRegistrationStatus,
   type SubmissionRecord,
   type TeacherAllowlistEntry,
   type UserProfile,
@@ -666,6 +668,143 @@ export async function revokeTeacherAllowlist(emailRaw: string): Promise<void> {
   const path = `teacherAllowlist/${email}`;
   try {
     await deleteDoc(doc(db, 'teacherAllowlist', email));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function submitStudentRegistration(input: {
+  email: string;
+  phone: string;
+  fullName: string;
+  cls: string;
+  school: string;
+}): Promise<StudentRegistrationRecord> {
+  const email = normalizeEmail(input.email);
+  if (!FIELD_LIMITS.EMAIL_PATTERN.test(email)) {
+    throw new Error('Email học sinh không hợp lệ (VD: hocsinh@gmail.com).');
+  }
+
+  const phone = normalizeVietnamPhone(input.phone);
+  if (!FIELD_LIMITS.PHONE_PATTERN.test(phone)) {
+    throw new Error('Số điện thoại không hợp lệ (nhập 9–11 chữ số, bắt đầu bằng 0, ví dụ 0912345678).');
+  }
+
+  const fullName = clampUtf8Bytes(input.fullName, FIELD_LIMITS.FULLNAME_MAX);
+  if (!fullName) {
+    throw new Error('Vui lòng nhập Họ và tên học sinh.');
+  }
+
+  const cls = clampUtf8Bytes(input.cls, FIELD_LIMITS.CLS_MAX);
+  if (!cls) {
+    throw new Error('Vui lòng nhập Lớp.');
+  }
+
+  const school = clampUtf8Bytes(input.school, FIELD_LIMITS.SCHOOL_MAX);
+  if (!school) {
+    throw new Error('Vui lòng nhập Tên trường.');
+  }
+
+  const ref = doc(db, 'studentRegistrations', email);
+  const path = `studentRegistrations/${email}`;
+
+  try {
+    await setDoc(ref, {
+      email,
+      phone,
+      fullName,
+      cls,
+      school,
+      status: 'pending',
+      reviewedBy: '',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    const code = (error as { code?: string })?.code || '';
+    const msg = error instanceof Error ? error.message.toLowerCase() : '';
+    if (code === 'permission-denied' || msg.includes('permission') || msg.includes('insufficient')) {
+      throw new Error(
+        'Email này đã gửi đăng ký trước đó rồi. Yêu cầu đang nằm trong trang quản trị chờ duyệt — em hãy chờ quản trị viên duyệt hoặc liên hệ giáo viên.',
+      );
+    }
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+
+  return {
+    email,
+    phone,
+    fullName,
+    cls,
+    school,
+    status: 'pending',
+    reviewedBy: '',
+  };
+}
+
+export async function fetchMyStudentRegistration(
+  emailRaw?: string | null,
+): Promise<StudentRegistrationRecord | null> {
+  const email = normalizeEmail(emailRaw || '');
+  if (!email || !FIELD_LIMITS.EMAIL_PATTERN.test(email)) return null;
+  try {
+    const snap = await getDoc(doc(db, 'studentRegistrations', email));
+    if (!snap.exists()) return null;
+    return snap.data() as StudentRegistrationRecord;
+  } catch {
+    return null;
+  }
+}
+
+export async function listStudentRegistrations(): Promise<StudentRegistrationRecord[]> {
+  const path = 'studentRegistrations';
+  try {
+    const q = query(collection(db, path), limit(200));
+    const snap = await getDocs(q);
+    const items = snap.docs.map((d) => d.data() as StudentRegistrationRecord);
+    const rank: Record<StudentRegistrationStatus, number> = {
+      pending: 0,
+      approved: 1,
+      rejected: 2,
+    };
+    return items.sort((a, b) => {
+      const rDiff = (rank[a.status] ?? 9) - (rank[b.status] ?? 9);
+      if (rDiff !== 0) return rDiff;
+      const ta = a.updatedAt?.toMillis?.() ?? 0;
+      const tb = b.updatedAt?.toMillis?.() ?? 0;
+      return tb - ta;
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function reviewStudentRegistration(
+  emailRaw: string,
+  status: StudentRegistrationStatus,
+): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !isAdminEmail(user.email)) {
+    throw new Error('Chỉ quản trị viên mới có quyền duyệt đăng ký học sinh.');
+  }
+  const email = normalizeEmail(emailRaw);
+  const path = `studentRegistrations/${email}`;
+  try {
+    await updateDoc(doc(db, 'studentRegistrations', email), {
+      status,
+      reviewedBy: user.uid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteStudentRegistration(emailRaw: string): Promise<void> {
+  const email = normalizeEmail(emailRaw);
+  const path = `studentRegistrations/${email}`;
+  try {
+    await deleteDoc(doc(db, 'studentRegistrations', email));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

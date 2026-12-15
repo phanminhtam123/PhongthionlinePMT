@@ -9,6 +9,7 @@ import {
   type SubmissionRecord,
 } from '../types/exam';
 import {
+  fetchMyStudentRegistration,
   fetchMySubmission,
   fetchPublishedExam,
   formatFirestoreErrorForUser,
@@ -59,12 +60,22 @@ export function StudentExamView({
     mode === 'online' && onlineExam && user && onlineExam.ownerId === user.uid,
   );
 
-  // Sync default studentName when user signs in
+  // Sync default studentName & registered class when user signs in
   useEffect(() => {
     if (user?.displayName && !studentName) {
       setStudentName(user.displayName);
     }
-  }, [user?.displayName]);
+    if (!user?.email) return;
+    let cancelled = false;
+    fetchMyStudentRegistration(user.email).then((reg) => {
+      if (cancelled || !reg) return;
+      if (reg.fullName) setStudentName((prev) => prev || reg.fullName);
+      if (reg.cls) setStudentClass((prev) => prev || reg.cls);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.displayName, user?.email]);
 
   // Load exam (online or portable)
   useEffect(() => {
