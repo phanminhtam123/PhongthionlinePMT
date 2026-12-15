@@ -31,6 +31,15 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
+  computeClassroomAccountHashLocal,
+  deriveClassroomAuthKeyLocal,
+  generateClassroomSaltLocal,
+  generateEphemeralSessionTokenLocal,
+  isValidHex64,
+  isValidSaltHex,
+  normalizeStudentAccountId,
+} from './studentAuthCrypto';
+import {
   FIELD_LIMITS,
   hasAnyStudentResult,
   normalizeExamMinutes,
@@ -1279,53 +1288,137 @@ export async function deleteClassroom(codeRaw: string): Promise<void> {
   }
 }
 
-async function callStudentAuthApi<T>(
+class StudentAuthValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'StudentAuthValidationError';
+  }
+}
+
+async function callStudentAuthApiOrNull<T>(
   endpoint: string,
   body: Record<string, unknown>,
-): Promise<T> {
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
-  if (!res.ok) {
-    throw new Error(data.error || 'Không thể kết nối máy chủ xác thực lớp học.');
+  timeoutMs = 5000,
+): Promise<T | null> {
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(body),
+      signal: controller?.signal,
+    });
+    const contentType = res.headers.get('content-type') || '';
+    const isJson = contentType.toLowerCase().includes('application/json');
+    if (!isJson) {
+      return null;
+    }
+    const data = (await res.json().catch(() => null)) as (T & { error?: string }) | null;
+    if (!data || typeof data !== 'object') {
+      return null;
+    }
+    if (!res.ok) {
+      // Preserve genuine server-side validation & rate-limit errors; fall back on 5xx/gateway/proxy failures
+      if ((res.status === 400 || res.status === 429) && typeof data.error === 'string' && data.error.trim()) {
+        throw new StudentAuthValidationError(data.error.trim());
+      }
+      return null;
+    }
+    return data;
+  } catch (err) {
+    if (err instanceof StudentAuthValidationError) {
+      throw err;
+    }
+    return null;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
-  return data;
 }
 
-/** Mirrors server.ts normalizeStudentAccountId verbatim so SHA-256 accountHash matches 100% locally in 0ms */
-function normalizeStudentAccountIdClient(raw: string): string {
-  const trimmed = String(raw ?? '').trim().toLowerCase();
-  if (!trimmed) return '';
-  if (trimmed.includes('@')) {
-    return trimmed.replace(/\s+/g, '').slice(0, FIELD_LIMITS.ACCOUNT_ID_MAX);
-  }
-  const compact = trimmed.replace(/\s+/g, '');
-  if (/^\+?84[0-9]{8,10}$/.test(compact)) {
-    return ('0' + compact.replace(/^\+?84/, '')).slice(0, 11);
-  }
-  return compact.slice(0, FIELD_LIMITS.ACCOUNT_ID_MAX);
+interface PreparedRegisterAuth {
+  classCode: string;
+  accountId: string;
+  accountHash: string;
+  salt: string;
+  authKey: string;
+  sessionToken: string;
 }
 
-async function computeClassroomAccountHashFast(
+interface DerivedLoginAuth {
+  classCode: string;
+  accountId: string;
+  accountHash: string;
+  authKey: string;
+  sessionToken: string;
+}
+
+async function prepareClassroomRegisterAuth(
   classCode: string,
   rawAccount: string,
-): Promise<string> {
-  const normalizedAccountId = normalizeStudentAccountIdClient(rawAccount);
-  if (typeof crypto !== 'undefined' && crypto.subtle && typeof TextEncoder !== 'undefined') {
-    const bytes = new TextEncoder().encode(`${classCode}:${normalizedAccountId}`);
-    const digest = await crypto.subtle.digest('SHA-256', bytes);
-    return Array.from(new Uint8Array(digest))
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join('');
+  password: string,
+): Promise<PreparedRegisterAuth> {
+  const remote = await callStudentAuthApiOrNull<PreparedRegisterAuth>(
+    '/api/student-auth/prepare-register',
+    { classCode, accountId: rawAccount, password },
+  );
+  if (
+    remote &&
+    isValidHex64(remote.accountHash) &&
+    isValidSaltHex(remote.salt) &&
+    isValidHex64(remote.authKey) &&
+    typeof remote.accountId === 'string' &&
+    remote.accountId.length >= FIELD_LIMITS.ACCOUNT_ID_MIN
+  ) {
+    return remote;
   }
-  const res = await callStudentAuthApi<{ accountHash: string }>('/api/student-auth/account-hash', {
+
+  // Seamless fallback when /api/* is unavailable (e.g. static hosting, proxy/Zalo WebView, or cold start)
+  const { accountId, accountHash } = computeClassroomAccountHashLocal(classCode, rawAccount);
+  const salt = generateClassroomSaltLocal();
+  const authKey = await deriveClassroomAuthKeyLocal(password, salt);
+  return {
     classCode,
-    accountId: rawAccount,
-  });
-  return res.accountHash;
+    accountId,
+    accountHash,
+    salt,
+    authKey,
+    sessionToken: generateEphemeralSessionTokenLocal(),
+  };
+}
+
+async function deriveClassroomLoginAuth(
+  classCode: string,
+  rawAccount: string,
+  password: string,
+  salt: string,
+): Promise<DerivedLoginAuth> {
+  const remote = await callStudentAuthApiOrNull<DerivedLoginAuth>(
+    '/api/student-auth/derive-login',
+    { classCode, accountId: rawAccount, password, salt },
+  );
+  if (
+    remote &&
+    isValidHex64(remote.accountHash) &&
+    isValidHex64(remote.authKey) &&
+    typeof remote.accountId === 'string' &&
+    remote.accountId.length >= FIELD_LIMITS.ACCOUNT_ID_MIN
+  ) {
+    return remote;
+  }
+
+  const { accountId, accountHash } = computeClassroomAccountHashLocal(classCode, rawAccount);
+  const authKey = await deriveClassroomAuthKeyLocal(password, salt);
+  return {
+    classCode,
+    accountId,
+    accountHash,
+    authKey,
+    sessionToken: generateEphemeralSessionTokenLocal(),
+  };
 }
 
 export async function registerAndEnterClassroom(input: {
@@ -1348,33 +1441,26 @@ export async function registerAndEnterClassroom(input: {
   }
 
   const rawAccount = String(input.accountId || '').trim();
-  if (rawAccount.length < FIELD_LIMITS.ACCOUNT_ID_MIN) {
+  const normalizedAccount = normalizeStudentAccountId(rawAccount);
+  if (normalizedAccount.length < FIELD_LIMITS.ACCOUNT_ID_MIN) {
     throw new Error('Vui lòng nhập SĐT, Email hoặc tên đăng nhập (tối thiểu 3 ký tự).');
   }
 
   if (input.password.length < FIELD_LIMITS.PASSWORD_MIN) {
     throw new Error(`Mật khẩu phải có ít nhất ${FIELD_LIMITS.PASSWORD_MIN} ký tự.`);
   }
+  if (input.password.length > 128) {
+    throw new Error('Mật khẩu tối đa 128 ký tự.');
+  }
 
-  const expectedAccountHash = await computeClassroomAccountHashFast(classCode, rawAccount);
+  const { accountHash: expectedAccountHash } = computeClassroomAccountHashLocal(classCode, rawAccount);
   const saltRef = doc(db, 'classrooms', classCode, 'salts', expectedAccountHash);
 
-  // Parallelize classroom lookup (often 0ms cached), duplicate salt check, and server scrypt key derivation
+  // Parallelize classroom lookup (often 0ms cached), duplicate salt check, and scrypt key derivation
   const [classroom, existingSalt, prepared] = await Promise.all([
     fetchClassroomByCode(classCode),
     getDoc(saltRef),
-    callStudentAuthApi<{
-      classCode: string;
-      accountId: string;
-      accountHash: string;
-      salt: string;
-      authKey: string;
-      sessionToken: string;
-    }>('/api/student-auth/prepare-register', {
-      classCode,
-      accountId: rawAccount,
-      password: input.password,
-    }),
+    prepareClassroomRegisterAuth(classCode, rawAccount, input.password),
   ]);
 
   if (!classroom) {
@@ -1425,6 +1511,19 @@ export async function registerAndEnterClassroom(input: {
     });
     await batch.commit();
   } catch (error) {
+    // Handle mobile double-tap race where the student's salt was just created milliseconds earlier
+    try {
+      const saltRecheck = await getDoc(finalSaltRef);
+      if (saltRecheck.exists()) {
+        throw new Error(
+          `Tài khoản "${prepared.accountId}" đã tham gia lớp ${classCode} trước đó. Em hãy chuyển sang mục "Đã có tài khoản" và nhập mật khẩu để vào lớp.`,
+        );
+      }
+    } catch (recheckErr) {
+      if (recheckErr instanceof Error && recheckErr.message.includes('đã tham gia lớp')) {
+        throw recheckErr;
+      }
+    }
     handleFirestoreError(error, OperationType.CREATE, `classrooms/${classCode}/members/${prepared.authKey}`);
   }
 
@@ -1454,7 +1553,8 @@ export async function loginToClassroom(input: {
     throw new Error('Mã lớp phải gồm đúng 6 ký tự chữ và số (VD: CL11A7).');
   }
   const rawAccount = String(input.accountId || '').trim();
-  if (rawAccount.length < FIELD_LIMITS.ACCOUNT_ID_MIN) {
+  const normalizedAccount = normalizeStudentAccountId(rawAccount);
+  if (normalizedAccount.length < FIELD_LIMITS.ACCOUNT_ID_MIN) {
     throw new Error('Vui lòng nhập SĐT, Email hoặc tên đăng nhập đã tạo trong lớp.');
   }
   if (!input.password) {
@@ -1462,7 +1562,7 @@ export async function loginToClassroom(input: {
   }
 
   // Compute accountHash locally in 0ms and fetch classroom (often cached) + salt in parallel!
-  const accountHash = await computeClassroomAccountHashFast(classCode, rawAccount);
+  const { accountHash } = computeClassroomAccountHashLocal(classCode, rawAccount);
   const [classroom, saltSnap] = await Promise.all([
     fetchClassroomByCode(classCode),
     getDoc(doc(db, 'classrooms', classCode, 'salts', accountHash)),
@@ -1480,22 +1580,16 @@ export async function loginToClassroom(input: {
     );
   }
   const saltData = saltSnap.data() as { salt?: string };
-  if (!saltData?.salt) {
+  if (!saltData?.salt || !isValidSaltHex(saltData.salt)) {
     throw new Error('Dữ liệu xác thực lớp học không hợp lệ. Hãy liên hệ giáo viên.');
   }
 
-  const derived = await callStudentAuthApi<{
-    classCode: string;
-    accountId: string;
-    accountHash: string;
-    authKey: string;
-    sessionToken: string;
-  }>('/api/student-auth/derive-login', {
+  const derived = await deriveClassroomLoginAuth(
     classCode,
-    accountId: rawAccount,
-    password: input.password,
-    salt: saltData.salt,
-  });
+    rawAccount,
+    input.password,
+    saltData.salt,
+  );
 
   const memberSnap = await getDoc(doc(db, 'classrooms', classCode, 'members', derived.authKey));
   if (!memberSnap.exists()) {

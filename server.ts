@@ -22,19 +22,30 @@ const SALT_HEX_REGEX = /^[a-f0-9]{32,64}$/;
 
 const authRateBuckets = new Map<string, { count: number; resetAt: number }>();
 const AUTH_RATE_WINDOW_MS = 5 * 60 * 1000;
-const AUTH_RATE_MAX_REQUESTS = 40;
+const AUTH_RATE_MAX_PER_IP = 200; // Allow an entire school Wi-Fi classroom (~45 students) to join at once
+const AUTH_RATE_MAX_PER_ACCOUNT = 15; // Strict per-account brute-force protection
 
-function checkStudentAuthRateLimit(ipKey: string): boolean {
+function consumeRateBucket(key: string, maxRequests: number): boolean {
   const now = Date.now();
-  const bucket = authRateBuckets.get(ipKey);
+  const bucket = authRateBuckets.get(key);
   if (!bucket || now > bucket.resetAt) {
-    authRateBuckets.set(ipKey, { count: 1, resetAt: now + AUTH_RATE_WINDOW_MS });
+    authRateBuckets.set(key, { count: 1, resetAt: now + AUTH_RATE_WINDOW_MS });
     return true;
   }
-  if (bucket.count >= AUTH_RATE_MAX_REQUESTS) {
+  if (bucket.count >= maxRequests) {
     return false;
   }
   bucket.count += 1;
+  return true;
+}
+
+function checkStudentAuthRateLimit(ipKey: string, accountScope?: string): boolean {
+  if (!consumeRateBucket(`ip:${ipKey}`, AUTH_RATE_MAX_PER_IP)) {
+    return false;
+  }
+  if (accountScope && !consumeRateBucket(`acct:${ipKey}:${accountScope}`, AUTH_RATE_MAX_PER_ACCOUNT)) {
+    return false;
+  }
   return true;
 }
 
@@ -313,6 +324,7 @@ function extractGeminiError(err: unknown): { status: number; message: string; is
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '28mb' }));
 
   app.get('/api/health', (_req, res) => {
@@ -349,17 +361,21 @@ async function startServer() {
   });
 
   app.post('/api/student-auth/prepare-register', async (req, res) => {
-    const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').split(',')[0].trim();
-    if (!checkStudentAuthRateLimit(ip)) {
-      res.status(429).json({ error: 'Thao tác quá nhanh. Vui lòng đợi vài phút rồi thử lại.' });
-      return;
-    }
+    const ip = String(req.headers['x-forwarded-for'] || req.ip || req.socket.remoteAddress || 'unknown').split(',')[0].trim();
     try {
       const { classCode: rawCode, accountId: rawAccount, password } = (req.body || {}) as {
         classCode?: unknown;
         accountId?: unknown;
         password?: unknown;
       };
+      const accountScope =
+        typeof rawCode === 'string' && typeof rawAccount === 'string'
+          ? `${rawCode.trim().toUpperCase()}:${normalizeStudentAccountId(rawAccount)}`
+          : undefined;
+      if (!checkStudentAuthRateLimit(ip, accountScope)) {
+        res.status(429).json({ error: 'Thao tác quá nhanh. Vui lòng đợi vài phút rồi thử lại.' });
+        return;
+      }
       if (typeof rawCode !== 'string' || typeof rawAccount !== 'string' || typeof password !== 'string') {
         res.status(400).json({ error: 'Vui lòng nhập đầy đủ mã lớp, tài khoản và mật khẩu.' });
         return;
@@ -395,11 +411,7 @@ async function startServer() {
   });
 
   app.post('/api/student-auth/derive-login', async (req, res) => {
-    const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').split(',')[0].trim();
-    if (!checkStudentAuthRateLimit(ip)) {
-      res.status(429).json({ error: 'Thử đăng nhập quá nhiều lần. Vui lòng đợi vài phút rồi thử lại.' });
-      return;
-    }
+    const ip = String(req.headers['x-forwarded-for'] || req.ip || req.socket.remoteAddress || 'unknown').split(',')[0].trim();
     try {
       const { classCode: rawCode, accountId: rawAccount, password, salt } = (req.body || {}) as {
         classCode?: unknown;
@@ -407,6 +419,14 @@ async function startServer() {
         password?: unknown;
         salt?: unknown;
       };
+      const accountScope =
+        typeof rawCode === 'string' && typeof rawAccount === 'string'
+          ? `${rawCode.trim().toUpperCase()}:${normalizeStudentAccountId(rawAccount)}`
+          : undefined;
+      if (!checkStudentAuthRateLimit(ip, accountScope)) {
+        res.status(429).json({ error: 'Thử đăng nhập quá nhiều lần. Vui lòng đợi vài phút rồi thử lại.' });
+        return;
+      }
       if (
         typeof rawCode !== 'string' ||
         typeof rawAccount !== 'string' ||
@@ -960,6 +980,10 @@ ${question.rawText}`,
       }
       res.status(status).json({ error: message, quotaExceeded: isQuota });
     }
+  });
+
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'API endpoint không tồn tại.' });
   });
 
   if (!IS_PROD) {
