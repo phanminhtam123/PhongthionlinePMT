@@ -10,15 +10,19 @@ import type {
 } from './types/exam';
 import {
   activateTeacherWithPhone,
+  clearPendingAuthIntent,
   deleteExamFromCloud,
   ensureAdminProfile,
   ensureStudentProfile,
   fetchUserProfile,
   formatFirestoreErrorForUser,
   isAdminEmail,
+  isStandalonePWA,
   listTeacherExams,
   loginWithGoogle,
   logoutUser,
+  peekPendingAuthIntent,
+  resolveGoogleRedirectResult,
   saveExamToCloud,
   subscribeAuth,
 } from './lib/firebase';
@@ -93,14 +97,38 @@ function createInitialDraft(): ExamDraft {
 function formatGoogleAuthError(err: unknown): string | null {
   const code = (err as { code?: string })?.code || '';
   const msg = err instanceof Error ? err.message : '';
-  if (code === 'auth/popup-closed-by-user' || msg.includes('popup-closed-by-user')) {
+  if (
+    code === 'auth/popup-closed-by-user' ||
+    code === 'auth/cancelled-popup-request' ||
+    code === 'auth/redirect-cancelled-by-user' ||
+    msg.includes('popup-closed-by-user')
+  ) {
     return null;
   }
   if (code === 'auth/unauthorized-domain') {
     return 'Tên miền hiện tại chưa được cấp quyền đăng nhập Firebase Auth.';
   }
   if (code === 'auth/popup-blocked') {
-    return 'Trình duyệt đã chặn cửa sổ đăng nhập. Hãy cho phép popup hoặc mở link bằng Chrome / Safari.';
+    return 'Trình duyệt đã chặn cửa sổ đăng nhập. Hãy cho phép popup hoặc mở lại bằng Chrome / Safari.';
+  }
+  if (code === 'auth/network-request-failed') {
+    return 'Lỗi kết nối mạng khi đăng nhập Google. Hãy kiểm tra Wi-Fi/4G và thử lại.';
+  }
+  if (code === 'auth/missing-initial-state' || code === 'auth/web-storage-unsupported') {
+    return isStandalonePWA()
+      ? 'Trình duyệt chặn cookie/bộ nhớ khi đăng nhập từ app. Hãy bật cookie cho Chrome/Safari hoặc mở trực tiếp trên trình duyệt Chrome.'
+      : 'Trình duyệt đang chặn bộ nhớ phiên (cookie/storage). Hãy mở bằng trình duyệt Chrome/Safari thường (không ẩn danh).';
+  }
+  if (code === 'auth/user-disabled') {
+    return 'Tài khoản Google này đang bị vô hiệu hóa trên hệ thống.';
+  }
+  if (code === 'auth/internal-error') {
+    return isStandalonePWA()
+      ? 'Không mở được cửa sổ đăng nhập Google trong ứng dụng. Hãy thử bấm đăng nhập lại hoặc mở link trực tiếp trên Chrome.'
+      : 'Lỗi nội bộ khi kết nối đăng nhập Google. Hãy tải lại trang và thử lại.';
+  }
+  if (code) {
+    return `Không đăng nhập được (${code}). Hãy thử lại hoặc mở bằng trình duyệt Chrome/Safari.`;
   }
   return 'Không đăng nhập được (nếu đang mở trong Zalo/Messenger, hãy chọn "Mở bằng trình duyệt Chrome/Safari").';
 }
@@ -218,7 +246,23 @@ export default function App() {
     };
   }, []);
 
-  // Auth subscription & automatic role profile restoration
+  // Complete any pending Google signInWithRedirect flow (used on installed PWAs / mobile browsers)
+  useEffect(() => {
+    let cancelled = false;
+    resolveGoogleRedirectResult().then(({ error }) => {
+      if (cancelled || !error) return;
+      const friendly = formatGoogleAuthError(error);
+      if (friendly) {
+        setVerifyError(friendly);
+        notify(friendly);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [notify]);
+
+  // Auth subscription & automatic role profile restoration (also completes redirect login intents)
   useEffect(() => {
     return subscribeAuth(async (u) => {
       setUser(u);
@@ -236,34 +280,85 @@ export default function App() {
         return;
       }
 
+      const pendingIntent = peekPendingAuthIntent();
       setProfileLoading(true);
       try {
         if (isAdminEmail(u.email)) {
+          clearPendingAuthIntent();
           const adminProf = await ensureAdminProfile(u);
           setUserProfile(adminProf);
           setPendingTeacherVerify(false);
-        } else {
-          const existing = await fetchUserProfile(u.uid);
-          if (existing) {
+          if (pendingIntent) {
+            notify('Đã đăng nhập với vai trò Quản trị viên (Giáo viên toàn quyền).');
+          }
+          return;
+        }
+
+        if (pendingIntent?.role === 'student') {
+          clearPendingAuthIntent();
+          const studentProf = await ensureStudentProfile(u);
+          setUserProfile(studentProf);
+          setPendingTeacherVerify(false);
+          notify(
+            studentProf.role === 'teacher' || studentProf.role === 'admin'
+              ? 'Đã đăng nhập tài khoản Giáo viên.'
+              : 'Đã đăng nhập với vai trò Học sinh.',
+          );
+          return;
+        }
+
+        const existing = await fetchUserProfile(u.uid);
+
+        if (pendingIntent?.role === 'teacher') {
+          clearPendingAuthIntent();
+          if (existing && (existing.role === 'teacher' || existing.role === 'admin') && existing.verifiedTeacher) {
             setUserProfile(existing);
             setPendingTeacherVerify(false);
-          } else if (parseCurrentRoute().view !== 'teacher') {
-            const studentProf = await ensureStudentProfile(u);
-            setUserProfile(studentProf);
-            setPendingTeacherVerify(false);
-          } else {
-            // Existing Google session without role profile yet -> prompt first-time verification or student choice
-            setUserProfile(null);
-            setPendingTeacherVerify(true);
+            notify('Đã đăng nhập thành công với vai trò Giáo viên.');
+            return;
           }
+          if (pendingIntent.phone?.trim()) {
+            const result = await activateTeacherWithPhone(u, pendingIntent.phone);
+            if (result.status === 'verified' && result.profile) {
+              setUserProfile(result.profile);
+              setPendingTeacherVerify(false);
+              setVerifyError('');
+              notify('Kích hoạt Giáo viên thành công! Bạn đã có toàn bộ chức năng.');
+              return;
+            }
+            setUserProfile(existing);
+            setPendingTeacherVerify(true);
+            setVerifyError(result.message || 'Không thể xác thực thông tin Giáo viên.');
+            return;
+          }
+          setUserProfile(existing);
+          setPendingTeacherVerify(true);
+          notify('Vui lòng nhập SĐT giáo viên đã được cấp quyền để hoàn tất kích hoạt lần đầu.');
+          return;
         }
-      } catch {
+
+        if (existing) {
+          setUserProfile(existing);
+          setPendingTeacherVerify(false);
+        } else if (parseCurrentRoute().view !== 'teacher') {
+          const studentProf = await ensureStudentProfile(u);
+          setUserProfile(studentProf);
+          setPendingTeacherVerify(false);
+        } else {
+          // Existing Google session without role profile yet -> prompt first-time verification or student choice
+          setUserProfile(null);
+          setPendingTeacherVerify(true);
+        }
+      } catch (err) {
         setUserProfile(null);
+        if (pendingIntent) {
+          notify(formatFirestoreErrorForUser(err, 'Không thể tải hồ sơ tài khoản sau khi đăng nhập.'));
+        }
       } finally {
         setProfileLoading(false);
       }
     });
-  }, []);
+  }, [notify]);
 
   const isVerifiedTeacher = Boolean(
     user &&
@@ -321,8 +416,22 @@ export default function App() {
     setVerifyError('');
     setAuthBusy(true);
     handlingExplicitLoginRef.current = true;
+    let signedInUser: User;
     try {
-      const signedInUser = await loginWithGoogle();
+      signedInUser = await loginWithGoogle({ role: 'teacher', phone: phoneInput.trim() });
+    } catch (err) {
+      const friendly = formatGoogleAuthError(err);
+      if (friendly) {
+        setVerifyError(friendly);
+        notify(friendly);
+      }
+      handlingExplicitLoginRef.current = false;
+      setAuthBusy(false);
+      setProfileLoading(false);
+      return;
+    }
+
+    try {
       setUser(signedInUser);
 
       if (isAdminEmail(signedInUser.email)) {
@@ -362,11 +471,9 @@ export default function App() {
         setVerifyError(result.message || 'Không thể xác thực thông tin Giáo viên.');
       }
     } catch (err) {
-      const friendly = formatGoogleAuthError(err);
-      if (friendly) {
-        setVerifyError(friendly);
-        notify(friendly);
-      }
+      const msg = formatFirestoreErrorForUser(err, 'Đã đăng nhập Google nhưng chưa thể tải hồ sơ Giáo viên.');
+      setVerifyError(msg);
+      notify(msg);
     } finally {
       handlingExplicitLoginRef.current = false;
       setAuthBusy(false);
@@ -401,8 +508,22 @@ export default function App() {
     setVerifyError('');
     setAuthBusy(true);
     handlingExplicitLoginRef.current = true;
+    let signedInUser: User;
     try {
-      const signedInUser = await loginWithGoogle();
+      signedInUser = await loginWithGoogle({ role: 'student' });
+    } catch (err) {
+      const friendly = formatGoogleAuthError(err);
+      if (friendly) {
+        setVerifyError(friendly);
+        notify(friendly);
+      }
+      handlingExplicitLoginRef.current = false;
+      setAuthBusy(false);
+      setProfileLoading(false);
+      return;
+    }
+
+    try {
       setUser(signedInUser);
       const prof = await ensureStudentProfile(signedInUser);
       setUserProfile(prof);
@@ -413,11 +534,9 @@ export default function App() {
         notify('Đã đăng nhập với vai trò Học sinh.');
       }
     } catch (err) {
-      const friendly = formatGoogleAuthError(err);
-      if (friendly) {
-        setVerifyError(friendly);
-        notify(friendly);
-      }
+      const msg = formatFirestoreErrorForUser(err, 'Đã đăng nhập Google nhưng chưa thể tạo hồ sơ Học sinh.');
+      setVerifyError(msg);
+      notify(msg);
     } finally {
       handlingExplicitLoginRef.current = false;
       setAuthBusy(false);

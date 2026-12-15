@@ -4,6 +4,10 @@ import {
   GoogleAuthProvider,
   signInWithPopup,
   signInWithRedirect,
+  getRedirectResult,
+  setPersistence,
+  browserLocalPersistence,
+  indexedDBLocalPersistence,
   signOut,
   onAuthStateChanged,
   type User,
@@ -153,24 +157,170 @@ async function testConnection() {
 }
 testConnection();
 
+export interface PendingAuthIntent {
+  role: 'teacher' | 'student';
+  phone?: string;
+  ts: number;
+}
+
+const PENDING_AUTH_INTENT_KEY = 'math_exam_pending_auth_intent';
+const PENDING_AUTH_TTL_MS = 10 * 60 * 1000;
+
+export function isStandalonePWA(): boolean {
+  if (typeof window === 'undefined') return false;
+  const nav = window.navigator as Navigator & { standalone?: boolean };
+  return (
+    window.matchMedia?.('(display-mode: standalone)').matches ||
+    window.matchMedia?.('(display-mode: fullscreen)').matches ||
+    window.matchMedia?.('(display-mode: minimal-ui)').matches ||
+    nav.standalone === true
+  );
+}
+
+function isIOSDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  return (
+    /iPad|iPhone|iPod/i.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+  );
+}
+
+export function savePendingAuthIntent(intent?: Omit<PendingAuthIntent, 'ts'>): void {
+  if (!intent || typeof window === 'undefined') return;
+  const payload = JSON.stringify({ ...intent, ts: Date.now() });
+  try {
+    sessionStorage.setItem(PENDING_AUTH_INTENT_KEY, payload);
+  } catch {
+    // ignore storage errors
+  }
+  try {
+    localStorage.setItem(PENDING_AUTH_INTENT_KEY, payload);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function peekPendingAuthIntent(): PendingAuthIntent | null {
+  if (typeof window === 'undefined') return null;
+  let raw: string | null = null;
+  try {
+    raw = sessionStorage.getItem(PENDING_AUTH_INTENT_KEY) || localStorage.getItem(PENDING_AUTH_INTENT_KEY);
+  } catch {
+    raw = null;
+  }
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as PendingAuthIntent;
+    if (
+      parsed &&
+      (parsed.role === 'teacher' || parsed.role === 'student') &&
+      typeof parsed.ts === 'number' &&
+      Date.now() - parsed.ts <= PENDING_AUTH_TTL_MS
+    ) {
+      return parsed;
+    }
+  } catch {
+    // ignore malformed storage
+  }
+  clearPendingAuthIntent();
+  return null;
+}
+
+export function clearPendingAuthIntent(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    sessionStorage.removeItem(PENDING_AUTH_INTENT_KEY);
+  } catch {
+    // ignore
+  }
+  try {
+    localStorage.removeItem(PENDING_AUTH_INTENT_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+async function ensureAuthPersistence(): Promise<void> {
+  try {
+    await setPersistence(auth, indexedDBLocalPersistence);
+  } catch {
+    try {
+      await setPersistence(auth, browserLocalPersistence);
+    } catch {
+      // keep default Firebase persistence
+    }
+  }
+}
+void ensureAuthPersistence();
+
+export async function resolveGoogleRedirectResult(): Promise<{
+  user: User | null;
+  intent: PendingAuthIntent | null;
+  error?: unknown;
+}> {
+  const intent = peekPendingAuthIntent();
+  try {
+    const result = await getRedirectResult(auth);
+    return {
+      user: result?.user ?? null,
+      intent,
+    };
+  } catch (error) {
+    console.error('Google redirect auth error:', error);
+    clearPendingAuthIntent();
+    return {
+      user: null,
+      intent,
+      error,
+    };
+  }
+}
+
 export function subscribeAuth(cb: (user: User | null) => void) {
   return onAuthStateChanged(auth, cb);
 }
 
-export async function loginWithGoogle(): Promise<User> {
+export async function loginWithGoogle(
+  intent?: Omit<PendingAuthIntent, 'ts'>,
+): Promise<User> {
+  const isTopLevel = typeof window !== 'undefined' && window.self === window.top;
+  const standalone = isStandalonePWA();
+
+  // iOS standalone PWAs (added to Home Screen) cannot communicate back via window.opener
+  // from signInWithPopup; redirect flow works natively inside the standalone window.
+  if (isTopLevel && standalone && isIOSDevice()) {
+    savePendingAuthIntent(intent);
+    await signInWithRedirect(auth, googleProvider);
+    return new Promise<never>(() => {});
+  }
+
   try {
     const result = await signInWithPopup(auth, googleProvider);
+    clearPendingAuthIntent();
     return result.user;
   } catch (err) {
     const code = (err as { code?: string })?.code || '';
-    if (
-      typeof window !== 'undefined' &&
-      window.self === window.top &&
-      (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment')
-    ) {
+    const shouldFallbackToRedirect =
+      isTopLevel &&
+      (code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment' ||
+        code === 'auth/internal-error' ||
+        code === 'auth/web-storage-unsupported' ||
+        (standalone &&
+          code !== 'auth/popup-closed-by-user' &&
+          code !== 'auth/cancelled-popup-request' &&
+          code !== 'auth/unauthorized-domain' &&
+          code !== 'auth/network-request-failed' &&
+          code !== 'auth/user-disabled'));
+
+    if (shouldFallbackToRedirect) {
+      savePendingAuthIntent(intent);
       await signInWithRedirect(auth, googleProvider);
       return new Promise<never>(() => {});
     }
+
+    console.error('Google Sign-In error:', code || 'unknown', err);
     throw err;
   }
 }
