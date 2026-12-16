@@ -7,6 +7,7 @@ import {
   Link2,
   Lock,
   Pencil,
+  Printer,
   Shuffle,
   Unlock,
   Video,
@@ -22,6 +23,7 @@ import {
 } from '../types/exam';
 import { parseLatexExam } from '../lib/mathParser';
 import { QuestionCard } from './QuestionCard';
+import { PrintableExamModal } from './PrintableExamModal';
 
 interface ExamContentPreviewModalProps {
   exam: ExamKeyRecord;
@@ -51,6 +53,7 @@ export function ExamContentPreviewModal({
   const [showAnswers, setShowAnswers] = useState(true);
   const [showAllSolutions, setShowAllSolutions] = useState(false);
   const [typeFilter, setTypeFilter] = useState<'all' | QuestionType>('all');
+  const [printOpen, setPrintOpen] = useState(false);
 
   const parsedQs = useMemo(
     () => (providedQs && providedQs.length > 0 ? providedQs : parseLatexExam(exam.src)),
@@ -326,6 +329,17 @@ export function ExamContentPreviewModal({
                 <span>Thi thử</span>
               </button>
             )}
+
+            <button
+              type="button"
+              disabled={parsedQs.length === 0}
+              onClick={() => setPrintOpen(true)}
+              title="Xuất định dạng in trang giấy A4 / Lưu PDF"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6] disabled:opacity-45 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>In / Xuất PDF</span>
+            </button>
           </div>
         </div>
 
@@ -351,6 +365,22 @@ export function ExamContentPreviewModal({
           )}
         </div>
       </div>
+
+      <PrintableExamModal
+        open={printOpen}
+        onClose={() => setPrintOpen(false)}
+        title={exam.name}
+        school={exam.school}
+        cls={exam.cls}
+        code={exam.code}
+        minutes={exam.minutes}
+        questions={parsedQs}
+        answerKeys={parsedQs.map((q) => q.a)}
+        solutions={parsedQs.map((q) => q.sol || '')}
+        defaultMode={
+          showAllSolutions ? 'full_solutions' : showAnswers ? 'exam_with_key' : 'exam_only'
+        }
+      />
     </div>
   );
 }

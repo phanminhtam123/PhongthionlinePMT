@@ -263,3 +263,125 @@ mjx-container[jax="SVG"][display="true"] > svg {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ============================================================================
+   Print / PDF Paper Layout (clean archival black-on-white, hides app chrome)
+   ============================================================================ */
+@page {
+  size: A4 portrait;
+  margin: 13mm 15mm;
+}
+
+@media print {
+  html,
+  body,
+  html.dark,
+  html[data-surface="sepia"] {
+    --canvas-bg: #ffffff !important;
+    --card-bg: #ffffff !important;
+    --card-border: #d1d5db !important;
+    --ink: #111111 !important;
+    --muted: #4b5563 !important;
+    --accent: #111111 !important;
+    --accent-dark: #111111 !important;
+    --accent-soft: #f3f4f6 !important;
+    --accent-soft-dark: #f3f4f6 !important;
+    --accent-soft-border: #d1d5db !important;
+    --accent-soft-border-dark: #d1d5db !important;
+    --board: #111111 !important;
+    --bbt-halo: rgba(255, 255, 255, 0.96) !important;
+    background: #ffffff !important;
+    color: #111111 !important;
+    font-size: 12pt !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  /* When the dedicated PrintableExamModal portal is open, print ONLY the formatted paper sheet */
+  body.has-print-sheet #root {
+    display: none !important;
+  }
+
+  .print-sheet-portal {
+    position: static !important;
+    inset: auto !important;
+    width: 100% !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    display: block !important;
+    backdrop-filter: none !important;
+  }
+
+  .print-sheet-frame {
+    position: static !important;
+    width: 100% !important;
+    max-width: none !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .print-sheet-scroll {
+    overflow: visible !important;
+    height: auto !important;
+    max-height: none !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+
+  .print-paper-page {
+    width: 100% !important;
+    max-width: none !important;
+    min-height: auto !important;
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+    color: #111111 !important;
+  }
+
+  /* Fallback clean print when user triggers Ctrl+P directly anywhere in the app */
+  .no-print,
+  header.app-top-bar,
+  footer.app-bottom-bar,
+  aside.exam-countdown-aside,
+  [role="status"] {
+    display: none !important;
+  }
+
+  .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .print-section-head {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .print-page-break {
+    break-before: page;
+    page-break-before: always;
+  }
+
+  .math-fig,
+  .math-bbt,
+  .math-tikz,
+  .math-tb {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
+

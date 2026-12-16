@@ -399,7 +399,7 @@ export function FireworksCelebration({ triggerKey, score }: FireworksCelebration
     <canvas
       ref={canvasRef}
       aria-hidden="true"
-      className="fixed inset-0 z-50 pointer-events-none"
+      className="no-print fixed inset-0 z-50 pointer-events-none"
     />
   );
 }

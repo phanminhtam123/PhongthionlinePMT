@@ -9,6 +9,7 @@ import {
   ImagePlus,
   Link2,
   Plus,
+  Printer,
   RefreshCw,
   Save,
   ShieldCheck,
@@ -44,6 +45,7 @@ import {
 } from '../lib/webExport';
 import { QuestionCard } from './QuestionCard';
 import { QuestionImageRecreateModal } from './QuestionImageRecreateModal';
+import { PrintableExamModal } from './PrintableExamModal';
 
 interface ExamEditorTabProps {
   draft: ExamDraft;
@@ -156,6 +158,7 @@ export function ExamEditorTab({
   const [insertingImg, setInsertingImg] = useState(false);
   const [mergingKey, setMergingKey] = useState(false);
   const [imageModalIndex, setImageModalIndex] = useState<number | null>(null);
+  const [printOpen, setPrintOpen] = useState(false);
   const [showShufflePanel, setShowShufflePanel] = useState(() => openShuffleSignal > 0);
   const [preShuffleSrc, setPreShuffleSrc] = useState<string | null>(null);
   const [shuffleCount, setShuffleCount] = useState(0);
@@ -466,6 +469,17 @@ export function ExamEditorTab({
           >
             <Download className="w-3.5 h-3.5" />
             <span>Tải .tex</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={questions.length === 0}
+            onClick={() => setPrintOpen(true)}
+            title="Xuất bản in trang giấy A4 / Lưu PDF sạch sẽ"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold hover:border-[#14503c] dark:hover:border-[#8fd3b6] disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>In / Xuất PDF</span>
           </button>
 
           <button
@@ -823,6 +837,19 @@ export function ExamEditorTab({
           }}
         />
       )}
+
+      <PrintableExamModal
+        open={printOpen}
+        onClose={() => setPrintOpen(false)}
+        title={draft.name}
+        school={draft.school}
+        cls={draft.cls}
+        code={draft.code}
+        minutes={draft.minutes}
+        questions={questions}
+        answerKeys={questions.map((q) => q.a)}
+        solutions={questions.map((q) => q.sol || '')}
+      />
     </div>
   );
 }

@@ -6,6 +6,7 @@ import {
   ChevronRight,
   History,
   MinusCircle,
+  Printer,
   X,
 } from 'lucide-react';
 import {
@@ -17,6 +18,7 @@ import {
 } from '../types/exam';
 import { calculateExamScore, gradeQuestionPart } from '../lib/mathParser';
 import { QuestionCard } from './QuestionCard';
+import { PrintableExamModal } from './PrintableExamModal';
 
 export type SubmissionRowWithScore = SubmissionRecord & {
   score: number;
@@ -70,6 +72,7 @@ export function StudentSubmissionDetailModal({
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
   const [showSolutions, setShowSolutions] = useState(false);
   const [selectedAttemptNumber, setSelectedAttemptNumber] = useState<number | null>(null);
+  const [printOpen, setPrintOpen] = useState(false);
 
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
   const questionRefs = useRef<Record<number, HTMLDivElement | null>>({});
@@ -309,6 +312,16 @@ export function StudentSubmissionDetailModal({
 
             <button
               type="button"
+              onClick={() => setPrintOpen(true)}
+              title="In bài làm của học sinh / Lưu PDF"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">In bài làm (PDF)</span>
+            </button>
+
+            <button
+              type="button"
               onClick={onClose}
               aria-label="Đóng chi tiết bài làm"
               className="p-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-[#546960] dark:text-[#98aea3] hover:text-[#17231e] dark:hover:text-[#e6eee9] hover:bg-[#f3f6f4] dark:hover:bg-[#223029] transition-colors cursor-pointer"
@@ -531,6 +544,33 @@ export function StudentSubmissionDetailModal({
           )}
         </div>
       </div>
+
+      <PrintableExamModal
+        open={printOpen}
+        onClose={() => setPrintOpen(false)}
+        title={exam.name}
+        school={exam.school}
+        cls={exam.cls}
+        code={exam.code}
+        minutes={exam.minutes}
+        questions={parsedQs}
+        answerKeys={answerKeys}
+        solutions={parsedQs.map((q) => q.sol || '')}
+        studentAnswers={activeAttempt?.answers || currentRow.answers || []}
+        studentName={currentRow.studentName}
+        studentClass={currentRow.studentClass}
+        score={activeScore}
+        submittedAtLabel={submittedTimeLabel}
+        attemptLabel={
+          attemptItems.length > 1
+            ? `Lần ${activeAttempt?.attemptNumber ?? attemptItems.length}/${attemptItems.length}`
+            : undefined
+        }
+        allowAnswers={true}
+        allowSolutions={true}
+        allowCorrectWrong={true}
+        defaultMode="student_graded"
+      />
     </div>
   );
 }

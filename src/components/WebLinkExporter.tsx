@@ -13,6 +13,7 @@ import {
   Lock,
   MessageSquare,
   Pencil,
+  Printer,
   QrCode,
   ShieldAlert,
   ShieldCheck,
@@ -50,6 +51,7 @@ import {
   triggerFileDownload,
 } from '../lib/webExport';
 import { SolutionVideoModal } from './SolutionVideoModal';
+import { PrintableExamModal } from './PrintableExamModal';
 
 interface WebLinkExporterProps {
   user: User | null;
@@ -102,6 +104,7 @@ export function WebLinkExporter({
   const [confirmDeleteCode, setConfirmDeleteCode] = useState<string | null>(null);
   const [togglingLockCode, setTogglingLockCode] = useState<string | null>(null);
   const [videoModalExamCode, setVideoModalExamCode] = useState<string | null>(null);
+  const [printOpen, setPrintOpen] = useState(false);
 
   const handleToggleLock = async (exam: ExamKeyRecord) => {
     if (!onToggleLockExam || togglingLockCode) return;
@@ -343,13 +346,25 @@ export function WebLinkExporter({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => onGoToAudit(selectedCloudRecord)}
-            className="px-3.5 py-1.5 rounded-lg border border-current text-xs font-bold whitespace-nowrap shrink-0 hover:opacity-85 transition-opacity"
-          >
-            {!activeAudit.canExport ? 'Mở Kiểm duyệt để sửa lỗi' : 'Xem lại Kiểm duyệt'}
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={activeQuestions.length === 0}
+              onClick={() => setPrintOpen(true)}
+              title="Xuất định dạng in trang giấy A4 / Lưu file PDF"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/85 dark:bg-[#18221e]/85 border border-current text-xs font-bold whitespace-nowrap shrink-0 hover:opacity-90 disabled:opacity-45 transition-opacity cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>In đề / Xuất PDF</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onGoToAudit(selectedCloudRecord)}
+              className="px-3.5 py-1.5 rounded-lg border border-current text-xs font-bold whitespace-nowrap shrink-0 hover:opacity-85 transition-opacity cursor-pointer"
+            >
+              {!activeAudit.canExport ? 'Mở Kiểm duyệt để sửa lỗi' : 'Xem lại Kiểm duyệt'}
+            </button>
+          </div>
         </div>
 
         {!activeAudit.canExport ? (
@@ -809,14 +824,23 @@ export function WebLinkExporter({
                 <span>Tự động chấm điểm &amp; hiện đáp án sau khi nộp</span>
               </label>
 
-              <div>
+              <div className="flex flex-wrap items-center gap-2.5">
                 <button
                   type="button"
                   onClick={handleDownloadStandaloneHtml}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#14503c] text-white text-sm font-semibold hover:bg-[#0f3f2f] transition-colors"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[#14503c] text-white text-sm font-semibold hover:bg-[#0f3f2f] transition-colors cursor-pointer"
                 >
                   <Download className="w-4 h-4" />
                   <span>Tải file Web (.html)</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={activeQuestions.length === 0}
+                  onClick={() => setPrintOpen(true)}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-sm font-semibold text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6] disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>In / Xuất PDF (A4)</span>
                 </button>
               </div>
             </div>
@@ -1057,6 +1081,19 @@ export function WebLinkExporter({
             />
           );
         })()}
+
+      <PrintableExamModal
+        open={printOpen}
+        onClose={() => setPrintOpen(false)}
+        title={activeExam.name}
+        school={activeExam.school}
+        cls={activeExam.cls}
+        code={activeExam.code}
+        minutes={activeExam.minutes}
+        questions={activeQuestions}
+        answerKeys={activeQuestions.map((q) => q.a)}
+        solutions={activeQuestions.map((q) => q.sol || '')}
+      />
     </div>
   );
 }

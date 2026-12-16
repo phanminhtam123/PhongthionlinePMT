@@ -22,6 +22,7 @@ import {
   LogIn,
   Maximize2,
   Minimize2,
+  Printer,
   QrCode,
   RefreshCw,
   Repeat,
@@ -85,6 +86,7 @@ import { FireworksCelebration } from './FireworksCelebration';
 import { QuestionCard } from './QuestionCard';
 import { StudentFeedbackPanel } from './StudentFeedbackPanel';
 import { LargeVisualCountdownCard, StickyExamCountdownBar } from './ExamCountdownTimer';
+import { PrintableExamModal } from './PrintableExamModal';
 
 const EXAM_FONT_ORDER: ExamFontSize[] = ['sm', 'md', 'lg', 'xl'];
 const EXAM_FONT_SHORT_LABELS: Record<ExamFontSize, string> = {
@@ -201,6 +203,7 @@ export function StudentExamView({
   const [previewShuffleNonce, setPreviewShuffleNonce] = useState(0);
   const [solutionVideoQrUrl, setSolutionVideoQrUrl] = useState('');
   const [copiedVideoLink, setCopiedVideoLink] = useState(false);
+  const [printOpen, setPrintOpen] = useState(false);
   const fallbackShuffleSeedRef = useRef<string>(Math.random().toString(36).slice(2, 10));
   const reviewSectionRef = useRef<HTMLDivElement>(null);
   const takingQuestionRefs = useRef<Record<number, HTMLDivElement | null>>({});
@@ -1323,7 +1326,7 @@ export function StudentExamView({
     return (
       <div className="space-y-5">
         {/* Mobile & Tablet compact sticky countdown header (<= 15% mobile height cap) */}
-        <div className="lg:hidden">
+        <div className="lg:hidden no-print">
           <StickyExamCountdownBar {...sharedTimerProps} />
         </div>
 
@@ -1362,7 +1365,7 @@ export function StudentExamView({
 
             {/* Quick In-Exam Display Preferences Bar */}
             {(onUpdateUiPrefs || onOpenAppearance) && (
-              <div className="bg-[var(--card-bg)] border border-[var(--card-border)] rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="no-print bg-[var(--card-bg)] border border-[var(--card-border)] rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
                   {onUpdateUiPrefs && (
                     <div
@@ -1664,7 +1667,7 @@ export function StudentExamView({
               </div>
             )}
 
-            <div className="pt-2 pb-8 flex flex-wrap items-center justify-between gap-4">
+            <div className="no-print pt-2 pb-8 flex flex-wrap items-center justify-between gap-4">
               <span className="text-sm text-[var(--muted)] tabular-nums">
                 Đã trả lời {answeredCount} / {activeExam.qs.length} câu hỏi
                 {flaggedCount > 0 ? ` · ${flaggedCount} câu đánh dấu xem lại` : ''}
@@ -1692,7 +1695,7 @@ export function StudentExamView({
           </div>
 
           {/* Desktop Persistent Visual Countdown & Question Navigator Sidebar */}
-          <aside className="hidden lg:block lg:sticky lg:top-4">
+          <aside className="exam-countdown-aside no-print hidden lg:block lg:sticky lg:top-4">
             <LargeVisualCountdownCard
               {...sharedTimerProps}
               answeredFlags={answeredFlags}
@@ -2028,6 +2031,15 @@ export function StudentExamView({
               <span>Quay lại lớp {classroomSession.classroom.code}</span>
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => setPrintOpen(true)}
+            title="Xuất định dạng trang giấy A4 để in hoặc lưu file PDF"
+            className="no-print inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-sm font-semibold text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors cursor-pointer"
+          >
+            <Printer className="w-4 h-4" />
+            <span>In đề / Xuất PDF</span>
+          </button>
           {isOwnerPreview && (
             <button
               type="button"
@@ -2347,6 +2359,37 @@ export function StudentExamView({
           )}
         </div>
       )}
+      <PrintableExamModal
+        open={printOpen}
+        onClose={() => setPrintOpen(false)}
+        title={activeExam.name}
+        school={activeExam.school}
+        cls={activeExam.cls}
+        code={shuffledView.plan.isShuffled ? shuffledView.plan.variantCode : activeExam.code}
+        minutes={activeExam.minutes}
+        questions={shuffledView.qs}
+        answerKeys={
+          canViewResults && resultOpts.showAnswerKey ? shuffledView.ans : []
+        }
+        solutions={
+          canViewResults && resultOpts.showSolutions ? shuffledView.sols : []
+        }
+        studentAnswers={
+          canViewResults && !blockedByLogin ? displayedSubmittedAnswers : undefined
+        }
+        studentName={submittedRecord?.studentName}
+        studentClass={submittedRecord?.studentClass}
+        score={finalScore}
+        attemptLabel={`Lần làm thứ ${effectiveSelectedAttemptNumber}${
+          totalAttemptCount > 1 ? ` / ${totalAttemptCount}` : ''
+        }`}
+        allowAnswers={Boolean(canViewResults && resultOpts.showAnswerKey)}
+        allowSolutions={Boolean(canViewResults && resultOpts.showSolutions)}
+        allowCorrectWrong={Boolean(canViewResults && resultOpts.showCorrectWrong)}
+        defaultMode={
+          canViewResults && !blockedByLogin ? 'student_graded' : 'exam_only'
+        }
+      />
     </div>
   );
 }

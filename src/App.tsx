@@ -1044,7 +1044,7 @@ export default function App() {
     <div className="min-h-screen flex flex-col bg-[var(--canvas-bg)] text-[var(--ink)] transition-colors">
       {/* Strict 3-zone Top Bar Contract (auto-hidden when student enables Focus Mode during an active exam) */}
       {!hideChromeForFocus && (
-        <header className="bg-[var(--board)] text-white border-b-4 border-[var(--chalk)] transition-colors">
+        <header className="app-top-bar no-print bg-[var(--board)] text-white border-b-4 border-[var(--chalk)] transition-colors">
           <div
             className={`${containerWidthClass} mx-auto px-5 h-16 flex items-center justify-between gap-4 sm:gap-6`}
           >
@@ -1630,7 +1630,7 @@ export default function App() {
 
       {/* Quiet Footer with Surface Cycle & Full Appearance Customization */}
       {!hideChromeForFocus && (
-        <footer className="border-t border-[var(--card-border)] py-4 px-5">
+        <footer className="app-bottom-bar no-print border-t border-[var(--card-border)] py-4 px-5">
           <div
             className={`${containerWidthClass} mx-auto flex flex-wrap items-center justify-between gap-4 text-xs text-[var(--muted)]`}
           >
@@ -1727,7 +1727,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-4 left-4 right-4 sm:left-auto sm:right-6 sm:max-w-md z-50 bg-[var(--chalk)] text-[#17231e] px-4 py-3 rounded-lg text-sm font-semibold shadow-md break-words"
+          className="no-print fixed bottom-4 left-4 right-4 sm:left-auto sm:right-6 sm:max-w-md z-50 bg-[var(--chalk)] text-[#17231e] px-4 py-3 rounded-lg text-sm font-semibold shadow-md break-words"
         >
           {toast}
         </div>
