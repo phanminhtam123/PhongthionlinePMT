@@ -1093,6 +1093,7 @@ export function WebLinkExporter({
         questions={activeQuestions}
         answerKeys={activeQuestions.map((q) => q.a)}
         solutions={activeQuestions.map((q) => q.sol || '')}
+        solutionVideoUrl={activeExam.solutionVideoUrl}
       />
     </div>
   );

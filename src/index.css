@@ -361,7 +361,8 @@ mjx-container[jax="SVG"][display="true"] > svg {
     display: none !important;
   }
 
-  .print-avoid-break {
+  .print-avoid-break,
+  .print-footer-box {
     break-inside: avoid;
     page-break-inside: avoid;
   }
@@ -384,4 +385,5 @@ mjx-container[jax="SVG"][display="true"] > svg {
     page-break-inside: avoid;
   }
 }
+
 

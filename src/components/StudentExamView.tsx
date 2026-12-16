@@ -2374,6 +2374,7 @@ export function StudentExamView({
         solutions={
           canViewResults && resultOpts.showSolutions ? shuffledView.sols : []
         }
+        solutionVideoUrl={!blockedByLogin ? safeSolutionVideoUrl : ''}
         studentAnswers={
           canViewResults && !blockedByLogin ? displayedSubmittedAnswers : undefined
         }

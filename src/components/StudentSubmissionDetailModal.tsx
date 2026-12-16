@@ -556,6 +556,7 @@ export function StudentSubmissionDetailModal({
         questions={parsedQs}
         answerKeys={answerKeys}
         solutions={parsedQs.map((q) => q.sol || '')}
+        solutionVideoUrl={exam.solutionVideoUrl}
         studentAnswers={activeAttempt?.answers || currentRow.answers || []}
         studentName={currentRow.studentName}
         studentClass={currentRow.studentClass}

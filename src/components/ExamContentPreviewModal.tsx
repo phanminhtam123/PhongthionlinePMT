@@ -377,6 +377,7 @@ export function ExamContentPreviewModal({
         questions={parsedQs}
         answerKeys={parsedQs.map((q) => q.a)}
         solutions={parsedQs.map((q) => q.sol || '')}
+        solutionVideoUrl={exam.solutionVideoUrl}
         defaultMode={
           showAllSolutions ? 'full_solutions' : showAnswers ? 'exam_with_key' : 'exam_only'
         }

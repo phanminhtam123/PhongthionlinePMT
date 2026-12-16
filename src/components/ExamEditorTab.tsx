@@ -849,6 +849,7 @@ export function ExamEditorTab({
         questions={questions}
         answerKeys={questions.map((q) => q.a)}
         solutions={questions.map((q) => q.sol || '')}
+        solutionVideoUrl={draft.solutionVideoUrl}
       />
     </div>
   );
