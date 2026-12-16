@@ -6,20 +6,29 @@ import {
   BookOpen,
   Check,
   CheckCircle2,
-  Clock,
+  ChevronLeft,
+  ChevronRight,
+  Columns2,
   Copy,
   Download,
   ExternalLink,
   Eye,
   EyeOff,
+  Flag,
   Hash,
+  LayoutList,
   Loader2,
   Lock,
   LogIn,
+  Maximize2,
+  Minimize2,
   QrCode,
   RefreshCw,
+  Repeat,
+  Rows2,
   Send,
   Shuffle,
+  SlidersHorizontal,
   Sparkles,
   Video,
   Volume2,
@@ -28,15 +37,21 @@ import {
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
+  FIELD_LIMITS,
   describeExamResultOptions,
   formatExamMinutes,
+  formatMaxAttempts,
   getSafeSolutionVideoUrl,
+  getSubmissionAttemptCount,
+  getSubmissionAttempts,
   hasAnyStudentResult,
   normalizeExamMinutes,
+  normalizeMaxAttempts,
   resolveExamResultOptions,
   type ClassroomStudentSession,
   type PortableExamPayload,
   type PublishedExam,
+  type SubmissionAttempt,
   type SubmissionRecord,
 } from '../types/exam';
 import {
@@ -48,6 +63,7 @@ import {
 } from '../lib/firebase';
 import { slugifyFilename } from '../lib/webExport';
 import { calculateExamScore, gradeQuestionPart } from '../lib/mathParser';
+import { analyzeStudentPerformance } from '../lib/studentFeedback';
 import {
   buildStudentShuffledExamView,
   mapCanonicalAnswersToShuffled,
@@ -60,8 +76,23 @@ import {
   stopCelebrationSound,
   unlockCelebrationAudio,
 } from '../lib/celebrationSound';
+import {
+  DEFAULT_UI_PREFERENCES,
+  type ExamFontSize,
+  type UiPreferences,
+} from '../lib/uiPreferences';
 import { FireworksCelebration } from './FireworksCelebration';
 import { QuestionCard } from './QuestionCard';
+import { StudentFeedbackPanel } from './StudentFeedbackPanel';
+import { LargeVisualCountdownCard, StickyExamCountdownBar } from './ExamCountdownTimer';
+
+const EXAM_FONT_ORDER: ExamFontSize[] = ['sm', 'md', 'lg', 'xl'];
+const EXAM_FONT_SHORT_LABELS: Record<ExamFontSize, string> = {
+  sm: 'Nhỏ',
+  md: 'Vừa',
+  lg: 'Lớn',
+  xl: 'Rất lớn',
+};
 
 interface StudentExamViewProps {
   mode: 'online' | 'portable';
@@ -69,6 +100,10 @@ interface StudentExamViewProps {
   portableExam?: PortableExamPayload | null;
   user: User | null;
   classroomSession?: ClassroomStudentSession | null;
+  uiPrefs?: UiPreferences;
+  onUpdateUiPrefs?: (patch: Partial<UiPreferences>) => void;
+  onOpenAppearance?: () => void;
+  onTakingStageChange?: (isTaking: boolean) => void;
   onSignIn: () => Promise<void>;
   onGoToClassroomLogin?: () => void;
   onBackToClassroom?: () => void;
@@ -115,11 +150,16 @@ export function StudentExamView({
   portableExam = null,
   user,
   classroomSession = null,
+  uiPrefs,
+  onUpdateUiPrefs,
+  onOpenAppearance,
+  onTakingStageChange,
   onSignIn,
   onGoToClassroomLogin,
   onBackToClassroom,
   onNotify,
 }: StudentExamViewProps) {
+  const effectivePrefs = uiPrefs || DEFAULT_UI_PREFERENCES;
   const [stage, setStage] = useState<Stage>('loading');
   const [onlineExam, setOnlineExam] = useState<PublishedExam | null>(null);
   const [checkingLock, setCheckingLock] = useState(false);
@@ -130,18 +170,27 @@ export function StudentExamView({
     classroomSession?.classroom.grade || classroomSession?.classroom.name || '',
   );
   const [answers, setAnswers] = useState<string[]>([]);
+  const [flaggedMap, setFlaggedMap] = useState<Record<number, boolean>>({});
+  const [activeQuestionIndex, setActiveQuestionIndex] = useState<number>(0);
   const [secondsLeft, setSecondsLeft] = useState<number>(0);
+  const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
   const [confirmSubmit, setConfirmSubmit] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submittedRecord, setSubmittedRecord] = useState<{
     studentName: string;
     studentClass: string;
     answers: string[];
+    attempts: SubmissionAttempt[];
+    attemptCount: number;
     syncedToTeacher: boolean;
     syncStatus: 'idle' | 'syncing' | 'synced' | 'error';
     syncError?: string;
     syncMs?: number;
   } | null>(null);
+  const [currentAttemptNumber, setCurrentAttemptNumber] = useState<number>(1);
+  const [selectedReviewAttemptNumber, setSelectedReviewAttemptNumber] = useState<number | null>(
+    null,
+  );
   const [studentViewMode, setStudentViewMode] = useState<'score_only' | 'details'>('details');
   const [reviewFilter, setReviewFilter] = useState<'all' | 'correct' | 'wrong'>('all');
   const [studentShowAnswerKey, setStudentShowAnswerKey] = useState(true);
@@ -153,6 +202,12 @@ export function StudentExamView({
   const [solutionVideoQrUrl, setSolutionVideoQrUrl] = useState('');
   const [copiedVideoLink, setCopiedVideoLink] = useState(false);
   const fallbackShuffleSeedRef = useRef<string>(Math.random().toString(36).slice(2, 10));
+  const reviewSectionRef = useRef<HTMLDivElement>(null);
+  const takingQuestionRefs = useRef<Record<number, HTMLDivElement | null>>({});
+  const timeAlertedRef = useRef<{ fiveMin: boolean; oneMin: boolean }>({
+    fiveMin: false,
+    oneMin: false,
+  });
 
   const answersRef = useRef<string[]>([]);
   answersRef.current = answers;
@@ -181,6 +236,14 @@ export function StudentExamView({
       stopCelebrationSound();
     };
   }, []);
+
+  // Report active exam-taking stage so App shell can cleanly engage distraction-free Focus Mode
+  useEffect(() => {
+    onTakingStageChange?.(stage === 'taking');
+    return () => {
+      onTakingStageChange?.(false);
+    };
+  }, [stage, onTakingStageChange]);
 
   const activeExam = mode === 'portable' ? portableExam : onlineExam;
   const safeSolutionVideoUrl = useMemo(
@@ -215,23 +278,36 @@ export function StudentExamView({
   );
   const pendingBackupKey = activeExam ? `math_exam_pending_sub_${activeExam.code}` : '';
 
+  const activeAttemptSeedNumber =
+    stage === 'taking'
+      ? currentAttemptNumber
+      : selectedReviewAttemptNumber ?? submittedRecord?.attemptCount ?? 1;
+
   const studentShuffleSeed = useMemo(() => {
     if (!activeExam) return '';
+    const attemptSuffix = activeAttemptSeedNumber > 1 ? `::a${activeAttemptSeedNumber}` : '';
     const nonceSuffix = isOwnerPreview && previewShuffleNonce > 0 ? `::p${previewShuffleNonce}` : '';
     if (activeStudentUid) {
-      return `${activeExam.code}::${activeStudentUid}${nonceSuffix}`;
+      return `${activeExam.code}::${activeStudentUid}${attemptSuffix}${nonceSuffix}`;
     }
     const seedStorageKey = `math_exam_shuffle_seed_${mode}_${activeExam.code}`;
     try {
       const existing = localStorage.getItem(seedStorageKey);
-      if (existing) return `${activeExam.code}::${existing}${nonceSuffix}`;
+      if (existing) return `${activeExam.code}::${existing}${attemptSuffix}${nonceSuffix}`;
       const generated = fallbackShuffleSeedRef.current;
       localStorage.setItem(seedStorageKey, generated);
-      return `${activeExam.code}::${generated}${nonceSuffix}`;
+      return `${activeExam.code}::${generated}${attemptSuffix}${nonceSuffix}`;
     } catch {
-      return `${activeExam.code}::${fallbackShuffleSeedRef.current}${nonceSuffix}`;
+      return `${activeExam.code}::${fallbackShuffleSeedRef.current}${attemptSuffix}${nonceSuffix}`;
     }
-  }, [activeExam?.code, activeStudentUid, isOwnerPreview, mode, previewShuffleNonce]);
+  }, [
+    activeExam?.code,
+    activeStudentUid,
+    activeAttemptSeedNumber,
+    isOwnerPreview,
+    mode,
+    previewShuffleNonce,
+  ]);
 
   const shuffledView = useMemo(() => {
     if (!activeExam) {
@@ -254,6 +330,8 @@ export function StudentExamView({
       recordAnswers: string[],
       ownerPreviewFlag: boolean,
       celebrateScoreOnSuccess?: number | null,
+      scoreHint?: number | null,
+      maxAttemptsLimit?: number,
     ) => {
       if (syncingRef.current) return;
       if (mode !== 'online' || (!user && !classroomSession)) return;
@@ -266,6 +344,15 @@ export function StudentExamView({
               studentName: recordName,
               studentClass: recordClass,
               answers: recordAnswers,
+              attempts: [
+                {
+                  attemptNumber: 1,
+                  answers: recordAnswers,
+                  submittedAtMs: Date.now(),
+                  ...(typeof scoreHint === 'number' ? { score: scoreHint } : {}),
+                },
+              ],
+              attemptCount: 1,
               syncedToTeacher: false,
               syncStatus: 'syncing',
             },
@@ -274,13 +361,17 @@ export function StudentExamView({
       let lastErr: unknown = null;
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          await submitExamAnswers(
+          const savedRec = await submitExamAnswers(
             targetExamCode,
             recordName,
             recordClass,
             recordAnswers,
             ownerPreviewFlag,
             classroomSession,
+            {
+              scoreHint,
+              maxAttempts: maxAttemptsLimit,
+            },
           );
           const elapsedMs = Math.max(1, Math.round(performance.now() - startedAt));
           try {
@@ -288,10 +379,15 @@ export function StudentExamView({
           } catch {
             // ignore storage errors
           }
+          const syncedAttempts = getSubmissionAttempts(savedRec);
+          const syncedCount = getSubmissionAttemptCount(savedRec);
           setSubmittedRecord((prev) =>
             prev
               ? {
                   ...prev,
+                  answers: savedRec.answers,
+                  attempts: syncedAttempts,
+                  attemptCount: syncedCount,
                   syncedToTeacher: true,
                   syncStatus: 'synced',
                   syncError: undefined,
@@ -299,6 +395,7 @@ export function StudentExamView({
                 }
               : prev,
           );
+          setSelectedReviewAttemptNumber(syncedCount);
           if (celebrateScoreOnSuccess !== undefined) {
             triggerCelebration(celebrateScoreOnSuccess);
           }
@@ -309,6 +406,7 @@ export function StudentExamView({
           const msg = err instanceof Error ? err.message.toLowerCase() : '';
           const isDuplicateOrPermission =
             msg.includes('đã nộp bài thi này') ||
+            msg.includes('hết') ||
             msg.includes('permission') ||
             msg.includes('insufficient');
           if (isDuplicateOrPermission || attempt === 1) {
@@ -391,6 +489,10 @@ export function StudentExamView({
     let cancelled = false;
     setConfirmSubmit(false);
     setSubmittedRecord(null);
+    setFlaggedMap({});
+    setActiveQuestionIndex(0);
+    setCurrentAttemptNumber(1);
+    setSelectedReviewAttemptNumber(null);
     setReviewFilter('all');
     setStudentViewMode('details');
     setCelebrationKey(0);
@@ -409,13 +511,28 @@ export function StudentExamView({
         if (savedDone) {
           const parsed = JSON.parse(savedDone);
           if (parsed && Array.isArray(parsed.answers)) {
+            const parsedAttempts: SubmissionAttempt[] =
+              Array.isArray(parsed.attempts) && parsed.attempts.length > 0
+                ? parsed.attempts
+                : [
+                    {
+                      attemptNumber: 1,
+                      answers: parsed.answers,
+                      submittedAtMs: Number(parsed.submittedAtMs) || Date.now(),
+                    },
+                  ];
+            const cnt = Number(parsed.attemptCount) || parsedAttempts.length;
             setSubmittedRecord({
               studentName: String(parsed.studentName || 'Học sinh'),
               studentClass: String(parsed.studentClass || ''),
               answers: parsed.answers,
+              attempts: parsedAttempts,
+              attemptCount: cnt,
               syncedToTeacher: false,
               syncStatus: 'idle',
             });
+            setCurrentAttemptNumber(cnt);
+            setSelectedReviewAttemptNumber(cnt);
             setStage('submitted');
             return;
           }
@@ -440,7 +557,7 @@ export function StudentExamView({
     // Fetch exam (bypass cache so lock/unlock updates apply immediately) and prior submission in parallel!
     const examPromise = fetchPublishedExam(cleanCode, { forceFresh: true });
     const subPromise = initialUid
-      ? fetchMySubmission(cleanCode, initialUid).catch(() => null)
+      ? fetchMySubmission(cleanCode, initialUid, { forceFresh: true }).catch(() => null)
       : Promise.resolve<SubmissionRecord | null>(null);
 
     Promise.all([examPromise, subPromise])
@@ -456,13 +573,19 @@ export function StudentExamView({
         setAnswers(exam.qs.map(() => ''));
 
         if (prevSub && exam.ownerId !== user?.uid) {
+          const prevAttempts = getSubmissionAttempts(prevSub);
+          const prevCount = getSubmissionAttemptCount(prevSub);
           setSubmittedRecord({
             studentName: prevSub.studentName,
             studentClass: prevSub.studentClass,
             answers: prevSub.answers,
+            attempts: prevAttempts,
+            attemptCount: prevCount,
             syncedToTeacher: true,
             syncStatus: 'synced',
           });
+          setCurrentAttemptNumber(prevCount);
+          setSelectedReviewAttemptNumber(prevCount);
           setStage('submitted');
           return;
         }
@@ -493,12 +616,19 @@ export function StudentExamView({
       submittedRef.current.syncStatus !== 'syncing'
     ) {
       const rec = submittedRef.current;
+      const scoreHint =
+        onlineExam.ans && onlineExam.ans.length > 0
+          ? calculateExamScore(onlineExam.qs, onlineExam.ans, rec.answers)
+          : null;
       void syncSubmissionToCloud(
         onlineExam.code,
         rec.studentName || classroomSession?.member.fullName || user?.displayName || 'Học sinh',
         rec.studentClass || classroomSession?.classroom.grade || classroomSession?.classroom.name || '',
         rec.answers,
         ownerPreview,
+        undefined,
+        scoreHint,
+        onlineExam.maxAttempts,
       );
       return;
     }
@@ -506,16 +636,22 @@ export function StudentExamView({
     if (stageRef.current !== 'entry' || ownerPreview) return;
 
     let cancelled = false;
-    fetchMySubmission(onlineExam.code, activeStudentUid)
+    fetchMySubmission(onlineExam.code, activeStudentUid, { forceFresh: true })
       .then((prev) => {
         if (cancelled || !prev || stageRef.current !== 'entry') return;
+        const prevAttempts = getSubmissionAttempts(prev);
+        const prevCount = getSubmissionAttemptCount(prev);
         setSubmittedRecord({
           studentName: prev.studentName,
           studentClass: prev.studentClass,
           answers: prev.answers,
+          attempts: prevAttempts,
+          attemptCount: prevCount,
           syncedToTeacher: true,
           syncStatus: 'synced',
         });
+        setCurrentAttemptNumber(prevCount);
+        setSelectedReviewAttemptNumber(prevCount);
         setStage('submitted');
       })
       .catch(() => {
@@ -551,10 +687,40 @@ export function StudentExamView({
       // ignore storage restrictions
     }
 
+    // Compute visible score (only if allowed to be revealed, so sound never spoils a hidden score)
+    const submitOpts = resolveExamResultOptions(activeExam, {
+      defaultRequireLogin: mode === 'online',
+    });
+    const isLoggedInNow = mode === 'portable' || Boolean(user || classroomSession);
+    const canRevealScoreNow =
+      submitOpts.showScore &&
+      Boolean(activeExam.ans && activeExam.ans.length > 0) &&
+      !(mode === 'online' && submitOpts.requireLoginForResults && !isLoggedInNow);
+    const computedScore =
+      activeExam.ans && activeExam.ans.length > 0
+        ? calculateExamScore(activeExam.qs, activeExam.ans, canonicalAns)
+        : null;
+    const revealedScore = canRevealScoreNow ? computedScore : null;
+
+    const prevAttempts = submittedRef.current?.attempts || [];
+    const nextAttemptCount = Math.min(
+      FIELD_LIMITS.MAX_ATTEMPTS_MAX,
+      (submittedRef.current?.attemptCount || prevAttempts.length) + 1,
+    );
+    const newAttemptEntry: SubmissionAttempt = {
+      attemptNumber: nextAttemptCount,
+      answers: canonicalAns,
+      submittedAtMs: Date.now(),
+      ...(computedScore !== null ? { score: computedScore } : {}),
+    };
+    const nextAttempts = [...prevAttempts, newAttemptEntry].slice(-FIELD_LIMITS.MAX_ATTEMPTS_MAX);
+
     const record = {
       studentName: resolvedName,
       studentClass: resolvedClass,
       answers: canonicalAns,
+      attempts: nextAttempts,
+      attemptCount: nextAttemptCount,
       syncedToTeacher: false,
       syncStatus: (canSyncNow ? 'syncing' : 'idle') as 'idle' | 'syncing' | 'synced' | 'error',
     };
@@ -569,6 +735,8 @@ export function StudentExamView({
             studentName: resolvedName,
             studentClass: resolvedClass,
             answers: canonicalAns,
+            attempts: nextAttempts,
+            attemptCount: nextAttemptCount,
             savedAt: Date.now(),
           }),
         );
@@ -584,21 +752,9 @@ export function StudentExamView({
       }
     }
 
-    // Compute visible score (only if allowed to be revealed, so sound never spoils a hidden score)
-    const submitOpts = resolveExamResultOptions(activeExam, {
-      defaultRequireLogin: mode === 'online',
-    });
-    const isLoggedInNow = mode === 'portable' || Boolean(user || classroomSession);
-    const canRevealScoreNow =
-      submitOpts.showScore &&
-      Boolean(activeExam.ans && activeExam.ans.length > 0) &&
-      !(mode === 'online' && submitOpts.requireLoginForResults && !isLoggedInNow);
-    const revealedScore = canRevealScoreNow
-      ? calculateExamScore(activeExam.qs, activeExam.ans, canonicalAns)
-      : null;
-
     // Show score & review instantaneously (<10ms) with celebratory fireworks + sound while saving to Firestore in parallel!
     setSubmittedRecord(record);
+    setSelectedReviewAttemptNumber(nextAttemptCount);
     setStage('submitted');
     setSubmitting(false);
     triggerCelebration(revealedScore);
@@ -614,22 +770,102 @@ export function StudentExamView({
         resolvedClass,
         canonicalAns,
         isOwnerPreview,
+        undefined,
+        computedScore,
+        activeExam.maxAttempts,
       );
     }
   };
 
-  // Countdown timer when taking exam (disabled when minutes === 0: untimed / free mode)
+  const handleStartRetake = async () => {
+    if (!activeExam) return;
+    const prevCount = submittedRecord?.attemptCount || submittedRecord?.attempts.length || 0;
+    const allowedMax = normalizeMaxAttempts(activeExam.maxAttempts);
+
+    if (mode === 'online' && onlineExam && !isOwnerPreview) {
+      try {
+        const fresh = await fetchPublishedExam(onlineExam.code, { forceFresh: true });
+        if (fresh) {
+          setOnlineExam(fresh);
+          if (fresh.locked) {
+            onNotify('Link làm bài đã bị giáo viên khóa, không thể làm lại.');
+            return;
+          }
+          const freshMax = normalizeMaxAttempts(fresh.maxAttempts);
+          if (freshMax > 0 && prevCount >= freshMax) {
+            onNotify(`Em đã sử dụng hết ${freshMax} lượt làm bài cho đề thi này.`);
+            return;
+          }
+        }
+      } catch {
+        // fallback to cached state
+      }
+      if (onlineExam.locked) {
+        onNotify('Link làm bài hiện đang khóa.');
+        return;
+      }
+    }
+
+    if (!isOwnerPreview && allowedMax > 0 && prevCount >= allowedMax) {
+      onNotify(`Em đã sử dụng hết ${allowedMax} lượt làm bài cho đề thi này.`);
+      return;
+    }
+    if (!isOwnerPreview && prevCount >= FIELD_LIMITS.MAX_ATTEMPTS_MAX) {
+      onNotify(`Đã đạt giới hạn tối đa ${FIELD_LIMITS.MAX_ATTEMPTS_MAX} lượt làm bài.`);
+      return;
+    }
+
+    try {
+      if (storageKey) localStorage.removeItem(storageKey);
+    } catch {
+      // ignore storage errors
+    }
+
+    const nextAttemptNum = Math.min(FIELD_LIMITS.MAX_ATTEMPTS_MAX, prevCount + 1);
+    setCurrentAttemptNumber(nextAttemptNum);
+    setAnswers(activeExam.qs.map(() => ''));
+    setFlaggedMap({});
+    setActiveQuestionIndex(0);
+    setConfirmSubmit(false);
+    setReviewFilter('all');
+    setStudentViewMode('details');
+    setCelebrationKey(0);
+    stopCelebrationSound();
+    unlockCelebrationAudio();
+
+    if (studentName.trim() || submittedRecord?.studentName) {
+      if (!studentName.trim() && submittedRecord?.studentName) {
+        setStudentName(submittedRecord.studentName);
+      }
+      if (!studentClass.trim() && submittedRecord?.studentClass) {
+        setStudentClass(submittedRecord.studentClass);
+      }
+      setStage('taking');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+      setStage('entry');
+    }
+  };
+
+  // Countdown timer (or elapsed stopwatch in untimed free mode) when taking exam
   useEffect(() => {
     if (stage !== 'taking' || !activeExam) return;
     const durationMins = normalizeExamMinutes(activeExam.minutes);
+    timeAlertedRef.current = { fiveMin: false, oneMin: false };
+
     if (durationMins === 0) {
       setSecondsLeft(0);
+      setElapsedSeconds(0);
       try {
         if (storageKey) localStorage.removeItem(storageKey);
       } catch {
         // ignore
       }
-      return;
+      const startedAt = Date.now();
+      const iv = setInterval(() => {
+        setElapsedSeconds(Math.max(0, Math.floor((Date.now() - startedAt) / 1000)));
+      }, 1000);
+      return () => clearInterval(iv);
     }
 
     let endAt = Date.now() + durationMins * 60000;
@@ -644,9 +880,20 @@ export function StudentExamView({
       // ignore
     }
 
+    const totalSecs = durationMins * 60;
     const tick = () => {
       const s = Math.max(0, Math.round((endAt - Date.now()) / 1000));
       setSecondsLeft(s);
+      setElapsedSeconds(Math.max(0, totalSecs - s));
+
+      if (durationMins >= 10 && s <= 300 && s > 60 && !timeAlertedRef.current.fiveMin) {
+        timeAlertedRef.current.fiveMin = true;
+        onNotify('Còn 5 phút làm bài. Em hãy rà soát lại các câu chưa trả lời.');
+      }
+      if (durationMins >= 2 && s <= 60 && s > 0 && !timeAlertedRef.current.oneMin) {
+        timeAlertedRef.current.oneMin = true;
+        onNotify('Chỉ còn 1 phút! Hệ thống sẽ tự động nộp bài khi hết giờ.');
+      }
       if (s === 0) {
         clearInterval(iv);
         finishExam(true);
@@ -655,7 +902,35 @@ export function StudentExamView({
     const iv = setInterval(tick, 1000);
     tick();
     return () => clearInterval(iv);
-  }, [stage, activeExam?.code, activeExam?.minutes]);
+  }, [stage, activeExam?.code, activeExam?.minutes, currentAttemptNumber]);
+
+  // Keyboard arrow navigation when student is in Single-Question Focus Mode
+  useEffect(() => {
+    if (stage !== 'taking' || effectivePrefs.examLayout !== 'single' || shuffledView.qs.length === 0) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        setActiveQuestionIndex((prev) => Math.max(0, prev - 1));
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        setActiveQuestionIndex((prev) => Math.min(shuffledView.qs.length - 1, prev + 1));
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [stage, effectivePrefs.examLayout, shuffledView.qs.length]);
 
   const answeredCount = useMemo(
     () =>
@@ -808,6 +1083,7 @@ export function StudentExamView({
                 ? `Thời gian ${normalizeExamMinutes(activeExam.minutes)} phút`
                 : formatExamMinutes(0, true),
               `${activeExam.qs.length} câu hỏi`,
+              formatMaxAttempts(activeExam.maxAttempts, true),
             ]
               .filter(Boolean)
               .join(' · ')}
@@ -909,7 +1185,7 @@ export function StudentExamView({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <button
             type="button"
             onClick={() => {
@@ -926,144 +1202,508 @@ export function StudentExamView({
                 return;
               }
               unlockCelebrationAudio();
+              setActiveQuestionIndex(0);
+              setFlaggedMap({});
               setStage('taking');
             }}
-            className="px-6 py-2.5 rounded-lg bg-[#14503c] text-white text-sm font-semibold hover:bg-[#0f3f2f] transition-colors cursor-pointer"
+            className="px-6 py-2.5 rounded-lg bg-[var(--board)] text-white text-sm font-semibold hover:bg-[var(--board-hover)] transition-colors cursor-pointer whitespace-nowrap"
           >
             {needsLoginToSubmit && activeExam.show
               ? 'Làm thử tại máy (không gửi điểm)'
               : 'Bắt đầu làm bài'}
           </button>
+
+          {onOpenAppearance && (
+            <button
+              type="button"
+              onClick={onOpenAppearance}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg border border-[var(--card-border)] text-xs sm:text-sm font-semibold text-[var(--ink)] hover:border-[var(--accent)] hover:text-[var(--accent)] transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <SlidersHorizontal className="w-4 h-4" />
+              <span>Tùy chỉnh giao diện làm bài</span>
+            </button>
+          )}
         </div>
       </div>
     );
   }
 
   if (stage === 'taking') {
-    const isUntimed = normalizeExamMinutes(activeExam.minutes) === 0;
-    const mins = Math.floor(secondsLeft / 60);
-    const secs = String(secondsLeft % 60).padStart(2, '0');
-    const isUrgent = !isUntimed && secondsLeft <= 120;
+    const durationMins = normalizeExamMinutes(activeExam.minutes);
+    const totalQs = shuffledView.qs.length;
+    const answeredFlags = shuffledView.qs.map((_, idx) => isAnswerFilled(answers[idx]));
+    const flaggedFlags = shuffledView.qs.map((_, idx) => Boolean(flaggedMap[idx]));
+    const flaggedCount = flaggedFlags.filter(Boolean).length;
+    const safeActiveIdx = Math.min(Math.max(0, activeQuestionIndex), Math.max(0, totalQs - 1));
+    const isSingleLayout = effectivePrefs.examLayout === 'single';
+    const hasMcQuestions = shuffledView.qs.some((q) => q.type === 'mc');
+    const currentFontIndex = Math.max(0, EXAM_FONT_ORDER.indexOf(effectivePrefs.examFontSize));
+
+    const toggleFlagQuestion = (qIdx: number) => {
+      setFlaggedMap((prev) => ({ ...prev, [qIdx]: !prev[qIdx] }));
+    };
+
+    const handleJumpToTakingQuestion = (qIdx: number) => {
+      if (isSingleLayout) {
+        setActiveQuestionIndex(Math.min(Math.max(0, qIdx), Math.max(0, totalQs - 1)));
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+      takingQuestionRefs.current[qIdx]?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+      });
+    };
+
+    const handleNextUnanswered = () => {
+      if (totalQs === 0) return;
+      for (let offset = 1; offset <= totalQs; offset++) {
+        const candidate = (safeActiveIdx + offset) % totalQs;
+        if (!answeredFlags[candidate]) {
+          setActiveQuestionIndex(candidate);
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+          return;
+        }
+      }
+      onNotify('Em đã trả lời tất cả các câu hỏi trong đề!');
+    };
+
+    const handleStepFontSize = (delta: -1 | 1) => {
+      if (!onUpdateUiPrefs) return;
+      const nextIdx = Math.min(EXAM_FONT_ORDER.length - 1, Math.max(0, currentFontIndex + delta));
+      onUpdateUiPrefs({ examFontSize: EXAM_FONT_ORDER[nextIdx] });
+    };
+
+    const handleSubmitAction = () => {
+      unlockCelebrationAudio();
+      if (confirmSubmit) {
+        finishExam(false);
+      } else {
+        setConfirmSubmit(true);
+      }
+    };
+
+    const sharedTimerProps = {
+      totalMinutes: durationMins,
+      secondsLeft,
+      elapsedSeconds,
+      answeredCount,
+      totalQuestions: totalQs,
+      examName: activeExam.name,
+      attemptNumber: currentAttemptNumber,
+      variantCode: shuffledView.plan.isShuffled ? shuffledView.plan.variantCode : undefined,
+      timerStyle: effectivePrefs.timerStyle,
+      onOpenAppearance,
+    };
+
+    // Build section grouping (used in both All-questions and Single-question context headers)
+    const sections: Array<{
+      type: 'mc' | 'tf' | 'sa' | 'tl';
+      roman: string;
+      items: Array<{ q: (typeof shuffledView.qs)[number]; idx: number }>;
+    }> = [];
+    for (const type of ['mc', 'tf', 'sa', 'tl'] as const) {
+      const items = shuffledView.qs
+        .map((q, idx) => ({ q, idx }))
+        .filter((entry) => entry.q.type === type);
+      if (items.length > 0) {
+        sections.push({
+          type,
+          roman: ROMAN_NUMERALS[sections.length] || String(sections.length + 1),
+          items,
+        });
+      }
+    }
+
+    const activeQuestion = shuffledView.qs[safeActiveIdx];
+    const activeSection = activeQuestion
+      ? sections.find((s) => s.type === activeQuestion.type)
+      : undefined;
 
     return (
-      <div className="max-w-4xl mx-auto space-y-5">
-        {/* Compact sticky bar obeying 15% mobile sticky height cap */}
-        <div className="sticky top-0 z-20 bg-[#f3f6f4]/95 dark:bg-[#101714]/95 backdrop-blur-xs border-b border-[#cdd9d2] dark:border-[#34463d] py-3 flex items-center justify-between gap-4">
-          <div className="min-w-0">
-            <h2 className="text-sm sm:text-base font-bold truncate">{activeExam.name}</h2>
-            <p className="text-xs text-[#546960] dark:text-[#98aea3] tabular-nums">
-              Đã làm {answeredCount}/{shuffledView.qs.length} câu
-              {shuffledView.plan.isShuffled ? ` · Mã đề ${shuffledView.plan.variantCode}` : ''}
-            </p>
-          </div>
-          <div
-            className={`inline-flex items-center gap-1.5 font-mono text-sm sm:text-base font-bold tabular-nums shrink-0 ${
-              isUrgent
-                ? 'text-[#b42318] dark:text-[#fda29b]'
-                : 'text-[#14503c] dark:text-[#8fd3b6]'
-            }`}
-          >
-            <Clock className="w-4 h-4" />
-            <span>{isUntimed ? 'Làm tự do' : `${mins}:${secs}`}</span>
-          </div>
+      <div className="space-y-5">
+        {/* Mobile & Tablet compact sticky countdown header (<= 15% mobile height cap) */}
+        <div className="lg:hidden">
+          <StickyExamCountdownBar {...sharedTimerProps} />
         </div>
 
-        <div className="space-y-6">
-          {(() => {
-            const sections: Array<{
-              type: 'mc' | 'tf' | 'sa' | 'tl';
-              roman: string;
-              items: Array<{ q: (typeof shuffledView.qs)[number]; idx: number }>;
-            }> = [];
-            for (const type of ['mc', 'tf', 'sa', 'tl'] as const) {
-              const items = shuffledView.qs
-                .map((q, idx) => ({ q, idx }))
-                .filter((entry) => entry.q.type === type);
-              if (items.length > 0) {
-                sections.push({
-                  type,
-                  roman: ROMAN_NUMERALS[sections.length] || String(sections.length + 1),
-                  items,
-                });
-              }
-            }
+        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_288px] gap-6 items-start">
+          {/* Main Question Column */}
+          <div className="min-w-0 space-y-4">
+            {/* Desktop Exam Title Strip */}
+            <div className="hidden lg:flex items-center justify-between gap-4 bg-[var(--card-bg)] border border-[var(--card-border)] rounded-xl px-5 py-3.5">
+              <div className="min-w-0">
+                <h2 className="text-base font-bold text-[var(--ink)] truncate">
+                  {activeExam.name}
+                </h2>
+                <p className="text-xs text-[var(--muted)] mt-0.5 tabular-nums">
+                  {[
+                    studentName.trim() ? `Thí sinh: ${studentName.trim()}` : '',
+                    studentClass.trim() ? `Lớp ${studentClass.trim()}` : '',
+                    currentAttemptNumber > 1 ? `Lần làm thứ ${currentAttemptNumber}` : '',
+                    shuffledView.plan.isShuffled ? `Mã đề ${shuffledView.plan.variantCode}` : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </p>
+              </div>
+              <div className="flex items-center gap-3 shrink-0 tabular-nums">
+                {flaggedCount > 0 && (
+                  <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#b45309] dark:text-[#fcd34d] whitespace-nowrap">
+                    <Flag className="w-3.5 h-3.5 fill-current" />
+                    <span>{flaggedCount} đánh dấu</span>
+                  </span>
+                )}
+                <span className="text-xs font-semibold text-[var(--accent)] whitespace-nowrap">
+                  Đã làm {answeredCount}/{totalQs} câu
+                </span>
+              </div>
+            </div>
 
-            return sections.map((sec) => {
-              const meta = SECTION_META[sec.type];
-              const doneInSec = sec.items.filter((it) => isAnswerFilled(answers[it.idx])).length;
-              const firstNum = sec.items[0].idx + 1;
-              const lastNum = sec.items[sec.items.length - 1].idx + 1;
-              const rangeLabel =
-                firstNum === lastNum ? `Câu ${firstNum}` : `Câu ${firstNum} – ${lastNum}`;
-
-              return (
-                <section key={sec.type} className="space-y-3.5">
-                  <div className="bg-[#edf6f1] dark:bg-[#142b22] border-l-4 border-[#14503c] dark:border-[#8fd3b6] rounded-r-xl px-4 py-3 flex flex-wrap items-baseline justify-between gap-2">
-                    <div className="space-y-0.5">
-                      <h3 className="text-sm sm:text-base font-bold text-[#14503c] dark:text-[#8fd3b6]">
-                        PHẦN {sec.roman}. {meta.title}
-                      </h3>
-                      <p className="text-xs text-[#4a5d54] dark:text-[#98aea3]">{meta.hint}</p>
+            {/* Quick In-Exam Display Preferences Bar */}
+            {(onUpdateUiPrefs || onOpenAppearance) && (
+              <div className="bg-[var(--card-bg)] border border-[var(--card-border)] rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {onUpdateUiPrefs && (
+                    <div
+                      className="inline-flex items-center rounded-lg border border-[var(--card-border)] p-0.5 bg-[var(--canvas-bg)]"
+                      role="group"
+                      aria-label="Chế độ xem đề"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onUpdateUiPrefs({ examLayout: 'all' })}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                          !isSingleLayout
+                            ? 'bg-[var(--board)] text-white'
+                            : 'text-[var(--muted)] hover:text-[var(--ink)]'
+                        }`}
+                      >
+                        <LayoutList className="w-3.5 h-3.5" />
+                        <span>Toàn bộ</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onUpdateUiPrefs({ examLayout: 'single' })}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                          isSingleLayout
+                            ? 'bg-[var(--board)] text-white'
+                            : 'text-[var(--muted)] hover:text-[var(--ink)]'
+                        }`}
+                      >
+                        <Maximize2 className="w-3.5 h-3.5" />
+                        <span>Từng câu</span>
+                      </button>
                     </div>
-                    <span className="text-xs font-semibold text-[#14503c] dark:text-[#8fd3b6] tabular-nums shrink-0">
-                      {rangeLabel} · Đã làm {doneInSec}/{sec.items.length}
+                  )}
+
+                  {onUpdateUiPrefs && (
+                    <div
+                      className="inline-flex items-center rounded-lg border border-[var(--card-border)] bg-[var(--canvas-bg)]"
+                      role="group"
+                      aria-label="Cỡ chữ đề thi"
+                    >
+                      <button
+                        type="button"
+                        disabled={currentFontIndex === 0}
+                        onClick={() => handleStepFontSize(-1)}
+                        title="Giảm cỡ chữ đề thi"
+                        className="px-2 py-1 text-xs font-bold text-[var(--ink)] hover:text-[var(--accent)] disabled:opacity-40 cursor-pointer"
+                      >
+                        A-
+                      </button>
+                      <span className="px-1.5 text-[11px] font-semibold text-[var(--muted)] border-x border-[var(--card-border)] select-none whitespace-nowrap">
+                        {EXAM_FONT_SHORT_LABELS[effectivePrefs.examFontSize]}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={currentFontIndex === EXAM_FONT_ORDER.length - 1}
+                        onClick={() => handleStepFontSize(1)}
+                        title="Tăng cỡ chữ đề thi"
+                        className="px-2 py-1 text-xs font-bold text-[var(--ink)] hover:text-[var(--accent)] disabled:opacity-40 cursor-pointer"
+                      >
+                        A+
+                      </button>
+                    </div>
+                  )}
+
+                  {onUpdateUiPrefs && hasMcQuestions && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateUiPrefs({ mcColumns: effectivePrefs.mcColumns === 2 ? 1 : 2 })
+                      }
+                      title="Đổi bố cục đáp án A, B, C, D giữa 1 cột và 2 cột"
+                      className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[var(--card-border)] bg-[var(--canvas-bg)] text-xs font-semibold text-[var(--muted)] hover:border-[var(--accent)] hover:text-[var(--accent)] transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      {effectivePrefs.mcColumns === 2 ? (
+                        <Columns2 className="w-3.5 h-3.5" />
+                      ) : (
+                        <Rows2 className="w-3.5 h-3.5" />
+                      )}
+                      <span>{effectivePrefs.mcColumns === 2 ? '2 cột' : '1 cột'}</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  {onUpdateUiPrefs && (
+                    <button
+                      type="button"
+                      onClick={() => onUpdateUiPrefs({ focusMode: !effectivePrefs.focusMode })}
+                      title={
+                        effectivePrefs.focusMode
+                          ? 'Hiện lại thanh đầu trang và chân trang'
+                          : 'Ẩn thanh đầu trang để tập trung làm bài tối đa'
+                      }
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                        effectivePrefs.focusMode
+                          ? 'border-[var(--accent)] bg-[var(--accent-soft)] dark:bg-[var(--accent-soft-dark)] text-[var(--accent)]'
+                          : 'border-[var(--card-border)] text-[var(--muted)] hover:border-[var(--accent)] hover:text-[var(--accent)]'
+                      }`}
+                    >
+                      {effectivePrefs.focusMode ? (
+                        <Minimize2 className="w-3.5 h-3.5" />
+                      ) : (
+                        <Maximize2 className="w-3.5 h-3.5" />
+                      )}
+                      <span>{effectivePrefs.focusMode ? 'Thoát tập trung' : 'Tập trung'}</span>
+                    </button>
+                  )}
+
+                  {onOpenAppearance && (
+                    <button
+                      type="button"
+                      onClick={onOpenAppearance}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[var(--card-border)] text-xs font-semibold text-[var(--ink)] hover:border-[var(--accent)] hover:text-[var(--accent)] transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <SlidersHorizontal className="w-3.5 h-3.5" />
+                      <span>Giao diện</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Mobile & Tablet Visual Dial Overview Card (scrolls naturally above Phần I) */}
+            <div className="lg:hidden">
+              <LargeVisualCountdownCard
+                {...sharedTimerProps}
+                answeredFlags={answeredFlags}
+                flaggedQuestions={flaggedFlags}
+                activeQuestionIndex={isSingleLayout ? safeActiveIdx : null}
+                compact={true}
+              />
+            </div>
+
+            {isSingleLayout && activeQuestion ? (
+              <div className="space-y-4">
+                {activeSection && (
+                  <div className="bg-[var(--accent-soft)] dark:bg-[var(--accent-soft-dark)] border border-[var(--accent-soft-border)] dark:border-[var(--accent-soft-border-dark)] rounded-xl px-4 py-3 flex flex-wrap items-baseline justify-between gap-2">
+                    <div className="space-y-0.5">
+                      <h3 className="text-sm sm:text-base font-bold text-[var(--accent)]">
+                        PHẦN {activeSection.roman}. {SECTION_META[activeSection.type].title}
+                      </h3>
+                      <p className="text-xs text-[var(--muted)]">
+                        {SECTION_META[activeSection.type].hint}
+                      </p>
+                    </div>
+                    <span className="text-xs font-semibold text-[var(--accent)] tabular-nums shrink-0">
+                      Câu {safeActiveIdx + 1} / {totalQs}
                     </span>
                   </div>
+                )}
 
-                  <div className="space-y-4">
-                    {sec.items.map(({ q, idx }) => (
-                      <QuestionCard
-                        key={idx}
-                        question={q}
-                        index={idx}
-                        mode="take"
-                        studentAnswer={answers[idx] || ''}
-                        onChange={(val) => {
-                          setAnswers((prev) => {
-                            const next = [...prev];
-                            next[idx] = val;
-                            return next;
-                          });
-                        }}
-                      />
-                    ))}
+                <QuestionCard
+                  key={safeActiveIdx}
+                  question={activeQuestion}
+                  index={safeActiveIdx}
+                  mode="take"
+                  studentAnswer={answers[safeActiveIdx] || ''}
+                  examFontSize={effectivePrefs.examFontSize}
+                  mcColumns={effectivePrefs.mcColumns}
+                  flagged={Boolean(flaggedMap[safeActiveIdx])}
+                  onToggleFlag={() => toggleFlagQuestion(safeActiveIdx)}
+                  onChange={(val) => {
+                    setAnswers((prev) => {
+                      const next = [...prev];
+                      next[safeActiveIdx] = val;
+                      return next;
+                    });
+                  }}
+                />
+
+                {/* Single-question navigation footer */}
+                <div className="bg-[var(--card-bg)] border border-[var(--card-border)] rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-2.5">
+                  <button
+                    type="button"
+                    disabled={safeActiveIdx === 0}
+                    onClick={() => {
+                      setActiveQuestionIndex((prev) => Math.max(0, prev - 1));
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-[var(--card-border)] text-sm font-semibold text-[var(--ink)] hover:border-[var(--accent)] hover:text-[var(--accent)] disabled:opacity-40 transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                    <span>Câu trước</span>
+                  </button>
+
+                  {answeredCount < totalQs && (
+                    <button
+                      type="button"
+                      onClick={handleNextUnanswered}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold text-[var(--accent)] hover:bg-[var(--accent-soft)] dark:hover:bg-[var(--accent-soft-dark)] transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      <span>Câu chưa làm tiếp theo</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={safeActiveIdx >= totalQs - 1}
+                    onClick={() => {
+                      setActiveQuestionIndex((prev) => Math.min(totalQs - 1, prev + 1));
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--board)] hover:bg-[var(--board-hover)] text-white text-sm font-semibold disabled:opacity-40 transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <span>Câu tiếp theo</span>
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {/* Mobile quick question strip in Single-Question Mode */}
+                <div className="lg:hidden bg-[var(--card-bg)] border border-[var(--card-border)] rounded-xl p-3.5 space-y-2">
+                  <div className="flex items-center justify-between text-xs text-[var(--muted)] tabular-nums">
+                    <span className="font-semibold text-[var(--ink)]">Chuyển nhanh câu hỏi</span>
+                    <span>
+                      {answeredCount}/{totalQs} đã làm
+                      {flaggedCount > 0 ? ` · ${flaggedCount} đánh dấu` : ''}
+                    </span>
                   </div>
-                </section>
-              );
-            });
-          })()}
-        </div>
+                  <div className="grid grid-cols-7 sm:grid-cols-10 gap-1.5">
+                    {answeredFlags.map((done, qIdx) => {
+                      const isFlagged = Boolean(flaggedFlags[qIdx]);
+                      const isCurrent = qIdx === safeActiveIdx;
+                      return (
+                        <button
+                          key={qIdx}
+                          type="button"
+                          onClick={() => handleJumpToTakingQuestion(qIdx)}
+                          className={`relative h-8 rounded-md text-xs font-mono font-bold tabular-nums transition-colors cursor-pointer ${
+                            isFlagged
+                              ? 'bg-[#fef3c7] dark:bg-[#3a280a] text-[#b45309] dark:text-[#fcd34d] border border-[#d97706]'
+                              : done
+                                ? 'bg-[var(--board)] text-white'
+                                : 'bg-[var(--canvas-bg)] text-[var(--muted)] border border-[var(--card-border)]'
+                          } ${isCurrent ? 'ring-2 ring-[var(--chalk)] ring-offset-1 ring-offset-[var(--card-bg)]' : ''}`}
+                        >
+                          {qIdx + 1}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-6">
+                {sections.map((sec) => {
+                  const meta = SECTION_META[sec.type];
+                  const doneInSec = sec.items.filter((it) => isAnswerFilled(answers[it.idx])).length;
+                  const firstNum = sec.items[0].idx + 1;
+                  const lastNum = sec.items[sec.items.length - 1].idx + 1;
+                  const rangeLabel =
+                    firstNum === lastNum ? `Câu ${firstNum}` : `Câu ${firstNum} – ${lastNum}`;
 
-        <div className="pt-2 pb-8 flex flex-wrap items-center justify-between gap-4">
-          <span className="text-sm text-[#546960] dark:text-[#98aea3] tabular-nums">
-            Đã trả lời {answeredCount} / {activeExam.qs.length} câu hỏi
-          </span>
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={() => {
-              unlockCelebrationAudio();
-              if (confirmSubmit) {
-                finishExam(false);
-              } else {
-                setConfirmSubmit(true);
-              }
-            }}
-            className={`inline-flex items-center gap-2 px-6 py-3 rounded-lg text-sm font-semibold transition-colors ${
-              confirmSubmit
-                ? 'bg-[#f2c14e] text-[#17231e] hover:bg-[#e5b33d]'
-                : 'bg-[#14503c] text-white hover:bg-[#0f3f2f]'
-            }`}
-          >
-            <Send className="w-4 h-4" />
-            <span>
-              {submitting
-                ? 'Đang nộp bài...'
-                : confirmSubmit
-                  ? 'Bấm lần nữa để xác nhận nộp bài'
-                  : 'Nộp bài'}
-            </span>
-          </button>
+                  return (
+                    <section key={sec.type} className="space-y-3.5">
+                      <div className="bg-[var(--accent-soft)] dark:bg-[var(--accent-soft-dark)] border border-[var(--accent-soft-border)] dark:border-[var(--accent-soft-border-dark)] rounded-xl px-4 py-3 flex flex-wrap items-baseline justify-between gap-2">
+                        <div className="space-y-0.5">
+                          <h3 className="text-sm sm:text-base font-bold text-[var(--accent)]">
+                            PHẦN {sec.roman}. {meta.title}
+                          </h3>
+                          <p className="text-xs text-[var(--muted)]">{meta.hint}</p>
+                        </div>
+                        <span className="text-xs font-semibold text-[var(--accent)] tabular-nums shrink-0">
+                          {rangeLabel} · Đã làm {doneInSec}/{sec.items.length}
+                        </span>
+                      </div>
+
+                      <div className="space-y-4">
+                        {sec.items.map(({ q, idx }) => (
+                          <div
+                            key={idx}
+                            ref={(el) => {
+                              takingQuestionRefs.current[idx] = el;
+                            }}
+                            className="scroll-mt-24 lg:scroll-mt-6"
+                          >
+                            <QuestionCard
+                              question={q}
+                              index={idx}
+                              mode="take"
+                              studentAnswer={answers[idx] || ''}
+                              examFontSize={effectivePrefs.examFontSize}
+                              mcColumns={effectivePrefs.mcColumns}
+                              flagged={Boolean(flaggedMap[idx])}
+                              onToggleFlag={() => toggleFlagQuestion(idx)}
+                              onChange={(val) => {
+                                setAnswers((prev) => {
+                                  const next = [...prev];
+                                  next[idx] = val;
+                                  return next;
+                                });
+                              }}
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="pt-2 pb-8 flex flex-wrap items-center justify-between gap-4">
+              <span className="text-sm text-[var(--muted)] tabular-nums">
+                Đã trả lời {answeredCount} / {activeExam.qs.length} câu hỏi
+                {flaggedCount > 0 ? ` · ${flaggedCount} câu đánh dấu xem lại` : ''}
+              </span>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={handleSubmitAction}
+                className={`inline-flex items-center gap-2 px-6 py-3 rounded-lg text-sm font-semibold transition-colors cursor-pointer disabled:opacity-60 ${
+                  confirmSubmit
+                    ? 'bg-[var(--chalk)] text-[#17231e] hover:brightness-95'
+                    : 'bg-[var(--board)] text-white hover:bg-[var(--board-hover)]'
+                }`}
+              >
+                <Send className="w-4 h-4" />
+                <span>
+                  {submitting
+                    ? 'Đang nộp bài...'
+                    : confirmSubmit
+                      ? 'Bấm lần nữa để xác nhận nộp bài'
+                      : 'Nộp bài'}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {/* Desktop Persistent Visual Countdown & Question Navigator Sidebar */}
+          <aside className="hidden lg:block lg:sticky lg:top-4">
+            <LargeVisualCountdownCard
+              {...sharedTimerProps}
+              answeredFlags={answeredFlags}
+              flaggedQuestions={flaggedFlags}
+              activeQuestionIndex={isSingleLayout ? safeActiveIdx : null}
+              onJumpToQuestion={handleJumpToTakingQuestion}
+              onSubmitClick={handleSubmitAction}
+              confirmSubmit={confirmSubmit}
+              submitting={submitting}
+            />
+          </aside>
         </div>
       </div>
     );
@@ -1081,14 +1721,48 @@ export function StudentExamView({
   );
   const canViewResults = Boolean(anyResultAllowed && !blockedByLogin && submittedRecord);
 
+  const attemptHistory = submittedRecord?.attempts || [];
+  const totalAttemptCount = submittedRecord?.attemptCount || attemptHistory.length || 1;
+  const effectiveSelectedAttemptNumber = selectedReviewAttemptNumber ?? totalAttemptCount;
+  const reviewedAttempt =
+    attemptHistory.find((a) => a.attemptNumber === effectiveSelectedAttemptNumber) ||
+    attemptHistory[attemptHistory.length - 1] ||
+    null;
+  const reviewedCanonicalAnswers =
+    reviewedAttempt?.answers || submittedRecord?.answers || [];
+
   const displayedSubmittedAnswers = submittedRecord
-    ? mapCanonicalAnswersToShuffled(submittedRecord.answers, activeExam.qs, shuffledView.plan)
+    ? mapCanonicalAnswersToShuffled(reviewedCanonicalAnswers, activeExam.qs, shuffledView.plan)
     : [];
 
   const finalScore =
     canViewResults && resultOpts.showScore && submittedRecord
-      ? calculateExamScore(activeExam.qs, activeExam.ans, submittedRecord.answers)
+      ? calculateExamScore(activeExam.qs, activeExam.ans, reviewedCanonicalAnswers)
       : null;
+
+  const canonicalToDisplayNumber = new Map<number, number>();
+  shuffledView.plan.questionOrder.forEach((canonIdx, displayIdx) => {
+    canonicalToDisplayNumber.set(canonIdx, displayIdx + 1);
+  });
+
+  const performanceFeedback = analyzeStudentPerformance({
+    questions: activeExam.qs,
+    answerKey: activeExam.ans || [],
+    selectedAnswers: reviewedCanonicalAnswers,
+    attemptHistory,
+    selectedAttemptNumber: effectiveSelectedAttemptNumber,
+    canonicalToDisplayNumber,
+    showScore: canViewResults && resultOpts.showScore,
+    showCorrectWrong: canViewResults && resultOpts.showCorrectWrong,
+  });
+
+  const examMaxAttempts = normalizeMaxAttempts(activeExam.maxAttempts);
+  const isExamLocked = mode === 'online' && Boolean(onlineExam?.locked);
+  const canRetakeNow =
+    isOwnerPreview ||
+    (!isExamLocked &&
+      (examMaxAttempts === 0 || totalAttemptCount < examMaxAttempts) &&
+      totalAttemptCount < FIELD_LIMITS.MAX_ATTEMPTS_MAX);
 
   const questionSummaries =
     canViewResults && submittedRecord
@@ -1169,6 +1843,7 @@ export function StudentExamView({
                 submittedRecord?.studentName,
                 submittedRecord?.studentClass ? `Lớp ${submittedRecord.studentClass}` : '',
                 activeExam.name,
+                `Lần làm thứ ${effectiveSelectedAttemptNumber}${totalAttemptCount > 1 ? ` / ${totalAttemptCount}` : ''}`,
                 shuffledView.plan.isShuffled ? `Mã đề ${shuffledView.plan.variantCode}` : '',
               ]
                 .filter(Boolean)
@@ -1316,6 +1991,8 @@ export function StudentExamView({
                   submittedRecord.answers,
                   isOwnerPreview,
                   finalScore,
+                  finalScore,
+                  activeExam.maxAttempts,
                 );
               }}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#b42318] hover:bg-[#912018] text-white font-semibold transition-colors cursor-pointer whitespace-nowrap"
@@ -1327,11 +2004,25 @@ export function StudentExamView({
         )}
 
         <div className="pt-2 flex flex-wrap items-center gap-2.5">
+          {canRetakeNow && (
+            <button
+              type="button"
+              onClick={handleStartRetake}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#14503c] hover:bg-[#0f3f2f] text-white text-sm font-semibold transition-colors cursor-pointer"
+            >
+              <Repeat className="w-4 h-4" />
+              <span>
+                {isOwnerPreview
+                  ? `Làm thử lần ${totalAttemptCount + 1} (giáo viên)`
+                  : `Làm lại bài thi (Lần ${totalAttemptCount + 1})`}
+              </span>
+            </button>
+          )}
           {classroomSession && onBackToClassroom && (
             <button
               type="button"
               onClick={onBackToClassroom}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#14503c] hover:bg-[#0f3f2f] text-white text-sm font-semibold transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-sm font-semibold text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors cursor-pointer"
             >
               <ArrowLeft className="w-4 h-4" />
               <span>Quay lại lớp {classroomSession.classroom.code}</span>
@@ -1352,11 +2043,38 @@ export function StudentExamView({
               }}
               className="px-4 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-sm font-semibold hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors cursor-pointer"
             >
-              Làm thử lại (chế độ giáo viên)
+              Về màn hình vào thi
             </button>
           )}
         </div>
       </div>
+
+      {!blockedByLogin && submittedRecord && (
+        <StudentFeedbackPanel
+          feedback={performanceFeedback}
+          maxAttempts={examMaxAttempts}
+          attemptCount={totalAttemptCount}
+          canRetake={canRetakeNow}
+          isLocked={isExamLocked}
+          showScore={canViewResults && resultOpts.showScore}
+          onSelectAttempt={(num) => {
+            setSelectedReviewAttemptNumber(num);
+            setReviewFilter('all');
+          }}
+          onStartRetake={handleStartRetake}
+          onJumpToWrongQuestions={
+            canShowAnyDetails && resultOpts.showCorrectWrong
+              ? () => {
+                  setStudentViewMode('details');
+                  setReviewFilter('wrong');
+                  window.setTimeout(() => {
+                    reviewSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }, 50);
+                }
+              : undefined
+          }
+        />
+      )}
 
       {safeSolutionVideoUrl && !blockedByLogin && (
         <div className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-5 sm:p-6 flex flex-col sm:flex-row items-center justify-between gap-5">
@@ -1446,7 +2164,7 @@ export function StudentExamView({
       )}
 
       {canShowAnyDetails && submittedRecord && (
-        <div className="space-y-4">
+        <div ref={reviewSectionRef} className="space-y-4">
           {/* Student Post-Submission Display Options Toolbar */}
           <div className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-4 sm:p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1594,11 +2312,11 @@ export function StudentExamView({
                   <div className="space-y-6">
                     {grouped.map((sec) => (
                       <section key={sec.type} className="space-y-3.5">
-                        <div className="bg-[#edf6f1] dark:bg-[#142b22] border-l-4 border-[#14503c] dark:border-[#8fd3b6] rounded-r-xl px-4 py-2.5 flex flex-wrap items-baseline justify-between gap-2">
-                          <h4 className="text-sm font-bold text-[#14503c] dark:text-[#8fd3b6]">
+                        <div className="bg-[var(--accent-soft)] dark:bg-[var(--accent-soft-dark)] border border-[var(--accent-soft-border)] dark:border-[var(--accent-soft-border-dark)] rounded-xl px-4 py-2.5 flex flex-wrap items-baseline justify-between gap-2">
+                          <h4 className="text-sm font-bold text-[var(--accent)]">
                             PHẦN {romanByType[sec.type]}. {SECTION_META[sec.type].title}
                           </h4>
-                          <span className="text-xs font-semibold text-[#14503c] dark:text-[#8fd3b6] tabular-nums">
+                          <span className="text-xs font-semibold text-[var(--accent)] tabular-nums">
                             {sec.items.length} câu
                           </span>
                         </div>
@@ -1615,6 +2333,8 @@ export function StudentExamView({
                               showAnswerKey={resultOpts.showAnswerKey && studentShowAnswerKey}
                               solution={sol}
                               showSolution={resultOpts.showSolutions && studentShowSolutions}
+                              examFontSize={effectivePrefs.examFontSize}
+                              mcColumns={effectivePrefs.mcColumns}
                             />
                           ))}
                         </div>

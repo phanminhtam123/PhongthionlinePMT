@@ -146,6 +146,10 @@
           "type": "number",
           "description": "Exam duration in minutes (0 = untimed / free practice, max 300)."
         },
+        "maxAttempts": {
+          "type": "number",
+          "description": "Maximum allowed attempts per student (0 = unlimited / default multiple attempts, max 50)."
+        },
         "show": {
           "type": "boolean"
         },
@@ -264,6 +268,10 @@
         "minutes": {
           "type": "number",
           "description": "Exam duration in minutes (0 = untimed / free practice, max 300)."
+        },
+        "maxAttempts": {
+          "type": "number",
+          "description": "Maximum allowed attempts per student (0 = unlimited / default multiple attempts, max 50)."
         },
         "show": {
           "type": "boolean"
@@ -387,7 +395,15 @@
         },
         "answers": {
           "type": "array",
-          "description": "Student answers array matching question indices (max 120)."
+          "description": "Latest student answers array matching question indices (max 120)."
+        },
+        "attemptCount": {
+          "type": "number",
+          "description": "Total number of submitted attempts by this student for this exam (1..50)."
+        },
+        "attempts": {
+          "type": "array",
+          "description": "Bounded chronological list of student attempts (max 50) recording attemptNumber, answers, submittedAtMs, and optional cached score."
         },
         "status": {
           "type": "string",

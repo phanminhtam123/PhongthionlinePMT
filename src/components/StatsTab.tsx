@@ -6,11 +6,13 @@ import {
   ExternalLink,
   Eye,
   FileText,
+  GraduationCap,
   Link2,
   Lock,
   MoreVertical,
   Pencil,
   RefreshCw,
+  Repeat,
   Search,
   Shuffle,
   Trash2,
@@ -19,7 +21,12 @@ import {
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
+  formatExamMinutes,
+  formatMaxAttempts,
   getSafeSolutionVideoUrl,
+  getSubmissionAttemptCount,
+  getSubmissionAttempts,
+  normalizeMaxAttempts,
   type ExamKeyRecord,
   type SubmissionRecord,
 } from '../types/exam';
@@ -34,11 +41,14 @@ import { triggerFileDownload } from '../lib/webExport';
 import { StudentSubmissionDetailModal } from './StudentSubmissionDetailModal';
 import { ExamContentPreviewModal } from './ExamContentPreviewModal';
 import { SolutionVideoModal } from './SolutionVideoModal';
+import { ClassRosterStatsPanel } from './ClassRosterStatsPanel';
 
 interface StatsTabProps {
   user: User | null;
   cloudExams: ExamKeyRecord[];
   initialSelectedCode?: string;
+  initialMode?: 'exam' | 'class';
+  initialClassCode?: string;
   onSignIn: () => Promise<void>;
   onEditExam?: (exam: ExamKeyRecord) => void;
   onShuffleExam?: (exam: ExamKeyRecord) => void;
@@ -46,6 +56,7 @@ interface StatsTabProps {
   onOpenExamInApp?: (url: string) => void;
   onToggleLockExam?: (exam: ExamKeyRecord) => Promise<void>;
   onUpdateSolutionVideoUrl?: (exam: ExamKeyRecord, videoUrl: string) => Promise<void>;
+  onUpdateMaxAttempts?: (exam: ExamKeyRecord, maxAttempts: number) => Promise<void>;
   onDeleteExam?: (code: string) => Promise<void>;
   onNotify: (msg: string) => void;
 }
@@ -60,6 +71,8 @@ export function StatsTab({
   user,
   cloudExams,
   initialSelectedCode,
+  initialMode = 'exam',
+  initialClassCode,
   onSignIn,
   onEditExam,
   onShuffleExam,
@@ -67,9 +80,25 @@ export function StatsTab({
   onOpenExamInApp,
   onToggleLockExam,
   onUpdateSolutionVideoUrl,
+  onUpdateMaxAttempts,
   onDeleteExam,
   onNotify,
 }: StatsTabProps) {
+  const [viewMode, setViewMode] = useState<'exam' | 'class'>(initialMode);
+  const [classTargetCode, setClassTargetCode] = useState<string>(initialClassCode || '');
+  const [savingMaxAttemptsCode, setSavingMaxAttemptsCode] = useState<string | null>(null);
+
+  useEffect(() => {
+    setViewMode(initialMode);
+  }, [initialMode]);
+
+  useEffect(() => {
+    if (initialClassCode) {
+      setClassTargetCode(initialClassCode);
+      setViewMode('class');
+    }
+  }, [initialClassCode]);
+
   const ownExams = useMemo(
     () => (user ? cloudExams.filter((e) => e.ownerId === user.uid) : []),
     [cloudExams, user],
@@ -117,6 +146,21 @@ export function StatsTab({
       }
     },
     [onToggleLockExam, lockingCode],
+  );
+
+  const handleChangeMaxAttempts = useCallback(
+    async (exam: ExamKeyRecord, nextMax: number) => {
+      if (!onUpdateMaxAttempts || savingMaxAttemptsCode) return;
+      const normalized = normalizeMaxAttempts(nextMax);
+      if (normalized === normalizeMaxAttempts(exam.maxAttempts)) return;
+      setSavingMaxAttemptsCode(exam.code);
+      try {
+        await onUpdateMaxAttempts(exam, normalized);
+      } finally {
+        setSavingMaxAttemptsCode(null);
+      }
+    },
+    [onUpdateMaxAttempts, savingMaxAttemptsCode],
   );
 
   const detailRef = useRef<HTMLElement | null>(null);
@@ -308,10 +352,26 @@ export function StatsTab({
 
   const gradedRows = useMemo(() => {
     return effectiveSubmissions
-      .map((sub) => ({
-        ...sub,
-        score: calculateExamScore(parsedQs, answerKeys, sub.answers || []),
-      }))
+      .map((sub) => {
+        const attempts = getSubmissionAttempts(sub);
+        const attemptScores = attempts.map((att) =>
+          calculateExamScore(parsedQs, answerKeys, att.answers || []),
+        );
+        const bestScore = attemptScores.reduce((mx, s) => Math.max(mx, s), 0);
+        const latestScore =
+          attemptScores.length > 0
+            ? attemptScores[attemptScores.length - 1]
+            : calculateExamScore(parsedQs, answerKeys, sub.answers || []);
+        const attemptCount = Math.max(getSubmissionAttemptCount(sub), attemptScores.length);
+        return {
+          ...sub,
+          score: bestScore,
+          bestScore,
+          latestScore,
+          attemptCount,
+          attemptScores,
+        };
+      })
       .sort((a, b) => b.score - a.score);
   }, [effectiveSubmissions, parsedQs, answerKeys]);
 
@@ -354,11 +414,25 @@ export function StatsTab({
       `"${String(val ?? '')
         .replace(/^[=+\-@]/, "'$&")
         .replace(/"/g, '""')}"`;
-    const header = '\ufeffHọ tên,Lớp,Điểm,Nộp lúc\n';
+    const header =
+      '\ufeffHọ tên,Lớp,Số lần làm,Điểm cao nhất,Điểm gần nhất,Lịch sử điểm,Nộp gần nhất\n';
     const body = gradedRows
       .map((r) => {
         const dt = r.submittedAt?.toDate ? r.submittedAt.toDate().toLocaleString('vi-VN') : '';
-        return [r.studentName, r.studentClass, r.score, dt].map(csvCell).join(',');
+        const historyStr = r.attemptScores
+          .map((s, idx) => `L${idx + 1}: ${s.toFixed(2)}`)
+          .join(' | ');
+        return [
+          r.studentName,
+          r.studentClass,
+          r.attemptCount,
+          r.bestScore.toFixed(2),
+          r.latestScore.toFixed(2),
+          historyStr,
+          dt,
+        ]
+          .map(csvCell)
+          .join(',');
       })
       .join('\n');
     triggerFileDownload(`ket-qua-${activeExam.code}.csv`, header + body, 'text/csv;charset=utf-8');
@@ -385,15 +459,64 @@ export function StatsTab({
     );
   }
 
-  if (!activeExam) {
-    return (
-      <div className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-8 text-center text-sm text-[#546960] dark:text-[#98aea3]">
-        Chưa có kỳ thi nào được lưu trực tuyến. Hãy tạo kỳ thi ở tab Thông tin đề hoặc Xuất link web.
-      </div>
-    );
-  }
-
   return (
+    <div className="space-y-5">
+      {/* Top Mode Switcher: By Exam vs By Created Class */}
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl px-4 py-3">
+        <div
+          className="inline-flex p-1 rounded-lg bg-[#f1f5f3] dark:bg-[#121a17]"
+          role="tablist"
+          aria-label="Chế độ xem thống kê"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === 'exam'}
+            onClick={() => setViewMode('exam')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-bold whitespace-nowrap transition-colors cursor-pointer ${
+              viewMode === 'exam'
+                ? 'bg-white dark:bg-[#1e2c26] text-[#14503c] dark:text-[#8fd3b6] shadow-xs'
+                : 'text-[#546960] dark:text-[#98aea3] hover:text-[#17231e] dark:hover:text-[#e6eee9]'
+            }`}
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>Theo đề thi ({ownExams.length})</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === 'class'}
+            onClick={() => setViewMode('class')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-bold whitespace-nowrap transition-colors cursor-pointer ${
+              viewMode === 'class'
+                ? 'bg-white dark:bg-[#1e2c26] text-[#14503c] dark:text-[#8fd3b6] shadow-xs'
+                : 'text-[#546960] dark:text-[#98aea3] hover:text-[#17231e] dark:hover:text-[#e6eee9]'
+            }`}
+          >
+            <GraduationCap className="w-3.5 h-3.5" />
+            <span>Theo lớp đã tạo</span>
+          </button>
+        </div>
+
+        <p className="text-xs text-[#546960] dark:text-[#98aea3]">
+          {viewMode === 'exam'
+            ? 'Thống kê tất cả bài nộp theo từng đề thi và lịch sử nhiều lần làm bài.'
+            : 'Theo dõi danh sách học sinh trong lớp của bạn: ai đã nộp, ai chưa làm và sổ điểm tổng hợp.'}
+        </p>
+      </div>
+
+      {viewMode === 'class' ? (
+        <ClassRosterStatsPanel
+          user={user}
+          ownExams={ownExams}
+          initialClassCode={classTargetCode}
+          onNotify={onNotify}
+        />
+      ) : !activeExam ? (
+        <div className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-8 text-center text-sm text-[#546960] dark:text-[#98aea3]">
+          Chưa có kỳ thi nào được lưu trực tuyến. Hãy tạo kỳ thi ở tab Thông tin đề hoặc Xuất link web.
+        </div>
+      ) : (
     <div className="grid grid-cols-1 lg:grid-cols-[320px_minmax(0,1fr)] gap-6 items-start">
       {/* Left Sidebar: Exam List with Submission Counts */}
       <aside
@@ -509,7 +632,15 @@ export function StatsTab({
                         <span aria-hidden="true">·</span>
                         <span>{ex.questionCount} câu</span>
                         <span aria-hidden="true">·</span>
-                        <span>{ex.minutes} phút</span>
+                        <span>{formatExamMinutes(ex.minutes)}</span>
+                        {normalizeMaxAttempts(ex.maxAttempts) > 0 && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-semibold text-[#14503c] dark:text-[#8fd3b6]">
+                              {formatMaxAttempts(ex.maxAttempts)}
+                            </span>
+                          </>
+                        )}
                         {ex.locked && (
                           <>
                             <span aria-hidden="true">·</span>
@@ -654,7 +785,9 @@ export function StatsTab({
               <span aria-hidden="true">·</span>
               <span>{parsedQs.length || activeExam.questionCount} câu hỏi</span>
               <span aria-hidden="true">·</span>
-              <span>{activeExam.minutes} phút</span>
+              <span>{formatExamMinutes(activeExam.minutes)}</span>
+              <span aria-hidden="true">·</span>
+              <span>{formatMaxAttempts(activeExam.maxAttempts)}</span>
               {activeExam.school && (
                 <>
                   <span aria-hidden="true">·</span>
@@ -683,6 +816,30 @@ export function StatsTab({
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onUpdateMaxAttempts && (
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-[#fafcfb] dark:bg-[#121a17]">
+                <Repeat className="w-3.5 h-3.5 text-[#14503c] dark:text-[#8fd3b6] shrink-0" />
+                <select
+                  aria-label="Số lần làm bài cho phép"
+                  disabled={savingMaxAttemptsCode === activeExam.code}
+                  value={normalizeMaxAttempts(activeExam.maxAttempts)}
+                  onChange={(e) => handleChangeMaxAttempts(activeExam, Number(e.target.value))}
+                  className="bg-transparent text-xs font-semibold text-[#17231e] dark:text-[#e6eee9] focus:outline-none cursor-pointer disabled:opacity-50"
+                >
+                  <option value={0}>Làm nhiều lần</option>
+                  <option value={1}>Tối đa 1 lần</option>
+                  <option value={2}>Tối đa 2 lần</option>
+                  <option value={3}>Tối đa 3 lần</option>
+                  <option value={5}>Tối đa 5 lần</option>
+                  <option value={10}>Tối đa 10 lần</option>
+                  {![0, 1, 2, 3, 5, 10].includes(normalizeMaxAttempts(activeExam.maxAttempts)) && (
+                    <option value={normalizeMaxAttempts(activeExam.maxAttempts)}>
+                      Tối đa {normalizeMaxAttempts(activeExam.maxAttempts)} lần
+                    </option>
+                  )}
+                </select>
+              </div>
+            )}
             <button
               type="button"
               onClick={() => setPreviewingExamCode(activeExam.code)}
@@ -886,8 +1043,9 @@ export function StatsTab({
                   <th className="py-3 px-4 w-12">#</th>
                   <th className="py-3 px-4">Họ và tên</th>
                   <th className="py-3 px-4">Lớp</th>
-                  <th className="py-3 px-4 text-right">Điểm</th>
-                  <th className="py-3 px-4">Nộp lúc</th>
+                  <th className="py-3 px-4 text-right">Số lần</th>
+                  <th className="py-3 px-4 text-right">Điểm cao nhất</th>
+                  <th className="py-3 px-4">Nộp gần nhất</th>
                   <th className="py-3 px-4 text-right">Thao tác</th>
                 </tr>
               </thead>
@@ -905,6 +1063,9 @@ export function StatsTab({
                         <div className="h-4 w-16 rounded bg-[#eaf0ec] dark:bg-[#223029] animate-pulse" />
                       </td>
                       <td className="py-3 px-4">
+                        <div className="h-4 w-10 ml-auto rounded bg-[#eaf0ec] dark:bg-[#223029] animate-pulse" />
+                      </td>
+                      <td className="py-3 px-4">
                         <div className="h-4 w-12 ml-auto rounded bg-[#eaf0ec] dark:bg-[#223029] animate-pulse" />
                       </td>
                       <td className="py-3 px-4">
@@ -918,7 +1079,7 @@ export function StatsTab({
                 ) : filteredRows.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={6}
+                      colSpan={7}
                       className="py-8 px-4 text-center text-[#546960] dark:text-[#98aea3]"
                     >
                       {gradedRows.length === 0
@@ -942,8 +1103,18 @@ export function StatsTab({
                       <td className="py-3 px-4 text-[#546960] dark:text-[#98aea3]">
                         {row.studentClass || '–'}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono font-bold tabular-nums text-[#14503c] dark:text-[#8fd3b6]">
-                        {row.score.toFixed(2)}
+                      <td className="py-3 px-4 text-right font-mono text-xs font-semibold tabular-nums text-[#546960] dark:text-[#98aea3] whitespace-nowrap">
+                        {row.attemptCount} lần
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono tabular-nums">
+                        <div className="font-bold text-[#14503c] dark:text-[#8fd3b6]">
+                          {row.bestScore.toFixed(2)}
+                        </div>
+                        {row.attemptCount > 1 && row.latestScore !== row.bestScore && (
+                          <div className="text-[11px] font-medium text-[#546960] dark:text-[#98aea3]">
+                            Gần nhất: {row.latestScore.toFixed(2)}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-4 font-mono text-xs text-[#546960] dark:text-[#98aea3] tabular-nums whitespace-nowrap">
                         {row.submittedAt?.toDate
@@ -1251,6 +1422,8 @@ export function StatsTab({
             </div>
           )}
         </div>
+      )}
+    </div>
       )}
     </div>
   );

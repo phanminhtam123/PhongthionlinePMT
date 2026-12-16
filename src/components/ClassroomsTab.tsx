@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   ArrowLeft,
+  BarChart3,
   BookOpen,
   Check,
   ChevronRight,
@@ -33,6 +34,7 @@ interface ClassroomsTabProps {
   user: User;
   cloudExams: ExamKeyRecord[];
   defaultSchool: string;
+  onOpenClassStats?: (classCode: string) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -40,6 +42,7 @@ export function ClassroomsTab({
   user,
   cloudExams,
   defaultSchool,
+  onOpenClassStats,
   onNotify,
 }: ClassroomsTabProps) {
   const [classrooms, setClassrooms] = useState<ClassroomRecord[]>([]);
@@ -598,6 +601,17 @@ export function ClassroomsTab({
                       )}
                       <span>Copy link vào lớp</span>
                     </button>
+
+                    {onOpenClassStats && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenClassStats(selectedClassroom.code)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#14503c] hover:bg-[#0f3f2f] text-white text-xs font-bold whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                      >
+                        <BarChart3 className="w-3.5 h-3.5" />
+                        <span>Thống kê điểm lớp</span>
+                      </button>
+                    )}
 
                     <button
                       type="button"

@@ -25,6 +25,7 @@ import {
 import type { User as FirebaseUser } from 'firebase/auth';
 import {
   formatExamMinutes,
+  formatMaxAttempts,
   type ClassroomRecord,
   type ClassroomStudentSession,
   type PublishedExam,
@@ -423,7 +424,7 @@ export function RolePortalView({
                             {ex.name}
                           </div>
                           <div className="text-xs text-[#546960] dark:text-[#98aea3] mt-1 tabular-nums">
-                            {ex.qs.length} câu · {formatExamMinutes(ex.minutes)}
+                            {ex.qs.length} câu · {formatExamMinutes(ex.minutes)} · {formatMaxAttempts(ex.maxAttempts)}
                             {isLocked && (
                               <span className="text-[#b42318] dark:text-[#fda29b] font-semibold">
                                 {' '}· Link đang khóa

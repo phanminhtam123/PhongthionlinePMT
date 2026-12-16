@@ -11,6 +11,7 @@ import {
   Link2,
   Loader2,
   PencilLine,
+  Repeat,
   RotateCcw,
   ShieldCheck,
   Shuffle,
@@ -23,8 +24,10 @@ import {
   FIELD_LIMITS,
   describeExamResultOptions,
   detectResultPreset,
+  formatMaxAttempts,
   getPresetResultOptions,
   hasAnyStudentResult,
+  normalizeMaxAttempts,
   resolveExamResultOptions,
   resolveExamShuffleConfig,
   validateSolutionVideoUrl,
@@ -96,6 +99,9 @@ export function ExamInfoTab({
   const [showPasteBox, setShowPasteBox] = useState(false);
   const [pasteText, setPasteText] = useState('');
   const [minutesText, setMinutesText] = useState<string>(String(draft.minutes ?? 0));
+  const [maxAttemptsText, setMaxAttemptsText] = useState<string>(
+    String(normalizeMaxAttempts(draft.maxAttempts)),
+  );
   const [preShuffleSrc, setPreShuffleSrc] = useState<string | null>(null);
   const [shuffleCount, setShuffleCount] = useState(0);
   const [videoQrDataUrl, setVideoQrDataUrl] = useState('');
@@ -135,6 +141,14 @@ export function ExamInfoTab({
       return String(draft.minutes ?? 0);
     });
   }, [draft.minutes]);
+
+  useEffect(() => {
+    const normalized = normalizeMaxAttempts(draft.maxAttempts);
+    setMaxAttemptsText((prev) => {
+      if (prev === '' && normalized === 0) return '';
+      return String(normalized);
+    });
+  }, [draft.maxAttempts]);
 
   const questions = audit.questions;
   const mcCount = questions.filter((q) => q.type === 'mc').length;
@@ -440,6 +454,91 @@ export function ExamInfoTab({
             />
           </div>
         </div>
+
+        {/* Allowed Attempts Configuration */}
+        {(() => {
+          const currentAttempts = normalizeMaxAttempts(draft.maxAttempts);
+          const attemptPresets: Array<{ value: number; label: string }> = [
+            { value: 0, label: 'Nhiều lần (mặc định)' },
+            { value: 1, label: '1 lần' },
+            { value: 2, label: '2 lần' },
+            { value: 3, label: '3 lần' },
+            { value: 5, label: '5 lần' },
+          ];
+          return (
+            <div className="rounded-xl border border-[#cdd9d2] dark:border-[#34463d] bg-[#f8faf9] dark:bg-[#131c18] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label
+                  htmlFor="exam-max-attempts"
+                  className="text-sm font-bold text-[#17231e] dark:text-[#e6eee9] inline-flex items-center gap-1.5"
+                >
+                  <Repeat className="w-4 h-4 text-[#14503c] dark:text-[#8fd3b6]" />
+                  <span>Số lần làm bài cho phép của học sinh</span>
+                </label>
+                <span className="text-xs font-semibold text-[#14503c] dark:text-[#8fd3b6] tabular-nums">
+                  {formatMaxAttempts(currentAttempts, true)}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {attemptPresets.map((preset) => {
+                  const active = currentAttempts === preset.value;
+                  return (
+                    <button
+                      key={preset.value}
+                      type="button"
+                      onClick={() => {
+                        setMaxAttemptsText(String(preset.value));
+                        onUpdateDraft({ maxAttempts: preset.value });
+                      }}
+                      className={`px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                        active
+                          ? 'border-[#14503c] dark:border-[#8fd3b6] bg-[#edf6f1] dark:bg-[#163026] text-[#14503c] dark:text-[#8fd3b6]'
+                          : 'border-[#cdd9d2] dark:border-[#34463d] bg-white dark:bg-[#18221e] text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6]'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+                <div className="inline-flex items-center gap-1.5 ml-auto">
+                  <span className="text-xs text-[#546960] dark:text-[#98aea3] whitespace-nowrap">
+                    Tùy chỉnh (0–{FIELD_LIMITS.MAX_ATTEMPTS_MAX}):
+                  </span>
+                  <input
+                    id="exam-max-attempts"
+                    type="text"
+                    inputMode="numeric"
+                    value={maxAttemptsText}
+                    onChange={(e) => {
+                      const digits = e.target.value.replace(/\D/g, '');
+                      if (digits === '') {
+                        setMaxAttemptsText('');
+                        onUpdateDraft({ maxAttempts: 0 });
+                        return;
+                      }
+                      const num = Math.min(FIELD_LIMITS.MAX_ATTEMPTS_MAX, parseInt(digits, 10));
+                      setMaxAttemptsText(String(num));
+                      onUpdateDraft({ maxAttempts: num });
+                    }}
+                    onBlur={() => {
+                      if (maxAttemptsText === '') {
+                        setMaxAttemptsText('0');
+                        onUpdateDraft({ maxAttempts: 0 });
+                      }
+                    }}
+                    placeholder="0"
+                    className="w-20 px-2.5 py-1.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-white dark:bg-[#121a17] text-xs font-mono tabular-nums text-center focus:outline-none focus:ring-2 focus:ring-[#14503c] dark:focus:ring-[#8fd3b6]"
+                  />
+                </div>
+              </div>
+
+              <p className="text-xs text-[#546960] dark:text-[#98aea3]">
+                Nhập <strong>0</strong> để cho phép học sinh làm nhiều lần (mặc định). Hệ thống tự động lưu lịch sử điểm mỗi lần làm, nhận xét kết quả và định hướng kiến thức cần rèn luyện cho học sinh.
+              </p>
+            </div>
+          );
+        })()}
 
         {/* File Import & Direct Paste */}
         <div className="rounded-xl border border-dashed border-[#a6bdb1] dark:border-[#3a5247] bg-[#f8faf9] dark:bg-[#131c18] p-5 space-y-4">

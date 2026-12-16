@@ -269,6 +269,8 @@ export interface ExamDraft {
   school: string;
   cls: string;
   minutes: number;
+  /** Số lần làm bài cho phép mỗi học sinh (0 = không giới hạn / làm nhiều lần - mặc định) */
+  maxAttempts?: number;
   show: boolean;
   resultOptions?: ExamResultOptions;
   shuffleOptions?: ExamShuffleConfig;
@@ -291,6 +293,8 @@ export interface PublishedExam {
   school: string;
   cls: string;
   minutes: number;
+  /** Số lần làm bài cho phép mỗi học sinh (0 = không giới hạn / làm nhiều lần - mặc định) */
+  maxAttempts?: number;
   show: boolean;
   resultOptions?: ExamResultOptions;
   shuffleOptions?: ExamShuffleConfig;
@@ -304,6 +308,14 @@ export interface PublishedExam {
   updatedAt?: Timestamp | null;
 }
 
+export interface SubmissionAttempt {
+  attemptNumber: number;
+  answers: string[];
+  submittedAtMs: number;
+  /** Optional cached score (/10) computed at submission time when answer keys were available */
+  score?: number | null;
+}
+
 export interface SubmissionRecord {
   id?: string;
   examCode: string;
@@ -312,6 +324,10 @@ export interface SubmissionRecord {
   studentClass: string;
   classCode?: string;
   answers: string[];
+  /** Tổng số lần đã nộp bài của học sinh với đề thi này (mặc định 1 với dữ liệu cũ) */
+  attemptCount?: number;
+  /** Lịch sử các lần làm bài theo thứ tự thời gian */
+  attempts?: SubmissionAttempt[];
   status: 'submitted';
   submittedAt?: Timestamp | null;
 }
@@ -324,6 +340,7 @@ export interface PortableExamPayload {
   school: string;
   cls: string;
   minutes: number;
+  maxAttempts?: number;
   show: boolean;
   resultOptions?: ExamResultOptions;
   shuffleOptions?: ExamShuffleConfig;
@@ -509,6 +526,8 @@ export const FIELD_LIMITS = {
   CLS_MAX: 120,
   MINUTES_MIN: 0,
   MINUTES_MAX: 300,
+  MAX_ATTEMPTS_MIN: 0,
+  MAX_ATTEMPTS_MAX: 50,
   SRC_MIN: 1,
   SRC_MAX: 750000,
   MAX_QUESTIONS: 120,
@@ -606,4 +625,63 @@ export function formatExamMinutes(minutes: number, verbose = false): string {
     return verbose ? 'Không giới hạn thời gian (làm tự do)' : 'Làm tự do';
   }
   return `${m} phút`;
+}
+
+export function normalizeMaxAttempts(value: unknown): number {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(FIELD_LIMITS.MAX_ATTEMPTS_MAX, Math.round(n));
+}
+
+export function formatMaxAttempts(maxAttempts: number | undefined, verbose = false): string {
+  const m = normalizeMaxAttempts(maxAttempts);
+  if (m === 0) {
+    return verbose ? 'Làm nhiều lần (không giới hạn)' : 'Làm nhiều lần';
+  }
+  if (m === 1) {
+    return verbose ? 'Chỉ được làm 1 lần' : 'Tối đa 1 lần';
+  }
+  return verbose ? `Được làm tối đa ${m} lần` : `Tối đa ${m} lần`;
+}
+
+export function getSubmissionAttempts(
+  sub: SubmissionRecord | null | undefined,
+): SubmissionAttempt[] {
+  if (!sub) return [];
+  if (Array.isArray(sub.attempts) && sub.attempts.length > 0) {
+    return sub.attempts
+      .map((a, idx) => ({
+        attemptNumber:
+          typeof a.attemptNumber === 'number' && a.attemptNumber >= 1
+            ? Math.round(a.attemptNumber)
+            : idx + 1,
+        answers: Array.isArray(a.answers) ? a.answers.map((v) => String(v ?? '')) : [],
+        submittedAtMs:
+          typeof a.submittedAtMs === 'number' && Number.isFinite(a.submittedAtMs)
+            ? a.submittedAtMs
+            : 0,
+        ...(typeof a.score === 'number' && Number.isFinite(a.score) ? { score: a.score } : {}),
+      }))
+      .sort((a, b) => a.attemptNumber - b.attemptNumber);
+  }
+  const fallbackMs = sub.submittedAt?.toMillis?.() ?? 0;
+  return [
+    {
+      attemptNumber: 1,
+      answers: Array.isArray(sub.answers) ? sub.answers.map((v) => String(v ?? '')) : [],
+      submittedAtMs: fallbackMs,
+    },
+  ];
+}
+
+export function getSubmissionAttemptCount(
+  sub: SubmissionRecord | null | undefined,
+): number {
+  if (!sub) return 0;
+  const fromField =
+    typeof sub.attemptCount === 'number' && Number.isFinite(sub.attemptCount)
+      ? Math.round(sub.attemptCount)
+      : 0;
+  const fromArr = Array.isArray(sub.attempts) ? sub.attempts.length : 0;
+  return Math.max(1, fromField, fromArr);
 }

@@ -4,14 +4,26 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  History,
   MinusCircle,
   X,
 } from 'lucide-react';
-import type { ExamKeyRecord, ParsedQuestion, QuestionType, SubmissionRecord } from '../types/exam';
-import { gradeQuestionPart } from '../lib/mathParser';
+import {
+  getSubmissionAttempts,
+  type ExamKeyRecord,
+  type ParsedQuestion,
+  type QuestionType,
+  type SubmissionRecord,
+} from '../types/exam';
+import { calculateExamScore, gradeQuestionPart } from '../lib/mathParser';
 import { QuestionCard } from './QuestionCard';
 
-export type SubmissionRowWithScore = SubmissionRecord & { score: number };
+export type SubmissionRowWithScore = SubmissionRecord & {
+  score: number;
+  bestScore?: number;
+  latestScore?: number;
+  attemptCount?: number;
+};
 
 type ResultFilter = 'all' | 'correct' | 'wrong' | 'partial' | 'unanswered';
 type TypeFilter = 'all' | QuestionType;
@@ -57,6 +69,7 @@ export function StudentSubmissionDetailModal({
   const [resultFilter, setResultFilter] = useState<ResultFilter>('all');
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
   const [showSolutions, setShowSolutions] = useState(false);
+  const [selectedAttemptNumber, setSelectedAttemptNumber] = useState<number | null>(null);
 
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
   const questionRefs = useRef<Record<number, HTMLDivElement | null>>({});
@@ -70,7 +83,41 @@ export function StudentSubmissionDetailModal({
   const prevRow = currentIdx > 0 ? rows[currentIdx - 1] : null;
   const nextRow = currentIdx >= 0 && currentIdx < rows.length - 1 ? rows[currentIdx + 1] : null;
 
-  // Close on Escape, navigate students with Alt+Left / Alt+Right
+  const attemptItems = useMemo(() => {
+    if (!currentRow) return [];
+    return getSubmissionAttempts(currentRow).map((att) => ({
+      ...att,
+      recomputedScore: calculateExamScore(parsedQs, answerKeys, att.answers || []),
+    }));
+  }, [currentRow, parsedQs, answerKeys]);
+
+  const latestAttemptNumber =
+    attemptItems.length > 0 ? attemptItems[attemptItems.length - 1].attemptNumber : 1;
+
+  // Reset attempt selection to latest & scroll to top when switching student
+  useEffect(() => {
+    setSelectedAttemptNumber(latestAttemptNumber);
+    scrollBodyRef.current?.scrollTo({ top: 0, behavior: 'auto' });
+  }, [selectedStudentUid, latestAttemptNumber]);
+
+  const activeAttempt = useMemo(() => {
+    if (attemptItems.length === 0) return null;
+    if (selectedAttemptNumber !== null) {
+      const found = attemptItems.find((a) => a.attemptNumber === selectedAttemptNumber);
+      if (found) return found;
+    }
+    return attemptItems[attemptItems.length - 1];
+  }, [attemptItems, selectedAttemptNumber]);
+
+  const bestAttemptScore = useMemo(
+    () =>
+      attemptItems.length > 0
+        ? attemptItems.reduce((mx, a) => Math.max(mx, a.recomputedScore), 0)
+        : currentRow?.score ?? 0,
+    [attemptItems, currentRow],
+  );
+
+  // Close on Escape
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -81,14 +128,9 @@ export function StudentSubmissionDetailModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
-  // Reset scroll position when switching student
-  useEffect(() => {
-    scrollBodyRef.current?.scrollTo({ top: 0, behavior: 'auto' });
-  }, [selectedStudentUid]);
-
   const gradedItems = useMemo<GradedQuestionItem[]>(() => {
     if (!currentRow) return [];
-    const answers = currentRow.answers || [];
+    const answers = activeAttempt?.answers || currentRow.answers || [];
     return parsedQs.map((question, index) => {
       const answerKey = answerKeys[index] ?? '';
       const studentAnswer = answers[index] ?? '';
@@ -118,7 +160,7 @@ export function StudentSubmissionDetailModal({
         status,
       };
     });
-  }, [currentRow, parsedQs, answerKeys]);
+  }, [currentRow, activeAttempt, parsedQs, answerKeys]);
 
   const counts = useMemo(() => {
     let correct = 0;
@@ -177,9 +219,13 @@ export function StudentSubmissionDetailModal({
 
   if (!currentRow) return null;
 
-  const submittedTimeLabel = currentRow.submittedAt?.toDate
-    ? currentRow.submittedAt.toDate().toLocaleString('vi-VN')
-    : 'Vừa nộp';
+  const activeScore = activeAttempt ? activeAttempt.recomputedScore : currentRow.score;
+  const submittedTimeLabel =
+    activeAttempt && activeAttempt.submittedAtMs > 0
+      ? new Date(activeAttempt.submittedAtMs).toLocaleString('vi-VN')
+      : currentRow.submittedAt?.toDate
+        ? currentRow.submittedAt.toDate().toLocaleString('vi-VN')
+        : 'Vừa nộp';
 
   const typeLabelMap: Record<QuestionType, string> = {
     mc: 'Trắc nghiệm',
@@ -208,8 +254,16 @@ export function StudentSubmissionDetailModal({
                 {currentRow.studentName}
               </h2>
               <span className="font-mono text-base sm:text-lg font-bold tabular-nums text-[#14503c] dark:text-[#8fd3b6]">
-                {currentRow.score.toFixed(2)} / 10 điểm
+                {activeScore.toFixed(2)} / 10 điểm
               </span>
+              {attemptItems.length > 1 && (
+                <span className="text-xs font-medium text-[#546960] dark:text-[#98aea3] tabular-nums">
+                  Lần {activeAttempt?.attemptNumber ?? attemptItems.length}/{attemptItems.length} · Cao nhất{' '}
+                  <strong className="font-mono text-[#17231e] dark:text-[#e6eee9]">
+                    {bestAttemptScore.toFixed(2)}
+                  </strong>
+                </span>
+              )}
             </div>
             <div className="mt-1 flex items-center flex-wrap gap-x-2 gap-y-0.5 text-xs text-[#546960] dark:text-[#98aea3] tabular-nums">
               {currentRow.studentClass && (
@@ -263,6 +317,49 @@ export function StudentSubmissionDetailModal({
             </button>
           </div>
         </header>
+
+        {/* Attempt History Switcher (shown when student attempted multiple times) */}
+        {attemptItems.length > 1 && (
+          <div className="bg-[#f8faf9] dark:bg-[#131c18] border-b border-[#dde6e1] dark:border-[#2a3a33] px-4 sm:px-6 py-2.5 flex items-center gap-2 overflow-x-auto shrink-0">
+            <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#546960] dark:text-[#98aea3] shrink-0 pr-1">
+              <History className="w-3.5 h-3.5 text-[#14503c] dark:text-[#8fd3b6]" />
+              <span>Lịch sử ({attemptItems.length} lần):</span>
+            </div>
+            {attemptItems.map((att) => {
+              const isSelected = activeAttempt?.attemptNumber === att.attemptNumber;
+              const isBest = att.recomputedScore === bestAttemptScore && bestAttemptScore > 0;
+              return (
+                <button
+                  key={att.attemptNumber}
+                  type="button"
+                  onClick={() => {
+                    setSelectedAttemptNumber(att.attemptNumber);
+                    scrollBodyRef.current?.scrollTo({ top: 0, behavior: 'auto' });
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-semibold tabular-nums whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    isSelected
+                      ? 'bg-[#14503c] dark:bg-[#8fd3b6] text-white dark:text-[#101714] border-[#14503c] dark:border-[#8fd3b6]'
+                      : 'bg-white dark:bg-[#18221e] text-[#17231e] dark:text-[#e6eee9] border-[#cdd9d2] dark:border-[#34463d] hover:border-[#14503c] dark:hover:border-[#8fd3b6]'
+                  }`}
+                >
+                  <span>Lần {att.attemptNumber}</span>
+                  <span className="font-mono font-bold">{att.recomputedScore.toFixed(2)}đ</span>
+                  {isBest && (
+                    <span
+                      className={`text-[10px] font-bold uppercase ${
+                        isSelected
+                          ? 'text-[#f2c14e] dark:text-[#14503c]'
+                          : 'text-[#14503c] dark:text-[#8fd3b6]'
+                      }`}
+                    >
+                      · Cao nhất
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {/* Filter Bar & Question Matrix */}
         <div className="bg-white dark:bg-[#18221e] border-b border-[#dde6e1] dark:border-[#2a3a33] px-4 sm:px-6 py-3 space-y-3 shrink-0">

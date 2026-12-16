@@ -30,11 +30,13 @@ import {
   describeExamResultOptions,
   detectResultPreset,
   formatExamMinutes,
+  formatMaxAttempts,
   getPresetResultOptions,
   getSafeSolutionVideoUrl,
   hasActiveStudentShuffle,
   hasAnyStudentResult,
   normalizeExamMinutes,
+  normalizeMaxAttempts,
   resolveExamResultOptions,
   type ExamAuditReport,
   type ExamDraft,
@@ -71,6 +73,7 @@ export interface BatchExamItem {
   cls: string;
   minutes: number;
   minutesText: string;
+  maxAttempts: number;
   show: boolean;
   resultOptions: ExamResultOptions;
   status: BatchItemStatus;
@@ -164,6 +167,7 @@ export function MyExamsTab({
   const [batchMinutesText, setBatchMinutesText] = useState<string>(
     String(normalizeExamMinutes(defaultMinutes)),
   );
+  const [batchMaxAttempts, setBatchMaxAttempts] = useState<number>(0);
   const [batchResultOptions, setBatchResultOptions] = useState<ExamResultOptions>(() =>
     defaultResultOptions
       ? { ...defaultResultOptions }
@@ -255,6 +259,7 @@ export function MyExamsTab({
         school: item.school.trim(),
         cls: item.cls.trim(),
         minutes: normalizeExamMinutes(item.minutes),
+        maxAttempts: normalizeMaxAttempts(item.maxAttempts),
         show: hasAnyStudentResult(item.resultOptions),
         resultOptions: item.resultOptions,
         src: item.summary.latex,
@@ -333,6 +338,7 @@ export function MyExamsTab({
             school: resolvedSchool,
             cls: resolvedCls,
             minutes: resolvedMinutes,
+            maxAttempts: normalizeMaxAttempts(nextItem.maxAttempts),
             show: nextItem.show,
             src: summary.latex,
           };
@@ -440,6 +446,7 @@ export function MyExamsTab({
       cls: batchCls.trim(),
       minutes: initialMins,
       minutesText: String(initialMins),
+      maxAttempts: normalizeMaxAttempts(batchMaxAttempts),
       show: hasAnyStudentResult(batchResultOptions),
       resultOptions: { ...batchResultOptions },
       status: 'queued',
@@ -594,7 +601,7 @@ export function MyExamsTab({
         </div>
 
         {/* Default Metadata for Batch Upload */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div>
             <label className="block text-xs font-semibold text-[#4a5d54] dark:text-[#a2b5ab] mb-1">
               Trường mặc định (nếu tệp chưa ghi)
@@ -623,7 +630,7 @@ export function MyExamsTab({
           </div>
           <div>
             <label className="block text-xs font-semibold text-[#4a5d54] dark:text-[#a2b5ab] mb-1">
-              Thời gian mặc định (phút — 0 = làm tự do)
+              Thời gian mặc định (phút — 0 = tự do)
             </label>
             <input
               type="text"
@@ -649,6 +656,22 @@ export function MyExamsTab({
               placeholder="0 (Làm tự do)"
               className="w-full px-3 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-[#fafcfb] dark:bg-[#121a17] text-xs font-mono tabular-nums focus:outline-none focus:ring-2 focus:ring-[#14503c] dark:focus:ring-[#8fd3b6]"
             />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-[#4a5d54] dark:text-[#a2b5ab] mb-1">
+              Số lần làm bài mặc định
+            </label>
+            <select
+              value={batchMaxAttempts}
+              onChange={(e) => setBatchMaxAttempts(normalizeMaxAttempts(Number(e.target.value)))}
+              className="w-full px-3 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-[#fafcfb] dark:bg-[#121a17] text-xs font-medium focus:outline-none focus:ring-2 focus:ring-[#14503c] dark:focus:ring-[#8fd3b6]"
+            >
+              <option value={0}>Nhiều lần (mặc định)</option>
+              <option value={1}>Tối đa 1 lần</option>
+              <option value={2}>Tối đa 2 lần</option>
+              <option value={3}>Tối đa 3 lần</option>
+              <option value={5}>Tối đa 5 lần</option>
+            </select>
           </div>
         </div>
 
@@ -1127,6 +1150,7 @@ export function MyExamsTab({
                           item.cls ? `Lớp ${item.cls}` : '',
                           formatExamMinutes(item.minutes),
                           `${item.questionCount} câu`,
+                          formatMaxAttempts(item.maxAttempts),
                           hasActiveStudentShuffle(item) ? 'Tự trộn cho HS' : '',
                           updatedLabel,
                         ]

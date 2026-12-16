@@ -9,25 +9,105 @@
     --board-hover: #0f3f2f;
     --chalk: #f2c14e;
     --accent: #14503c;
+    --accent-dark: #8fd3b6;
+    --accent-soft: #edf6f1;
+    --accent-soft-dark: #142b22;
+    --accent-soft-border: #cde0d6;
+    --accent-soft-border-dark: #244336;
+    --canvas-bg: #f3f6f4;
+    --card-bg: #ffffff;
+    --card-border: #cdd9d2;
+    --ink: #17231e;
+    --muted: #546960;
     --bbt-halo: rgba(255, 255, 255, 0.92);
   }
 
+  /* Color Palettes */
+  html[data-palette="ocean"] {
+    --board: #0f4c81;
+    --board-hover: #0b3a63;
+    --chalk: #f59e0b;
+    --accent: #0f4c81;
+    --accent-dark: #7dd3fc;
+    --accent-soft: #eef6fc;
+    --accent-soft-dark: #10253a;
+    --accent-soft-border: #c5dff2;
+    --accent-soft-border-dark: #1d4060;
+  }
+
+  html[data-palette="indigo"] {
+    --board: #3730a3;
+    --board-hover: #2b2482;
+    --chalk: #fbbf24;
+    --accent: #3730a3;
+    --accent-dark: #a5b4fc;
+    --accent-soft: #eef2ff;
+    --accent-soft-dark: #1c1b3a;
+    --accent-soft-border: #c7d2fe;
+    --accent-soft-border-dark: #323069;
+  }
+
+  html[data-palette="plum"] {
+    --board: #7f1d3a;
+    --board-hover: #64152d;
+    --chalk: #f59e0b;
+    --accent: #7f1d3a;
+    --accent-dark: #fda4af;
+    --accent-soft: #fdf2f4;
+    --accent-soft-dark: #2e131c;
+    --accent-soft-border: #f3ccd5;
+    --accent-soft-border-dark: #542132;
+  }
+
+  html[data-palette="slate"] {
+    --board: #1e293b;
+    --board-hover: #0f172a;
+    --chalk: #34d399;
+    --accent: #1e293b;
+    --accent-dark: #cbd5e1;
+    --accent-soft: #f1f5f9;
+    --accent-soft-dark: #18202c;
+    --accent-soft-border: #cbd5e1;
+    --accent-soft-border-dark: #334155;
+  }
+
+  /* Warm archival paper (Sepia eye-care surface) */
+  html[data-surface="sepia"] {
+    --canvas-bg: #f5efe2;
+    --card-bg: #fdfaf2;
+    --card-border: #ded3be;
+    --ink: #292117;
+    --muted: #655844;
+    --bbt-halo: rgba(253, 250, 242, 0.92);
+  }
+
+  /* Dark surface */
   .dark {
-    --accent: #8fd3b6;
+    --accent: var(--accent-dark);
+    --canvas-bg: #101714;
+    --card-bg: #18221e;
+    --card-border: #34463d;
+    --ink: #e6eee9;
+    --muted: #98aea3;
     --bbt-halo: rgba(22, 31, 27, 0.92);
+  }
+
+  /* App-wide text scale */
+  html[data-text-scale="compact"] {
+    font-size: 15px;
+  }
+  html[data-text-scale="normal"] {
+    font-size: 16px;
+  }
+  html[data-text-scale="large"] {
+    font-size: 17.25px;
   }
 
   body {
     font-family: var(--font-sans);
-    background-color: #f3f6f4;
-    color: #17231e;
+    background-color: var(--canvas-bg);
+    color: var(--ink);
     -webkit-font-smoothing: antialiased;
-  }
-
-  .dark body,
-  html.dark body {
-    background-color: #101714;
-    color: #e6eee9;
   }
 
   code,
@@ -35,6 +115,23 @@
   .font-mono {
     font-family: var(--font-mono);
   }
+}
+
+/* Warm sepia surface harmonization for standard light card backgrounds */
+html[data-surface="sepia"] .bg-white {
+  background-color: #fdfaf2;
+}
+
+html[data-surface="sepia"] .bg-\[\#f3f6f4\],
+html[data-surface="sepia"] .bg-\[\#fafcfb\],
+html[data-surface="sepia"] .bg-\[\#f8faf9\] {
+  background-color: #f3ecdd;
+}
+
+html[data-surface="sepia"] .border-\[\#cdd9d2\],
+html[data-surface="sepia"] .border-\[\#dde6e1\],
+html[data-surface="sepia"] .border-\[\#e5ede8\] {
+  border-color: #ded3be;
 }
 
 /* Math figures, BBT (Bảng biến thiên), graphs, charts, and LaTeX tables */

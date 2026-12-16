@@ -6,6 +6,7 @@ import {
   hasActiveStudentShuffle,
   hasAnyStudentResult,
   normalizeExamMinutes,
+  normalizeMaxAttempts,
   resolveExamResultOptions,
   resolveExamShuffleConfig,
   type ExamDraft,
@@ -103,6 +104,7 @@ export function encodePortableExamUrl(
     | 'resultOptions'
     | 'shuffleOptions'
     | 'solutionVideoUrl'
+    | 'maxAttempts'
   >,
   parsedQs: ParsedQuestion[],
   includeAnswers: boolean,
@@ -111,6 +113,7 @@ export function encodePortableExamUrl(
   const baseOpts = resolveExamResultOptions(draft, { defaultRequireLogin: false });
   const shuffleCfg = resolveExamShuffleConfig(draft);
   const safeVideoUrl = getSafeSolutionVideoUrl(draft.solutionVideoUrl);
+  const normalizedMaxAttempts = normalizeMaxAttempts(draft.maxAttempts);
   const effectiveOpts: ExamResultOptions = includeAnswers
     ? hasAnyStudentResult(baseOpts)
       ? { ...baseOpts, requireLoginForResults: false }
@@ -142,6 +145,7 @@ export function encodePortableExamUrl(
     resultOptions: effectiveOpts,
     ...(hasActiveStudentShuffle(shuffleCfg) ? { shuffleOptions: shuffleCfg } : {}),
     ...(safeVideoUrl ? { solutionVideoUrl: safeVideoUrl } : {}),
+    ...(normalizedMaxAttempts > 0 ? { maxAttempts: normalizedMaxAttempts } : {}),
     qs: parsedQs.map(({ type, t, o }) => ({ type, t, o })),
     ans: showResults ? parsedQs.map((q) => q.a) : [],
     ...(sols.some(Boolean) ? { sols } : {}),
@@ -186,6 +190,7 @@ export function decodePortableExamFromHash(hash: string): PortableExamPayload | 
       ...(getSafeSolutionVideoUrl(data.solutionVideoUrl)
         ? { solutionVideoUrl: getSafeSolutionVideoUrl(data.solutionVideoUrl) }
         : {}),
+      maxAttempts: normalizeMaxAttempts(data.maxAttempts),
       qs: data.qs.slice(0, 120).map((q) => ({
         type: q.type === 'tf' || q.type === 'sa' || q.type === 'tl' ? q.type : 'mc',
         t: String(q.t ?? ''),
@@ -323,7 +328,17 @@ label.fld{display:block;font-weight:600;font-size:14px}
 input[type=text]{display:block;width:100%;margin-top:6px;padding:10px 12px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);font:inherit}
 button{font:inherit;font-weight:600;padding:10px 18px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
 button.go{background:var(--board);color:#fff;border-color:var(--board)}
-.timer{position:sticky;top:0;z-index:10;background:var(--bg);padding:12px 0;margin-bottom:12px;display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);font-family:'IBM Plex Mono',monospace;font-weight:600}
+.timer{position:sticky;top:0;z-index:10;background:var(--card);padding:12px 16px 10px;margin-bottom:16px;border:1px solid var(--line);border-radius:12px;box-shadow:0 4px 14px rgba(0,0,0,.06)}
+.timer-row{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.timer-meta{font-weight:700;font-size:14px;color:var(--ink)}
+.timer-box{text-align:right;font-family:'IBM Plex Mono',monospace;font-variant-numeric:tabular-nums;color:var(--accent)}
+.timer-val{font-size:28px;font-weight:800;line-height:1;letter-spacing:-.02em}
+.timer-lbl{font-family:inherit;font-size:11px;font-weight:700;margin-top:3px;opacity:.9}
+.timer.warn{border-color:#d97706;background:#fffbeb}.timer.warn .timer-box{color:#b45309}
+.timer.crit{border-color:#dc2626;background:#fef2f2}.timer.crit .timer-box{color:#b42318}
+.timer-track{height:6px;width:100%;background:rgba(0,0,0,.08);border-radius:999px;overflow:hidden;margin-top:10px}
+.timer-fill{height:100%;width:100%;transform-origin:left;background:var(--accent);transition:transform .5s ease}
+.timer.warn .timer-fill{background:#d97706}.timer.crit .timer-fill{background:#dc2626}
 .opt{display:flex;gap:10px;align-items:flex-start;margin:8px 0;cursor:pointer}
 .opt input{position:absolute;opacity:0}
 .opt i{flex:none;width:28px;height:28px;border:2px solid var(--accent);border-radius:50%;display:grid;place-items:center;font-style:normal;font-weight:700;font-size:13px}
@@ -442,7 +457,7 @@ function startExam(name,cls){
     }
     return body+'</div>';
   }).join('');
-  app.innerHTML='<div class="timer"><span>'+name+(cls?' · '+cls:'')+'</span><span id="clk"></span></div>'+qsHtml+'<button class="go" id="sub">Nộp bài</button>';
+  app.innerHTML='<div class="timer" id="tbar"><div class="timer-row"><div class="timer-meta">'+name+(cls?' · '+cls:'')+'</div><div class="timer-box"><div class="timer-val" id="clk">--:--</div><div class="timer-lbl" id="clklbl">'+(isUntimed?'Làm tự do · Đã làm':'Thời gian còn lại')+'</div></div></div>'+(isUntimed?'':'<div class="timer-track"><div class="timer-fill" id="tfill"></div></div>')+'</div>'+qsHtml+'<button class="go" id="sub">Nộp bài</button>';
   typeset();
   let confirmClick=false;
   const finish=()=>{
@@ -468,14 +483,28 @@ function startExam(name,cls){
     typeset();
   };
   document.getElementById('sub').onclick=function(){if(confirmClick)return finish();confirmClick=true;this.textContent='Bấm lần nữa để xác nhận nộp bài'};
+  const fmt=s=>{const h=Math.floor(s/3600),m=Math.floor((s%3600)/60),sc=s%60;return(h>0?String(h).padStart(2,'0')+':':'')+String(m).padStart(2,'0')+':'+String(sc).padStart(2,'0')};
   if(isUntimed){
-    const el=document.getElementById('clk');
-    if(el)el.textContent='Làm tự do';
+    const st=Date.now();
+    const tickFree=()=>{const el=document.getElementById('clk');if(el)el.textContent=fmt(Math.max(0,Math.floor((Date.now()-st)/1000)))};
+    iv=setInterval(tickFree,1000);
+    tickFree();
   }else{
+    const totalSec=Math.max(1,EXAM.minutes*60);
+    const warnAt=Math.min(300,Math.max(120,Math.floor(totalSec*0.2)));
     const tick=()=>{
       const s=Math.max(0,Math.round((end-Date.now())/1000));
       const el=document.getElementById('clk');
-      if(el)el.textContent='Còn '+Math.floor(s/60)+':'+String(s%60).padStart(2,'0');
+      const lbl=document.getElementById('clklbl');
+      const bar=document.getElementById('tbar');
+      const fill=document.getElementById('tfill');
+      if(el)el.textContent=fmt(s);
+      if(fill)fill.style.transform='scaleX('+(s/totalSec)+')';
+      if(bar){
+        bar.classList.toggle('crit',s<=120);
+        bar.classList.toggle('warn',s>120&&s<=warnAt);
+      }
+      if(lbl)lbl.textContent=s<=120?'Khẩn cấp · Sắp tự động nộp bài':s<=warnAt?'Còn ít thời gian · Chú ý soát bài':'Còn '+Math.round((s/totalSec)*100)+'% thời gian';
       if(!s)finish();
     };
     iv=setInterval(tick,1000);

@@ -25,6 +25,7 @@ import {
   describeExamResultOptions,
   describeExamShuffleConfig,
   formatExamMinutes,
+  formatMaxAttempts,
   getSafeSolutionVideoUrl,
   hasActiveStudentShuffle,
   resolveExamResultOptions,
@@ -428,7 +429,7 @@ export function WebLinkExporter({
                   Học sinh mở link này để làm bài. Khi nộp bài, điểm và bài làm được lưu tự động để giáo viên xem phổ điểm và tải file CSV ở mục Thống kê.
                 </p>
                 <p className="text-xs text-[#14503c] dark:text-[#8fd3b6] font-medium pt-0.5">
-                  Hiển thị sau khi nộp bài: {describeExamResultOptions(resolveExamResultOptions(activeExam))}
+                  Hiển thị sau khi nộp bài: {describeExamResultOptions(resolveExamResultOptions(activeExam))} · {formatMaxAttempts(activeExam.maxAttempts, true)}
                 </p>
               </div>
 
@@ -918,6 +919,7 @@ export function WebLinkExporter({
                           item.cls ? `Lớp ${item.cls}` : '',
                           formatExamMinutes(item.minutes),
                           `${item.questionCount} câu`,
+                          formatMaxAttempts(item.maxAttempts),
                           `Mã ${item.code}`,
                         ]
                           .filter(Boolean)

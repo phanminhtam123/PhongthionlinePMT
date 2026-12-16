@@ -41,8 +41,11 @@ import {
 } from './studentAuthCrypto';
 import {
   FIELD_LIMITS,
+  getSubmissionAttemptCount,
+  getSubmissionAttempts,
   hasAnyStudentResult,
   normalizeExamMinutes,
+  normalizeMaxAttempts,
   resolveExamResultOptions,
   resolveExamShuffleConfig,
   validateSolutionVideoUrl,
@@ -56,6 +59,7 @@ import {
   type StudentRegistrationRecord,
   type StudentRegistrationSettings,
   type StudentRegistrationStatus,
+  type SubmissionAttempt,
   type SubmissionRecord,
   type TeacherAllowlistEntry,
   type UserProfile,
@@ -186,7 +190,7 @@ export function formatFirestoreErrorForUser(error: unknown, fallback: string): s
   }
   if (underlying.includes('permission') || underlying.includes('insufficient')) {
     if (path.includes('/submissions')) {
-      return 'Không thể ghi nhận bài nộp (có thể em đã nộp đề này trước đó hoặc phiên đăng nhập đã hết hạn). Hãy tải lại trang.';
+      return 'Không thể ghi nhận bài nộp (có thể đề đã bị khóa, em đã hết số lượt làm bài cho phép, hoặc phiên đăng nhập đã hết hạn). Hãy tải lại trang.';
     }
     if (path.startsWith('teacherAllowlist')) {
       return 'Chỉ tài khoản Quản trị viên mới có quyền quản lý danh sách Giáo viên.';
@@ -1757,6 +1761,8 @@ export async function saveExamToCloud(
   }
   const normalizedVideoUrl = videoValidation.url;
 
+  const normalizedMaxAttempts = normalizeMaxAttempts(draft.maxAttempts);
+
   try {
     const effectiveLocked = Boolean(draft.locked);
     const batch = writeBatch(db);
@@ -1766,6 +1772,7 @@ export async function saveExamToCloud(
         school,
         cls,
         minutes,
+        maxAttempts: normalizedMaxAttempts,
         show: effectiveShow,
         resultOptions,
         shuffleOptions,
@@ -1783,6 +1790,7 @@ export async function saveExamToCloud(
         school,
         cls,
         minutes,
+        maxAttempts: normalizedMaxAttempts,
         show: effectiveShow,
         resultOptions,
         shuffleOptions,
@@ -1801,6 +1809,7 @@ export async function saveExamToCloud(
         school,
         cls,
         minutes,
+        maxAttempts: normalizedMaxAttempts,
         show: effectiveShow,
         resultOptions,
         shuffleOptions,
@@ -1819,6 +1828,7 @@ export async function saveExamToCloud(
         school,
         cls,
         minutes,
+        maxAttempts: normalizedMaxAttempts,
         show: effectiveShow,
         resultOptions,
         shuffleOptions,
@@ -1850,6 +1860,7 @@ export async function saveExamToCloud(
     school,
     cls,
     minutes,
+    maxAttempts: normalizedMaxAttempts,
     show: effectiveShow,
     resultOptions,
     shuffleOptions,
@@ -1959,6 +1970,38 @@ export async function setExamSolutionVideoUrl(
   }
 }
 
+export async function setExamMaxAttempts(
+  examCode: string,
+  maxAttempts: number,
+): Promise<number> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    throw new Error('Vui lòng đăng nhập tài khoản giáo viên đã xác thực.');
+  }
+  const cleanCode = String(examCode || '').trim().toLowerCase();
+  if (!FIELD_LIMITS.CODE_PATTERN.test(cleanCode) || cleanCode.length < FIELD_LIMITS.CODE_MIN) {
+    throw new Error('Mã đề thi không hợp lệ.');
+  }
+  const normalized = normalizeMaxAttempts(maxAttempts);
+  const path = `exams/${cleanCode}`;
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'keys', cleanCode), {
+      maxAttempts: normalized,
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'exams', cleanCode), {
+      maxAttempts: normalized,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+    publishedExamCache.delete(cleanCode);
+    return normalized;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function fetchPublishedExam(
   code: string,
   options?: { forceFresh?: boolean },
@@ -2012,6 +2055,10 @@ export async function submitExamAnswers(
   answers: string[],
   isExamOwnerPreview: boolean,
   classroomSession?: ClassroomStudentSession | null,
+  options?: {
+    scoreHint?: number | null;
+    maxAttempts?: number;
+  },
 ): Promise<SubmissionRecord> {
   const user = auth.currentUser;
   const useClassSession = !user && Boolean(classroomSession?.member?.authKey);
@@ -2037,6 +2084,94 @@ export async function submitExamAnswers(
   const subRef = doc(db, 'exams', examCode, 'submissions', studentUid);
   const path = `exams/${examCode}/submissions/${studentUid}`;
   const cacheKey = `${examCode}:${studentUid}`;
+  const nowMs = Date.now();
+  const validScoreHint =
+    typeof options?.scoreHint === 'number' && Number.isFinite(options.scoreHint)
+      ? Math.round(options.scoreHint * 100) / 100
+      : undefined;
+
+  let existingRecord: SubmissionRecord | null = null;
+  try {
+    const snap = await getDoc(subRef);
+    if (snap.exists()) {
+      existingRecord = { id: snap.id, ...(snap.data() as SubmissionRecord) };
+    }
+  } catch {
+    existingRecord = null;
+  }
+
+  if (existingRecord) {
+    const prevCount = getSubmissionAttemptCount(existingRecord);
+    const effectiveMax = normalizeMaxAttempts(options?.maxAttempts);
+    if (!isExamOwnerPreview) {
+      if (effectiveMax > 0 && prevCount >= effectiveMax) {
+        writeTimedCache(submissionCache, cacheKey, existingRecord);
+        throw new Error(
+          `Em đã sử dụng hết ${effectiveMax} lượt làm bài cho đề thi này.`,
+        );
+      }
+      if (prevCount >= FIELD_LIMITS.MAX_ATTEMPTS_MAX) {
+        writeTimedCache(submissionCache, cacheKey, existingRecord);
+        throw new Error(
+          `Em đã đạt giới hạn tối đa ${FIELD_LIMITS.MAX_ATTEMPTS_MAX} lượt làm bài lưu trên hệ thống cho đề thi này.`,
+        );
+      }
+    }
+
+    const nextAttemptCount = Math.min(FIELD_LIMITS.MAX_ATTEMPTS_MAX, prevCount + 1);
+    const prevAttempts = getSubmissionAttempts(existingRecord);
+    const newAttempt: SubmissionAttempt = {
+      attemptNumber: nextAttemptCount,
+      answers: cleanAnswers,
+      submittedAtMs: nowMs,
+      ...(validScoreHint !== undefined ? { score: validScoreHint } : {}),
+    };
+    const nextAttempts = [...prevAttempts, newAttempt].slice(-FIELD_LIMITS.MAX_ATTEMPTS_MAX);
+
+    try {
+      await updateDoc(subRef, {
+        studentName: cleanName,
+        studentClass: cleanClass,
+        answers: cleanAnswers,
+        attemptCount: nextAttemptCount,
+        attempts: nextAttempts,
+        submittedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      const errCode = (error as { code?: string })?.code || '';
+      const errMsg = error instanceof Error ? error.message.toLowerCase() : '';
+      if (errCode === 'permission-denied' || errMsg.includes('permission') || errMsg.includes('insufficient')) {
+        if (!isExamOwnerPreview && effectiveMax > 0) {
+          throw new Error(
+            `Không thể nộp thêm lượt làm bài (có thể đã hết ${effectiveMax} lượt cho phép hoặc đề đã bị khóa).`,
+          );
+        }
+      }
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+
+    const savedRec: SubmissionRecord = {
+      id: studentUid,
+      examCode,
+      studentUid,
+      studentName: cleanName,
+      studentClass: cleanClass,
+      classCode: existingRecord.classCode ?? classCode,
+      answers: cleanAnswers,
+      attemptCount: nextAttemptCount,
+      attempts: nextAttempts,
+      status: 'submitted',
+    };
+    writeTimedCache(submissionCache, cacheKey, savedRec);
+    return savedRec;
+  }
+
+  const firstAttempt: SubmissionAttempt = {
+    attemptNumber: 1,
+    answers: cleanAnswers,
+    submittedAtMs: nowMs,
+    ...(validScoreHint !== undefined ? { score: validScoreHint } : {}),
+  };
 
   const payload = {
     examCode,
@@ -2045,65 +2180,16 @@ export async function submitExamAnswers(
     studentClass: cleanClass,
     classCode,
     answers: cleanAnswers,
+    attemptCount: 1,
+    attempts: [firstAttempt],
     status: 'submitted' as const,
     submittedAt: serverTimestamp(),
   };
 
-  // Fast single-write path: for students, write directly in 1 round-trip instead of pre-reading with getDoc.
-  // Firestore Rules enforce terminal create-only submissions for students; only check existing doc on owner preview or conflict error.
-  if (isExamOwnerPreview && user) {
-    let existingSub = false;
-    try {
-      const snap = await getDoc(subRef);
-      existingSub = snap.exists();
-    } catch {
-      existingSub = false;
-    }
-    try {
-      if (existingSub) {
-        await updateDoc(subRef, {
-          studentName: cleanName,
-          studentClass: cleanClass,
-          answers: cleanAnswers,
-          submittedAt: serverTimestamp(),
-        });
-      } else {
-        await setDoc(subRef, payload);
-      }
-    } catch (error) {
-      handleFirestoreError(
-        error,
-        existingSub ? OperationType.UPDATE : OperationType.CREATE,
-        path,
-      );
-    }
-  } else {
-    try {
-      await setDoc(subRef, payload);
-    } catch (error) {
-      const errCode = (error as { code?: string })?.code || '';
-      const errMsg = error instanceof Error ? error.message.toLowerCase() : '';
-      if (errCode === 'permission-denied' || errMsg.includes('permission') || errMsg.includes('insufficient')) {
-        try {
-          const existingSnap = await getDoc(subRef);
-          if (existingSnap.exists()) {
-            const existingRec: SubmissionRecord = {
-              id: existingSnap.id,
-              ...(existingSnap.data() as SubmissionRecord),
-            };
-            writeTimedCache(submissionCache, cacheKey, existingRec);
-            throw new Error(
-              'Em đã nộp bài thi này trước đó rồi. Mỗi tài khoản học sinh chỉ được nộp một lần.',
-            );
-          }
-        } catch (innerErr) {
-          if (innerErr instanceof Error && innerErr.message.includes('đã nộp bài thi này')) {
-            throw innerErr;
-          }
-        }
-      }
-      handleFirestoreError(error, OperationType.CREATE, path);
-    }
+  try {
+    await setDoc(subRef, payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
   }
 
   const savedRec: SubmissionRecord = {
@@ -2114,6 +2200,8 @@ export async function submitExamAnswers(
     studentClass: cleanClass,
     classCode,
     answers: cleanAnswers,
+    attemptCount: 1,
+    attempts: [firstAttempt],
     status: 'submitted',
   };
   writeTimedCache(submissionCache, cacheKey, savedRec);

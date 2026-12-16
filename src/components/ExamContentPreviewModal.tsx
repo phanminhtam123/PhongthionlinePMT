@@ -13,6 +13,8 @@ import {
   X,
 } from 'lucide-react';
 import {
+  formatExamMinutes,
+  formatMaxAttempts,
   getSafeSolutionVideoUrl,
   type ExamKeyRecord,
   type ParsedQuestion,
@@ -112,7 +114,9 @@ export function ExamContentPreviewModal({
               <span aria-hidden="true">·</span>
               <span>{parsedQs.length} câu hỏi</span>
               <span aria-hidden="true">·</span>
-              <span>{exam.minutes} phút</span>
+              <span>{formatExamMinutes(exam.minutes)}</span>
+              <span aria-hidden="true">·</span>
+              <span>{formatMaxAttempts(exam.maxAttempts)}</span>
               {exam.school && (
                 <>
                   <span aria-hidden="true">·</span>

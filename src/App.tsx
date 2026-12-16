@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { LogIn, LogOut, Moon, ShieldCheck, Sun } from 'lucide-react';
+import { BookOpen, LogIn, LogOut, Moon, Palette, ShieldCheck, Sun } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
   DEFAULT_EXAM_RESULT_OPTIONS,
@@ -31,6 +31,7 @@ import {
   resolveGoogleRedirectResult,
   saveExamToCloud,
   setExamLinkLocked,
+  setExamMaxAttempts,
   setExamSolutionVideoUrl,
   subscribeAuth,
 } from './lib/firebase';
@@ -45,6 +46,14 @@ import {
   recreateQuestionFromImageInExam,
   rescanSingleQuestionInExam,
 } from './lib/wordQuestionPipeline';
+import {
+  DEFAULT_UI_PREFERENCES,
+  applyUiPreferencesToDom,
+  loadUiPreferences,
+  saveUiPreferences,
+  type AppSurfaceMode,
+  type UiPreferences,
+} from './lib/uiPreferences';
 import { ExamInfoTab } from './components/ExamInfoTab';
 import { ExamEditorTab } from './components/ExamEditorTab';
 import { ExamAuditTab, questionFingerprint } from './components/ExamAuditTab';
@@ -53,6 +62,8 @@ import { StatsTab } from './components/StatsTab';
 import { StudentExamView } from './components/StudentExamView';
 import { RolePortalView } from './components/RolePortalView';
 import { TeacherAccessManagerModal } from './components/TeacherAccessManagerModal';
+import { AppearanceSettingsModal } from './components/AppearanceSettingsModal';
+import { LogoutConfirmModal } from './components/LogoutConfirmModal';
 import { MyExamsTab } from './components/MyExamsTab';
 import { ClassroomsTab } from './components/ClassroomsTab';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -112,6 +123,7 @@ function createInitialDraft(): ExamDraft {
     school: '',
     cls: '',
     minutes: 0,
+    maxAttempts: 0,
     show: true,
     solutionVideoUrl: '',
     resultOptions: { ...DEFAULT_EXAM_RESULT_OPTIONS },
@@ -184,36 +196,51 @@ export default function App() {
   const [openShuffleSignal, setOpenShuffleSignal] = useState(0);
   const [pendingBatchFiles, setPendingBatchFiles] = useState<File[] | null>(null);
   const [statsSelectedCode, setStatsSelectedCode] = useState<string>('');
+  const [statsInitialMode, setStatsInitialMode] = useState<'exam' | 'class'>('exam');
+  const [statsSelectedClassCode, setStatsSelectedClassCode] = useState<string>('');
   const [cloudExams, setCloudExams] = useState<ExamKeyRecord[]>([]);
   const [loadingExams, setLoadingExams] = useState(false);
   const [saving, setSaving] = useState(false);
   const [rescanningIndices, setRescanningIndices] = useState<number[]>([]);
   const [rescanningAll, setRescanningAll] = useState(false);
   const [toast, setToast] = useState('');
-  const [darkMode, setDarkMode] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    try {
-      const stored = localStorage.getItem('math_exam_theme');
-      if (stored === 'dark') return true;
-      if (stored === 'light') return false;
-    } catch {
-      // ignore
-    }
-    return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false;
-  });
+  const [uiPrefs, setUiPrefs] = useState<UiPreferences>(() => loadUiPreferences());
+  const [appearanceOpen, setAppearanceOpen] = useState(false);
+  const [appearancePrioritizeExam, setAppearancePrioritizeExam] = useState(false);
+  const [isStudentTaking, setIsStudentTaking] = useState(false);
+  const [logoutConfirmMode, setLogoutConfirmMode] = useState<null | 'google' | 'classroom'>(null);
+  const [logoutBusy, setLogoutBusy] = useState(false);
 
-  // Sync dark mode class on <html>
+  // Sync full UI & exam appearance preferences to <html> and localStorage
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', darkMode);
-    try {
-      localStorage.setItem('math_exam_theme', darkMode ? 'dark' : 'light');
-    } catch {
-      // ignore
-    }
-  }, [darkMode]);
+    applyUiPreferencesToDom(uiPrefs);
+    saveUiPreferences(uiPrefs);
+  }, [uiPrefs]);
 
   const notify = useCallback((message: string) => {
     setToast(message);
+  }, []);
+
+  const handleUpdateUiPrefs = useCallback((patch: Partial<UiPreferences>) => {
+    setUiPrefs((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const handleResetUiPrefs = useCallback(() => {
+    setUiPrefs({ ...DEFAULT_UI_PREFERENCES });
+    notify('Đã khôi phục giao diện mặc định.');
+  }, [notify]);
+
+  const openAppearanceModal = useCallback((prioritizeExam = false) => {
+    setAppearancePrioritizeExam(prioritizeExam);
+    setAppearanceOpen(true);
+  }, []);
+
+  const cycleSurfaceMode = useCallback(() => {
+    setUiPrefs((prev) => {
+      const order: AppSurfaceMode[] = ['light', 'sepia', 'dark'];
+      const next = order[(order.indexOf(prev.surface) + 1) % order.length];
+      return { ...prev, surface: next };
+    });
   }, []);
 
   useEffect(() => {
@@ -646,16 +673,36 @@ export default function App() {
     }
   };
 
-  const handleSignOut = async () => {
+  const handleRequestSignOut = async () => {
+    setLogoutConfirmMode('google');
+  };
+
+  const handleRequestClassroomLogout = () => {
+    setLogoutConfirmMode('classroom');
+  };
+
+  const handleConfirmLogout = async () => {
+    if (logoutBusy || !logoutConfirmMode) return;
+    if (logoutConfirmMode === 'classroom') {
+      setClassroomSession(null);
+      setLogoutConfirmMode(null);
+      notify('Đã rời khỏi lớp học.');
+      return;
+    }
+
+    setLogoutBusy(true);
     try {
       await logoutUser();
       setUserProfile(null);
       setPendingTeacherVerify(false);
       setVerifyError('');
       setAccessManagerOpen(false);
+      setLogoutConfirmMode(null);
       notify('Đã đăng xuất.');
     } catch {
       notify('Không thể đăng xuất lúc này.');
+    } finally {
+      setLogoutBusy(false);
     }
   };
 
@@ -743,6 +790,24 @@ export default function App() {
       const msg = formatFirestoreErrorForUser(err, 'Không thể lưu link video bài giải.');
       notify(msg);
       throw new Error(msg);
+    }
+  };
+
+  const handleUpdateExamMaxAttempts = async (exam: ExamKeyRecord, maxAttempts: number) => {
+    if (!user || !isVerifiedTeacher) return;
+    try {
+      const saved = await setExamMaxAttempts(exam.code, maxAttempts);
+      setCloudExams((prev) =>
+        prev.map((e) => (e.code === exam.code ? { ...e, maxAttempts: saved } : e)),
+      );
+      setDraft((prev) => (prev.code === exam.code ? { ...prev, maxAttempts: saved } : prev));
+      notify(
+        saved === 0
+          ? `Đã mở cho học sinh làm nhiều lần với đề "${exam.name}".`
+          : `Đã cập nhật giới hạn tối đa ${saved} lần làm bài cho đề "${exam.name}".`,
+      );
+    } catch (err) {
+      notify(formatFirestoreErrorForUser(err, 'Không thể cập nhật số lần làm bài cho phép.'));
     }
   };
 
@@ -961,6 +1026,8 @@ export default function App() {
   const showTeacherStudio = route.view === 'teacher' && isVerifiedTeacher;
   const showTeacherBackButton = isStudentRoute && openedFromTeacher && isVerifiedTeacher;
   const showAuthControl = route.view !== 'student_portable';
+  const hideChromeForFocus = isStudentRoute && isStudentTaking && uiPrefs.focusMode;
+  const containerWidthClass = uiPrefs.widthMode === 'wide' ? 'max-w-7xl' : 'max-w-6xl';
 
   const roleLabel =
     userProfile?.role === 'admin'
@@ -974,159 +1041,175 @@ export default function App() {
             : 'Chờ xác thực';
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#f3f6f4] dark:bg-[#101714] text-[#17231e] dark:text-[#e6eee9]">
-      {/* Strict 3-zone Top Bar Contract */}
-      <header className="bg-[#14503c] text-white border-b-4 border-[#f2c14e]">
-        <div className="max-w-6xl mx-auto px-5 h-16 flex items-center justify-between gap-6">
-          {/* Zone 1: Brand Wordmark (non-navigable in strict student exam mode) */}
-          {!isStudentRoute || showTeacherBackButton ? (
-            <button
-              type="button"
-              onClick={navigateToTeacher}
-              className="text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Phòng thi Toán online
-            </button>
-          ) : (
-            <span className="text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0 select-none">
-              Phòng thi Toán online
-            </span>
-          )}
-
-          {/* Zone 2: Navigation (Verified Teacher studio only; completely hidden from students) */}
-          <nav className="hidden lg:flex items-center gap-5" aria-label="Điều hướng chính">
-            {showTeacherStudio ? (
-              teacherNavItems.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setTab(item.id)}
-                  className={`py-1.5 text-sm font-semibold whitespace-nowrap shrink-0 transition-colors border-b-2 cursor-pointer ${
-                    tab === item.id
-                      ? 'text-[#f2c14e] border-[#f2c14e]'
-                      : 'text-white/85 border-transparent hover:text-white'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))
-            ) : showTeacherBackButton ? (
-              <button
-                type="button"
-                onClick={navigateToTeacher}
-                className="py-1.5 text-sm font-semibold text-white/90 hover:text-[#f2c14e] whitespace-nowrap shrink-0 transition-colors cursor-pointer"
-              >
-                Quay lại trang giáo viên
-              </button>
-            ) : null}
-          </nav>
-
-          {/* Zone 3: PWA Install + Role-labeled Auth Control (+ Admin Teacher Grant button) */}
-          <div className="shrink-0 flex items-center gap-2">
-            <PWAInstallButton variant="header" onNotify={notify} />
-
-            {isAdmin && showTeacherStudio && (
-              <button
-                type="button"
-                onClick={() => setAccessManagerOpen(true)}
-                title="Trang Quản trị: Duyệt đăng ký Học sinh & Cấp quyền Giáo viên"
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#f2c14e] hover:bg-[#e7b540] text-[#17231e] text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Quản trị</span>
-                {pendingStudentCount > 0 && (
-                  <span className="px-1.5 py-0.5 rounded bg-[#b5382a] text-white text-[10px] font-bold leading-none tabular-nums">
-                    {pendingStudentCount}
-                  </span>
-                )}
-              </button>
-            )}
-
-            {showAuthControl ? (
-              user ? (
-                <button
-                  type="button"
-                  onClick={handleSignOut}
-                  title={`${roleLabel} · ${user.email || ''} (Bấm để đăng xuất)`}
-                  className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white/12 hover:bg-white/20 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <span className="px-1.5 py-0.5 rounded bg-[#f2c14e]/20 text-[#f2c14e] text-[10px] font-bold uppercase tracking-wide">
-                    {roleLabel}
-                  </span>
-                  <span className="max-w-[110px] truncate hidden sm:inline">
-                    {user.displayName || user.email}
-                  </span>
-                  <LogOut className="w-3.5 h-3.5" />
-                </button>
-              ) : classroomSession ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setClassroomSession(null);
-                    notify('Đã rời khỏi lớp học.');
-                  }}
-                  title={`Lớp ${classroomSession.classroom.code} · ${classroomSession.member.fullName} (Bấm để rời lớp)`}
-                  className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white/12 hover:bg-white/20 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <span className="px-1.5 py-0.5 rounded bg-[#f2c14e]/20 text-[#f2c14e] text-[10px] font-bold font-mono uppercase tracking-wide">
-                    {classroomSession.classroom.code}
-                  </span>
-                  <span className="max-w-[110px] truncate hidden sm:inline">
-                    {classroomSession.member.fullName}
-                  </span>
-                  <LogOut className="w-3.5 h-3.5" />
-                </button>
-              ) : isStudentRoute ? (
-                <button
-                  type="button"
-                  onClick={handleLoginAsStudent}
-                  disabled={authBusy}
-                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#f2c14e] text-[#17231e] hover:bg-[#e7b540] text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <LogIn className="w-3.5 h-3.5" />
-                  <span>Đăng nhập (Học sinh)</span>
-                </button>
-              ) : null
-            ) : null}
-          </div>
-        </div>
-
-        {/* Mobile & tablet navigation row (Verified Teacher studio or teacher preview only) */}
-        {(showTeacherStudio || showTeacherBackButton) && (
-          <nav
-            className="lg:hidden border-t border-white/15 px-4 py-2 flex items-center gap-4 overflow-x-auto"
-            aria-label="Điều hướng di động"
+    <div className="min-h-screen flex flex-col bg-[var(--canvas-bg)] text-[var(--ink)] transition-colors">
+      {/* Strict 3-zone Top Bar Contract (auto-hidden when student enables Focus Mode during an active exam) */}
+      {!hideChromeForFocus && (
+        <header className="bg-[var(--board)] text-white border-b-4 border-[var(--chalk)] transition-colors">
+          <div
+            className={`${containerWidthClass} mx-auto px-5 h-16 flex items-center justify-between gap-4 sm:gap-6`}
           >
-            {showTeacherStudio ? (
-              teacherNavItems.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setTab(item.id)}
-                  className={`text-xs font-semibold whitespace-nowrap shrink-0 pb-1 border-b-2 ${
-                    tab === item.id
-                      ? 'text-[#f2c14e] border-[#f2c14e]'
-                      : 'text-white/80 border-transparent'
-                  }`}
-                >
-                  {item.label}
-                </button>
-              ))
-            ) : (
+            {/* Zone 1: Brand Wordmark (non-navigable in strict student exam mode) */}
+            {!isStudentRoute || showTeacherBackButton ? (
               <button
                 type="button"
                 onClick={navigateToTeacher}
-                className="text-xs font-semibold text-[#f2c14e] whitespace-nowrap shrink-0"
+                className="text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0 cursor-pointer"
               >
-                Quay lại trang giáo viên
+                Phòng thi Toán online
               </button>
+            ) : (
+              <span className="text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0 select-none">
+                Phòng thi Toán online
+              </span>
             )}
-          </nav>
-        )}
-      </header>
+
+            {/* Zone 2: Navigation (Verified Teacher studio only; completely hidden from students) */}
+            <nav className="hidden lg:flex items-center gap-5" aria-label="Điều hướng chính">
+              {showTeacherStudio ? (
+                teacherNavItems.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setTab(item.id)}
+                    className={`py-1.5 text-sm font-semibold whitespace-nowrap shrink-0 transition-colors border-b-2 cursor-pointer ${
+                      tab === item.id
+                        ? 'text-[var(--chalk)] border-[var(--chalk)]'
+                        : 'text-white/85 border-transparent hover:text-white'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))
+              ) : showTeacherBackButton ? (
+                <button
+                  type="button"
+                  onClick={navigateToTeacher}
+                  className="py-1.5 text-sm font-semibold text-white/90 hover:text-[var(--chalk)] whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                >
+                  Quay lại trang giáo viên
+                </button>
+              ) : null}
+            </nav>
+
+            {/* Zone 3: Appearance + PWA Install + Role-labeled Auth Control (+ Admin Teacher Grant button) */}
+            <div className="shrink-0 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => openAppearanceModal(isStudentRoute)}
+                title="Tùy chỉnh giao diện ứng dụng và giao diện làm bài"
+                aria-label="Tùy chỉnh giao diện"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-white/12 hover:bg-white/22 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Palette className="w-3.5 h-3.5 text-[var(--chalk)]" />
+                <span className="hidden md:inline">Giao diện</span>
+              </button>
+
+              <PWAInstallButton variant="header" onNotify={notify} />
+
+              {isAdmin && showTeacherStudio && (
+                <button
+                  type="button"
+                  onClick={() => setAccessManagerOpen(true)}
+                  title="Trang Quản trị: Duyệt đăng ký Học sinh & Cấp quyền Giáo viên"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[var(--chalk)] hover:brightness-95 text-[#17231e] text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Quản trị</span>
+                  {pendingStudentCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded bg-[#b5382a] text-white text-[10px] font-bold leading-none tabular-nums">
+                      {pendingStudentCount}
+                    </span>
+                  )}
+                </button>
+              )}
+
+              {showAuthControl ? (
+                user ? (
+                  <button
+                    type="button"
+                    onClick={handleRequestSignOut}
+                    title={`${roleLabel} · ${user.email || ''} (Bấm để đăng xuất)`}
+                    className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white/12 hover:bg-white/20 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <span className="px-1.5 py-0.5 rounded bg-white/15 text-[var(--chalk)] text-[10px] font-bold uppercase tracking-wide">
+                      {roleLabel}
+                    </span>
+                    <span className="max-w-[110px] truncate hidden sm:inline">
+                      {user.displayName || user.email}
+                    </span>
+                    <LogOut className="w-3.5 h-3.5" />
+                  </button>
+                ) : classroomSession ? (
+                  <button
+                    type="button"
+                    onClick={handleRequestClassroomLogout}
+                    title={`Lớp ${classroomSession.classroom.code} · ${classroomSession.member.fullName} (Bấm để rời lớp)`}
+                    className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white/12 hover:bg-white/20 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <span className="px-1.5 py-0.5 rounded bg-white/15 text-[var(--chalk)] text-[10px] font-bold font-mono uppercase tracking-wide">
+                      {classroomSession.classroom.code}
+                    </span>
+                    <span className="max-w-[110px] truncate hidden sm:inline">
+                      {classroomSession.member.fullName}
+                    </span>
+                    <LogOut className="w-3.5 h-3.5" />
+                  </button>
+                ) : isStudentRoute ? (
+                  <button
+                    type="button"
+                    onClick={handleLoginAsStudent}
+                    disabled={authBusy}
+                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[var(--chalk)] text-[#17231e] hover:brightness-95 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <LogIn className="w-3.5 h-3.5" />
+                    <span>Đăng nhập (Học sinh)</span>
+                  </button>
+                ) : null
+              ) : null}
+            </div>
+          </div>
+
+          {/* Mobile & tablet navigation row (Verified Teacher studio or teacher preview only) */}
+          {(showTeacherStudio || showTeacherBackButton) && (
+            <nav
+              className="lg:hidden border-t border-white/15 px-4 py-2 flex items-center gap-4 overflow-x-auto"
+              aria-label="Điều hướng di động"
+            >
+              {showTeacherStudio ? (
+                teacherNavItems.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setTab(item.id)}
+                    className={`text-xs font-semibold whitespace-nowrap shrink-0 pb-1 border-b-2 ${
+                      tab === item.id
+                        ? 'text-[var(--chalk)] border-[var(--chalk)]'
+                        : 'text-white/80 border-transparent'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))
+              ) : (
+                <button
+                  type="button"
+                  onClick={navigateToTeacher}
+                  className="text-xs font-semibold text-[var(--chalk)] whitespace-nowrap shrink-0"
+                >
+                  Quay lại trang giáo viên
+                </button>
+              )}
+            </nav>
+          )}
+        </header>
+      )}
 
       {/* Main Content */}
-      <main className="flex-1 max-w-6xl w-full mx-auto px-5 py-6 sm:py-8">
+      <main
+        className={`flex-1 ${containerWidthClass} w-full mx-auto px-5 ${
+          hideChromeForFocus ? 'py-4 sm:py-5' : 'py-6 sm:py-8'
+        }`}
+      >
         {route.view === 'teacher' && !showTeacherStudio && (
           <RolePortalView
             user={user}
@@ -1141,10 +1224,7 @@ export default function App() {
               setClassroomSession(session);
               setVerifyError('');
             }}
-            onClassroomLogout={() => {
-              setClassroomSession(null);
-              notify('Đã rời khỏi lớp học.');
-            }}
+            onClassroomLogout={handleRequestClassroomLogout}
             onLoginAsTeacher={handleLoginAsTeacher}
             onLoginAsStudent={handleLoginAsStudent}
             onVerifyTeacherPhone={handleVerifyTeacherPhone}
@@ -1153,7 +1233,7 @@ export default function App() {
               setVerifyError('');
               setPendingTeacherVerify(true);
             }}
-            onSignOut={handleSignOut}
+            onSignOut={handleRequestSignOut}
             onEnterExamCode={handleEnterExamCode}
             onNotify={notify}
           />
@@ -1165,6 +1245,11 @@ export default function App() {
             user={user}
             cloudExams={cloudExams}
             defaultSchool={draft.school}
+            onOpenClassStats={(classCode) => {
+              setStatsInitialMode('class');
+              setStatsSelectedClassCode(classCode);
+              setTab(4);
+            }}
             onNotify={notify}
           />
         )}
@@ -1195,6 +1280,7 @@ export default function App() {
                   school: ex.school,
                   cls: ex.cls,
                   minutes: ex.minutes,
+                  maxAttempts: ex.maxAttempts ?? 0,
                   show: ex.show,
                   locked: ex.locked,
                   solutionVideoUrl: ex.solutionVideoUrl || '',
@@ -1213,6 +1299,7 @@ export default function App() {
                   school: ex.school,
                   cls: ex.cls,
                   minutes: ex.minutes,
+                  maxAttempts: ex.maxAttempts ?? 0,
                   show: ex.show,
                   locked: ex.locked,
                   solutionVideoUrl: ex.solutionVideoUrl || '',
@@ -1232,6 +1319,7 @@ export default function App() {
                   school: ex.school,
                   cls: ex.cls,
                   minutes: ex.minutes,
+                  maxAttempts: ex.maxAttempts ?? 0,
                   show: ex.show,
                   locked: ex.locked,
                   solutionVideoUrl: ex.solutionVideoUrl || '',
@@ -1251,6 +1339,7 @@ export default function App() {
                 notify(`Đã mở "${itemDraft.name}" trong mục Kiểm duyệt đề để rà soát & quét lại câu lỗi.`);
               }}
               onGoToStatsForExam={(code) => {
+                setStatsInitialMode('exam');
                 setStatsSelectedCode(code);
                 setTab(4);
               }}
@@ -1382,6 +1471,7 @@ export default function App() {
                 school: ex.school,
                 cls: ex.cls,
                 minutes: ex.minutes,
+                maxAttempts: ex.maxAttempts ?? 0,
                 show: ex.show,
                 locked: ex.locked,
                 solutionVideoUrl: ex.solutionVideoUrl || '',
@@ -1405,6 +1495,7 @@ export default function App() {
                   school: examToLoad.school,
                   cls: examToLoad.cls,
                   minutes: examToLoad.minutes,
+                  maxAttempts: examToLoad.maxAttempts ?? 0,
                   show: examToLoad.show,
                   locked: examToLoad.locked,
                   solutionVideoUrl: examToLoad.solutionVideoUrl || '',
@@ -1430,6 +1521,8 @@ export default function App() {
             user={user}
             cloudExams={cloudExams}
             initialSelectedCode={statsSelectedCode}
+            initialMode={statsInitialMode}
+            initialClassCode={statsSelectedClassCode}
             onSignIn={async () => {
               await handleLoginAsTeacher('');
             }}
@@ -1440,6 +1533,7 @@ export default function App() {
                 school: ex.school,
                 cls: ex.cls,
                 minutes: ex.minutes,
+                maxAttempts: ex.maxAttempts ?? 0,
                 show: ex.show,
                 locked: ex.locked,
                 solutionVideoUrl: ex.solutionVideoUrl || '',
@@ -1458,6 +1552,7 @@ export default function App() {
                 school: ex.school,
                 cls: ex.cls,
                 minutes: ex.minutes,
+                maxAttempts: ex.maxAttempts ?? 0,
                 show: ex.show,
                 locked: ex.locked,
                 solutionVideoUrl: ex.solutionVideoUrl || '',
@@ -1477,6 +1572,7 @@ export default function App() {
                 school: ex.school,
                 cls: ex.cls,
                 minutes: ex.minutes,
+                maxAttempts: ex.maxAttempts ?? 0,
                 show: ex.show,
                 locked: ex.locked,
                 solutionVideoUrl: ex.solutionVideoUrl || '',
@@ -1491,6 +1587,7 @@ export default function App() {
             onOpenExamInApp={(url) => navigateToExamUrl(url, true)}
             onToggleLockExam={handleToggleExamLock}
             onUpdateSolutionVideoUrl={handleUpdateExamVideoUrl}
+            onUpdateMaxAttempts={handleUpdateExamMaxAttempts}
             onDeleteExam={handleDeleteCloudExam}
             onNotify={notify}
           />
@@ -1502,6 +1599,10 @@ export default function App() {
             examCode={route.examCode}
             user={user}
             classroomSession={classroomSession}
+            uiPrefs={uiPrefs}
+            onUpdateUiPrefs={handleUpdateUiPrefs}
+            onOpenAppearance={() => openAppearanceModal(true)}
+            onTakingStageChange={setIsStudentTaking}
             onSignIn={handleLoginAsStudent}
             onGoToClassroomLogin={navigateToTeacher}
             onBackToClassroom={classroomSession ? navigateToTeacher : undefined}
@@ -1515,6 +1616,10 @@ export default function App() {
             portableExam={route.portableExam}
             user={user}
             classroomSession={classroomSession}
+            uiPrefs={uiPrefs}
+            onUpdateUiPrefs={handleUpdateUiPrefs}
+            onOpenAppearance={() => openAppearanceModal(true)}
+            onTakingStageChange={setIsStudentTaking}
             onSignIn={handleLoginAsStudent}
             onGoToClassroomLogin={navigateToTeacher}
             onBackToClassroom={classroomSession ? navigateToTeacher : undefined}
@@ -1523,27 +1628,86 @@ export default function App() {
         )}
       </main>
 
-      {/* Quiet Footer with Theme Switch */}
-      <footer className="border-t border-[#dde6e1] dark:border-[#24322b] py-4 px-5">
-        <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-4 text-xs text-[#546960] dark:text-[#98aea3]">
-          <span>
-            {isStudentRoute
-              ? 'Phòng thi Toán online · Khu vực làm bài trực tuyến'
-              : 'Phòng thi Toán online · Phân quyền Giáo viên / Học sinh'}
-          </span>
-          <div className="flex items-center gap-4">
-            <PWAInstallButton variant="footer" onNotify={notify} />
-            <button
-              type="button"
-              onClick={() => setDarkMode((v) => !v)}
-              className="inline-flex items-center gap-1.5 font-medium text-[#17231e] dark:text-[#e6eee9] hover:text-[#14503c] dark:hover:text-[#8fd3b6] transition-colors cursor-pointer"
-            >
-              {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-              <span>{darkMode ? 'Giao diện sáng' : 'Giao diện tối'}</span>
-            </button>
+      {/* Quiet Footer with Surface Cycle & Full Appearance Customization */}
+      {!hideChromeForFocus && (
+        <footer className="border-t border-[var(--card-border)] py-4 px-5">
+          <div
+            className={`${containerWidthClass} mx-auto flex flex-wrap items-center justify-between gap-4 text-xs text-[var(--muted)]`}
+          >
+            <span>
+              {isStudentRoute
+                ? 'Phòng thi Toán online · Khu vực làm bài trực tuyến'
+                : 'Phòng thi Toán online · Phân quyền Giáo viên / Học sinh'}
+            </span>
+            <div className="flex flex-wrap items-center gap-4">
+              <PWAInstallButton variant="footer" onNotify={notify} />
+              <button
+                type="button"
+                onClick={cycleSurfaceMode}
+                title="Đổi nhanh chế độ nền: Sáng → Giấy dịu mắt → Tối"
+                className="inline-flex items-center gap-1.5 font-medium text-[var(--ink)] hover:text-[var(--accent)] transition-colors whitespace-nowrap cursor-pointer"
+              >
+                {uiPrefs.surface === 'dark' ? (
+                  <Moon className="w-3.5 h-3.5" />
+                ) : uiPrefs.surface === 'sepia' ? (
+                  <BookOpen className="w-3.5 h-3.5" />
+                ) : (
+                  <Sun className="w-3.5 h-3.5" />
+                )}
+                <span>
+                  {uiPrefs.surface === 'dark'
+                    ? 'Nền tối'
+                    : uiPrefs.surface === 'sepia'
+                      ? 'Giấy dịu mắt'
+                      : 'Nền sáng'}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => openAppearanceModal(isStudentRoute)}
+                className="inline-flex items-center gap-1.5 font-semibold text-[var(--accent)] hover:underline whitespace-nowrap cursor-pointer"
+              >
+                <Palette className="w-3.5 h-3.5" />
+                <span>Tùy chỉnh giao diện</span>
+              </button>
+            </div>
           </div>
-        </div>
-      </footer>
+        </footer>
+      )}
+
+      {/* Appearance & Student Exam Display Customization Modal */}
+      <AppearanceSettingsModal
+        open={appearanceOpen}
+        prefs={uiPrefs}
+        onChange={handleUpdateUiPrefs}
+        onReset={handleResetUiPrefs}
+        onClose={() => setAppearanceOpen(false)}
+        prioritizeExamSection={appearancePrioritizeExam}
+      />
+
+      {/* Sign-out / Leave Classroom Confirmation Modal */}
+      <LogoutConfirmModal
+        open={logoutConfirmMode !== null}
+        mode={logoutConfirmMode || 'google'}
+        accountLabel={
+          logoutConfirmMode === 'classroom'
+            ? classroomSession?.member.fullName || 'Học sinh'
+            : user?.displayName || user?.email || 'Tài khoản hiện tại'
+        }
+        accountSubLabel={
+          logoutConfirmMode === 'classroom'
+            ? classroomSession
+              ? `Lớp ${classroomSession.classroom.name} · Mã ${classroomSession.classroom.code}`
+              : undefined
+            : [roleLabel, user?.email || ''].filter(Boolean).join(' · ')
+        }
+        isTakingExam={isStudentRoute && isStudentTaking}
+        busy={logoutBusy}
+        onCancel={() => {
+          if (!logoutBusy) setLogoutConfirmMode(null);
+        }}
+        onConfirm={handleConfirmLogout}
+      />
 
       {/* Admin Modal for Student Registration Approvals & Teacher Allowlist */}
       {isAdmin && (
@@ -1563,7 +1727,7 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-4 left-4 right-4 sm:left-auto sm:right-6 sm:max-w-md z-50 bg-[#f2c14e] text-[#17231e] px-4 py-3 rounded-lg text-sm font-semibold shadow-md break-words"
+          className="fixed bottom-4 left-4 right-4 sm:left-auto sm:right-6 sm:max-w-md z-50 bg-[var(--chalk)] text-[#17231e] px-4 py-3 rounded-lg text-sm font-semibold shadow-md break-words"
         >
           {toast}
         </div>

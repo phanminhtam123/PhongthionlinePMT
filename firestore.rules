@@ -67,6 +67,10 @@ service cloud.firestore {
         );
     }
 
+    function isValidMaxAttempts(val) {
+      return val is number && val >= 0 && val <= 50;
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -299,7 +303,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'code', 'ownerId', 'name', 'school', 'cls',
-          'minutes', 'show', 'resultOptions', 'shuffleOptions', 'locked', 'solutionVideoUrl', 'src', 'questionCount',
+          'minutes', 'maxAttempts', 'show', 'resultOptions', 'shuffleOptions', 'locked', 'solutionVideoUrl', 'src', 'questionCount',
           'createdAt', 'updatedAt'
         ])
         && isValidExamCode(data.code)
@@ -309,6 +313,7 @@ service cloud.firestore {
         && data.school is string && data.school.size() <= 240
         && data.cls is string && data.cls.size() <= 120
         && data.minutes is number && data.minutes >= 0 && data.minutes <= 300
+        && (!('maxAttempts' in data) || isValidMaxAttempts(data.maxAttempts))
         && data.show is bool
         && (!('resultOptions' in data) || isValidExamResultOptions(data.resultOptions))
         && (!('shuffleOptions' in data) || isValidExamShuffleOptions(data.shuffleOptions))
@@ -328,7 +333,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'code', 'ownerId', 'name', 'school', 'cls',
-          'minutes', 'show', 'resultOptions', 'shuffleOptions', 'locked', 'solutionVideoUrl', 'qs', 'ans', 'sols',
+          'minutes', 'maxAttempts', 'show', 'resultOptions', 'shuffleOptions', 'locked', 'solutionVideoUrl', 'qs', 'ans', 'sols',
           'createdAt', 'updatedAt'
         ])
         && isValidExamCode(data.code)
@@ -338,6 +343,7 @@ service cloud.firestore {
         && data.school is string && data.school.size() <= 240
         && data.cls is string && data.cls.size() <= 120
         && data.minutes is number && data.minutes >= 0 && data.minutes <= 300
+        && (!('maxAttempts' in data) || isValidMaxAttempts(data.maxAttempts))
         && data.show is bool
         && (!('resultOptions' in data) || isValidExamResultOptions(data.resultOptions))
         && (!('shuffleOptions' in data) || isValidExamShuffleOptions(data.shuffleOptions))
@@ -368,7 +374,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'examCode', 'studentUid', 'studentName', 'studentClass',
-          'classCode', 'answers', 'status', 'submittedAt'
+          'classCode', 'answers', 'attemptCount', 'attempts', 'status', 'submittedAt'
         ])
         && isValidExamCode(data.examCode)
         && isValidId(data.studentUid)
@@ -377,6 +383,16 @@ service cloud.firestore {
         && data.classCode is string && (data.classCode == '' || isValidClassCode(data.classCode))
         && data.answers is list && data.answers.size() <= 120
         && (data.answers.size() == 0 || data.answers[0] is string)
+        && (!('attemptCount' in data) || (data.attemptCount is number && data.attemptCount >= 1 && data.attemptCount <= 50))
+        && (
+          !('attempts' in data)
+          || (
+            data.attempts is list
+            && data.attempts.size() >= 1
+            && data.attempts.size() <= 50
+            && data.attempts[0] is map
+          )
+        )
         && data.status is string && data.status == 'submitted'
         && data.submittedAt is timestamp;
     }
@@ -683,7 +699,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'school', 'cls', 'minutes', 'show', 'resultOptions', 'shuffleOptions', 'locked', 'solutionVideoUrl', 'src', 'questionCount', 'updatedAt'
+          'name', 'school', 'cls', 'minutes', 'maxAttempts', 'show', 'resultOptions', 'shuffleOptions', 'locked', 'solutionVideoUrl', 'src', 'questionCount', 'updatedAt'
         ])
         && isApprovedTeacher();
 
@@ -719,7 +735,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'school', 'cls', 'minutes', 'show', 'resultOptions', 'shuffleOptions', 'locked', 'solutionVideoUrl', 'qs', 'ans', 'sols', 'updatedAt'
+          'name', 'school', 'cls', 'minutes', 'maxAttempts', 'show', 'resultOptions', 'shuffleOptions', 'locked', 'solutionVideoUrl', 'qs', 'ans', 'sols', 'updatedAt'
         ])
         && isApprovedTeacher();
 
@@ -758,6 +774,8 @@ service cloud.firestore {
           && incoming().examCode == examCode
           && incoming().studentUid == studentUid
           && incoming().submittedAt == request.time
+          && (!('attemptCount' in incoming()) || incoming().attemptCount == 1)
+          && (!('attempts' in incoming()) || incoming().attempts.size() == 1)
           && exists(/databases/$(database)/documents/exams/$(examCode))
           && (
             !('locked' in get(/databases/$(database)/documents/exams/$(examCode)).data)
@@ -778,22 +796,72 @@ service cloud.firestore {
             )
           );
 
-        // Terminal state locking: students cannot modify submitted exams;
-        // only the exam owner may overwrite their own preview/test submission.
-        allow update: if isVerifiedUser()
-          && isValidExamCode(examCode)
+        // Controlled multi-attempt updates:
+        // 1) Exam owner may overwrite their own preview/test submission.
+        // 2) Verified students (Google or Classroom member) may append a new attempt strictly
+        //    within the exam's maxAttempts limit (0 = unlimited, max 50) while the exam is unlocked.
+        allow update: if isValidExamCode(examCode)
           && isValidId(studentUid)
           && isValidSubmission(incoming())
-          && studentUid == request.auth.uid
-          && existing().studentUid == request.auth.uid
           && incoming().studentUid == existing().studentUid
           && incoming().examCode == existing().examCode
           && incoming().classCode == existing().classCode
+          && incoming().status == 'submitted'
           && incoming().submittedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'studentName', 'studentClass', 'answers', 'submittedAt'
+            'studentName', 'studentClass', 'answers', 'attemptCount', 'attempts', 'submittedAt'
           ])
-          && isExamOwner(examCode);
+          && (
+            // Action 1: Teacher owner preview
+            (
+              isVerifiedUser()
+              && studentUid == request.auth.uid
+              && existing().studentUid == request.auth.uid
+              && isExamOwner(examCode)
+            )
+            || (
+              // Action 2: Student retake within exam's maxAttempts ceiling (append-only attempt count)
+              ('attemptCount' in incoming())
+              && incoming().attemptCount is number
+              && incoming().attemptCount <= 50
+              && (
+                (!('attemptCount' in existing()) && incoming().attemptCount == 2)
+                || (('attemptCount' in existing()) && incoming().attemptCount == existing().attemptCount + 1)
+              )
+              && (
+                !('attempts' in incoming())
+                || !('attempts' in existing())
+                || incoming().attempts.size() >= existing().attempts.size()
+              )
+              && exists(/databases/$(database)/documents/exams/$(examCode))
+              && (
+                !('locked' in get(/databases/$(database)/documents/exams/$(examCode)).data)
+                || get(/databases/$(database)/documents/exams/$(examCode)).data.locked != true
+              )
+              && (
+                !('maxAttempts' in get(/databases/$(database)/documents/exams/$(examCode)).data)
+                || get(/databases/$(database)/documents/exams/$(examCode)).data.maxAttempts == 0
+                || (
+                  (!('attemptCount' in existing()) && 1 < get(/databases/$(database)/documents/exams/$(examCode)).data.maxAttempts)
+                  || (('attemptCount' in existing()) && existing().attemptCount < get(/databases/$(database)/documents/exams/$(examCode)).data.maxAttempts)
+                )
+              )
+              && (
+                (
+                  isSignedIn()
+                  && studentUid == request.auth.uid
+                  && existing().studentUid == request.auth.uid
+                  && existing().classCode == ''
+                )
+                || (
+                  isValidHex64(studentUid)
+                  && isValidClassCode(existing().classCode)
+                  && exists(/databases/$(database)/documents/classrooms/$(existing().classCode)/members/$(studentUid))
+                  && get(/databases/$(database)/documents/classrooms/$(existing().classCode)).data.active == true
+                )
+              )
+            )
+          );
 
         allow delete: if isVerifiedUser()
           && isValidExamCode(examCode)
