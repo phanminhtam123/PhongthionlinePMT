@@ -59,6 +59,14 @@ service cloud.firestore {
         && phone.matches('^0[0-9]{8,10}$');
     }
 
+    function isValidOptionalVideoUrl(val) {
+      return val is string
+        && (
+          val == ''
+          || (val.size() <= 500 && val.matches('^https?://[^\\s]+$'))
+        );
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -291,7 +299,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'code', 'ownerId', 'name', 'school', 'cls',
-          'minutes', 'show', 'resultOptions', 'shuffleOptions', 'locked', 'src', 'questionCount',
+          'minutes', 'show', 'resultOptions', 'shuffleOptions', 'locked', 'solutionVideoUrl', 'src', 'questionCount',
           'createdAt', 'updatedAt'
         ])
         && isValidExamCode(data.code)
@@ -305,6 +313,7 @@ service cloud.firestore {
         && (!('resultOptions' in data) || isValidExamResultOptions(data.resultOptions))
         && (!('shuffleOptions' in data) || isValidExamShuffleOptions(data.shuffleOptions))
         && (!('locked' in data) || data.locked is bool)
+        && (!('solutionVideoUrl' in data) || isValidOptionalVideoUrl(data.solutionVideoUrl))
         && data.src is string && data.src.size() >= 1 && data.src.size() <= 750000
         && data.questionCount is number && data.questionCount >= 1 && data.questionCount <= 120
         && data.createdAt is timestamp
@@ -319,7 +328,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'code', 'ownerId', 'name', 'school', 'cls',
-          'minutes', 'show', 'resultOptions', 'shuffleOptions', 'locked', 'qs', 'ans', 'sols',
+          'minutes', 'show', 'resultOptions', 'shuffleOptions', 'locked', 'solutionVideoUrl', 'qs', 'ans', 'sols',
           'createdAt', 'updatedAt'
         ])
         && isValidExamCode(data.code)
@@ -333,6 +342,7 @@ service cloud.firestore {
         && (!('resultOptions' in data) || isValidExamResultOptions(data.resultOptions))
         && (!('shuffleOptions' in data) || isValidExamShuffleOptions(data.shuffleOptions))
         && (!('locked' in data) || data.locked is bool)
+        && (!('solutionVideoUrl' in data) || isValidOptionalVideoUrl(data.solutionVideoUrl))
         && data.qs is list && data.qs.size() >= 1 && data.qs.size() <= 120
         && data.qs[0] is map
         && data.ans is list && data.ans.size() <= 120
@@ -673,7 +683,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'school', 'cls', 'minutes', 'show', 'resultOptions', 'shuffleOptions', 'locked', 'src', 'questionCount', 'updatedAt'
+          'name', 'school', 'cls', 'minutes', 'show', 'resultOptions', 'shuffleOptions', 'locked', 'solutionVideoUrl', 'src', 'questionCount', 'updatedAt'
         ])
         && isApprovedTeacher();
 
@@ -709,7 +719,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'school', 'cls', 'minutes', 'show', 'resultOptions', 'shuffleOptions', 'locked', 'qs', 'ans', 'sols', 'updatedAt'
+          'name', 'school', 'cls', 'minutes', 'show', 'resultOptions', 'shuffleOptions', 'locked', 'solutionVideoUrl', 'qs', 'ans', 'sols', 'updatedAt'
         ])
         && isApprovedTeacher();
 

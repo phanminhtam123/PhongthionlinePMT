@@ -20,6 +20,7 @@ import {
   Trash2,
   Unlock,
   Upload,
+  Video,
   X,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
@@ -30,6 +31,7 @@ import {
   detectResultPreset,
   formatExamMinutes,
   getPresetResultOptions,
+  getSafeSolutionVideoUrl,
   hasActiveStudentShuffle,
   hasAnyStudentResult,
   normalizeExamMinutes,
@@ -49,6 +51,7 @@ import {
   getBaseWebUrl,
 } from '../lib/webExport';
 import { formatFirestoreErrorForUser, saveExamToCloud, utf8ByteLength } from '../lib/firebase';
+import { SolutionVideoModal } from './SolutionVideoModal';
 
 export type BatchItemStatus =
   | 'queued'
@@ -98,6 +101,7 @@ interface MyExamsTabProps {
   onLoadBatchItemForReview: (draft: ExamDraft, summary: FileImportSummary) => void;
   onGoToStatsForExam: (code: string) => void;
   onToggleLockExam?: (exam: ExamKeyRecord) => Promise<void>;
+  onUpdateSolutionVideoUrl?: (exam: ExamKeyRecord, videoUrl: string) => Promise<void>;
   onDeleteCloudExam: (code: string) => Promise<void>;
   onOpenExamInApp: (targetUrl: string) => void;
   onCreateNewExam: () => void;
@@ -141,12 +145,14 @@ export function MyExamsTab({
   onLoadBatchItemForReview,
   onGoToStatsForExam,
   onToggleLockExam,
+  onUpdateSolutionVideoUrl,
   onDeleteCloudExam,
   onOpenExamInApp,
   onCreateNewExam,
   onNotify,
 }: MyExamsTabProps) {
   const [lockingCode, setLockingCode] = useState<string | null>(null);
+  const [videoModalExamCode, setVideoModalExamCode] = useState<string | null>(null);
   const multiFileInputRef = useRef<HTMLInputElement>(null);
   const processingRef = useRef(false);
   const cancelRequestedRef = useRef(false);
@@ -1131,6 +1137,11 @@ export function MyExamsTab({
                             · Đã khóa link
                           </span>
                         )}
+                        {getSafeSolutionVideoUrl(item.solutionVideoUrl) && (
+                          <span className="ml-1.5 font-semibold text-[#14503c] dark:text-[#8fd3b6]">
+                            · Có video giải
+                          </span>
+                        )}
                       </p>
                     </div>
                     <span className="px-2 py-0.5 rounded bg-[#edf6f1] dark:bg-[#163026] text-[#14503c] dark:text-[#8fd3b6] font-mono text-xs font-bold shrink-0">
@@ -1151,6 +1162,25 @@ export function MyExamsTab({
                       )}
                       <span>{copiedCode === item.code ? 'Đã chép link' : 'Chép link web'}</span>
                     </button>
+
+                    {onUpdateSolutionVideoUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setVideoModalExamCode(item.code)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                          getSafeSolutionVideoUrl(item.solutionVideoUrl)
+                            ? 'border-[#14503c]/45 dark:border-[#8fd3b6]/45 bg-[#edf6f1] dark:bg-[#163026] text-[#14503c] dark:text-[#8fd3b6]'
+                            : 'border-[#cdd9d2] dark:border-[#34463d] text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6]'
+                        }`}
+                      >
+                        <Video className="w-3.5 h-3.5" />
+                        <span>
+                          {getSafeSolutionVideoUrl(item.solutionVideoUrl)
+                            ? 'Video giải'
+                            : 'Gắn video giải'}
+                        </span>
+                      </button>
+                    )}
 
                     {onToggleLockExam && (
                       <button
@@ -1254,6 +1284,21 @@ export function MyExamsTab({
           </div>
         )}
       </section>
+
+      {videoModalExamCode &&
+        onUpdateSolutionVideoUrl &&
+        (() => {
+          const targetExam = ownExams.find((e) => e.code === videoModalExamCode);
+          if (!targetExam) return null;
+          return (
+            <SolutionVideoModal
+              exam={targetExam}
+              onClose={() => setVideoModalExamCode(null)}
+              onSave={onUpdateSolutionVideoUrl}
+              onNotify={onNotify}
+            />
+          );
+        })()}
     </div>
   );
 }

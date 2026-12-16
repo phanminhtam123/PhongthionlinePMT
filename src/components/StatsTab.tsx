@@ -15,9 +15,14 @@ import {
   Shuffle,
   Trash2,
   Unlock,
+  Video,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
-import type { ExamKeyRecord, SubmissionRecord } from '../types/exam';
+import {
+  getSafeSolutionVideoUrl,
+  type ExamKeyRecord,
+  type SubmissionRecord,
+} from '../types/exam';
 import {
   countExamsSubmissionsBatch,
   deleteSubmission,
@@ -28,6 +33,7 @@ import { calculateExamScore, gradeQuestionPart, parseLatexExam } from '../lib/ma
 import { triggerFileDownload } from '../lib/webExport';
 import { StudentSubmissionDetailModal } from './StudentSubmissionDetailModal';
 import { ExamContentPreviewModal } from './ExamContentPreviewModal';
+import { SolutionVideoModal } from './SolutionVideoModal';
 
 interface StatsTabProps {
   user: User | null;
@@ -39,6 +45,7 @@ interface StatsTabProps {
   onAuditExam?: (exam: ExamKeyRecord) => void;
   onOpenExamInApp?: (url: string) => void;
   onToggleLockExam?: (exam: ExamKeyRecord) => Promise<void>;
+  onUpdateSolutionVideoUrl?: (exam: ExamKeyRecord, videoUrl: string) => Promise<void>;
   onDeleteExam?: (code: string) => Promise<void>;
   onNotify: (msg: string) => void;
 }
@@ -59,6 +66,7 @@ export function StatsTab({
   onAuditExam,
   onOpenExamInApp,
   onToggleLockExam,
+  onUpdateSolutionVideoUrl,
   onDeleteExam,
   onNotify,
 }: StatsTabProps) {
@@ -83,6 +91,7 @@ export function StatsTab({
   const [confirmDeleteUid, setConfirmDeleteUid] = useState<string | null>(null);
   const [viewingStudentUid, setViewingStudentUid] = useState<string | null>(null);
   const [previewingExamCode, setPreviewingExamCode] = useState<string | null>(null);
+  const [videoModalExamCode, setVideoModalExamCode] = useState<string | null>(null);
   const [lockingCode, setLockingCode] = useState<string | null>(null);
   const [contextMenu, setContextMenu] = useState<ExamContextMenuState | null>(null);
   const [confirmDeleteExamCode, setConfirmDeleteExamCode] = useState<string | null>(null);
@@ -90,6 +99,11 @@ export function StatsTab({
   const previewingExam = useMemo(
     () => (previewingExamCode ? ownExams.find((e) => e.code === previewingExamCode) || null : null),
     [previewingExamCode, ownExams],
+  );
+
+  const videoModalExam = useMemo(
+    () => (videoModalExamCode ? ownExams.find((e) => e.code === videoModalExamCode) || null : null),
+    [videoModalExamCode, ownExams],
   );
 
   const handleToggleLock = useCallback(
@@ -505,6 +519,15 @@ export function StatsTab({
                             </span>
                           </>
                         )}
+                        {getSafeSolutionVideoUrl(ex.solutionVideoUrl) && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="inline-flex items-center gap-0.5 font-semibold text-[#14503c] dark:text-[#8fd3b6]">
+                              <Video className="w-3 h-3" />
+                              <span>Video giải</span>
+                            </span>
+                          </>
+                        )}
                       </div>
                     </button>
 
@@ -561,6 +584,21 @@ export function StatsTab({
                         >
                           <Pencil className="w-3 h-3" />
                           <span>Sửa đề</span>
+                        </button>
+                      )}
+
+                      {onUpdateSolutionVideoUrl && (
+                        <button
+                          type="button"
+                          onClick={() => setVideoModalExamCode(ex.code)}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                            getSafeSolutionVideoUrl(ex.solutionVideoUrl)
+                              ? 'border-[#14503c]/40 dark:border-[#8fd3b6]/40 bg-[#edf6f1] dark:bg-[#163026] text-[#14503c] dark:text-[#8fd3b6]'
+                              : 'border-[#cdd9d2] dark:border-[#34463d] bg-white dark:bg-[#14221c] text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6]'
+                          }`}
+                        >
+                          <Video className="w-3 h-3" />
+                          <span>Video giải</span>
                         </button>
                       )}
 
@@ -632,6 +670,15 @@ export function StatsTab({
                   </span>
                 </>
               )}
+              {getSafeSolutionVideoUrl(activeExam.solutionVideoUrl) && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1 font-semibold text-[#14503c] dark:text-[#8fd3b6]">
+                    <Video className="w-3 h-3" />
+                    <span>Có video giải</span>
+                  </span>
+                </>
+              )}
             </div>
           </div>
 
@@ -653,6 +700,25 @@ export function StatsTab({
               >
                 <Pencil className="w-4 h-4" />
                 <span>Sửa đề</span>
+              </button>
+            )}
+
+            {onUpdateSolutionVideoUrl && (
+              <button
+                type="button"
+                onClick={() => setVideoModalExamCode(activeExam.code)}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  getSafeSolutionVideoUrl(activeExam.solutionVideoUrl)
+                    ? 'border-[#14503c]/45 dark:border-[#8fd3b6]/45 bg-[#edf6f1] dark:bg-[#163026] text-[#14503c] dark:text-[#8fd3b6]'
+                    : 'border-[#cdd9d2] dark:border-[#34463d] text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6]'
+                }`}
+              >
+                <Video className="w-4 h-4" />
+                <span>
+                  {getSafeSolutionVideoUrl(activeExam.solutionVideoUrl)
+                    ? 'Video giải'
+                    : 'Gắn video giải'}
+                </span>
               </button>
             )}
 
@@ -975,6 +1041,20 @@ export function StatsTab({
             onOpenExamInApp ? (ex) => onOpenExamInApp(buildExamLink(ex.code)) : undefined
           }
           onToggleLockExam={onToggleLockExam ? handleToggleLock : undefined}
+          onEditSolutionVideo={
+            onUpdateSolutionVideoUrl
+              ? (ex) => setVideoModalExamCode(ex.code)
+              : undefined
+          }
+        />
+      )}
+
+      {videoModalExam && onUpdateSolutionVideoUrl && (
+        <SolutionVideoModal
+          exam={videoModalExam}
+          onClose={() => setVideoModalExamCode(null)}
+          onSave={onUpdateSolutionVideoUrl}
+          onNotify={onNotify}
         />
       )}
 
@@ -1062,6 +1142,26 @@ export function StatsTab({
           </div>
 
           <div className="border-t border-[#e5ede8] dark:border-[#26352e] py-1">
+            {onUpdateSolutionVideoUrl && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const targetCode = contextMenu.exam.code;
+                  setContextMenu(null);
+                  setVideoModalExamCode(targetCode);
+                }}
+                className="w-full px-3 py-2 text-left text-xs font-semibold text-[#17231e] dark:text-[#e6eee9] hover:bg-[#edf5f0] dark:hover:bg-[#1e2f27] flex items-center gap-2.5 whitespace-nowrap cursor-pointer"
+              >
+                <Video className="w-4 h-4 text-[#14503c] dark:text-[#8fd3b6] shrink-0" />
+                <span>
+                  {getSafeSolutionVideoUrl(contextMenu.exam.solutionVideoUrl)
+                    ? 'Sửa link video bài giải'
+                    : 'Gắn link video bài giải'}
+                </span>
+              </button>
+            )}
+
             {onToggleLockExam && (
               <button
                 type="button"

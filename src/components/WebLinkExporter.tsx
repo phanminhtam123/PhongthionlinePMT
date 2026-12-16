@@ -18,12 +18,14 @@ import {
   ShieldCheck,
   Trash2,
   Unlock,
+  Video,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
   describeExamResultOptions,
   describeExamShuffleConfig,
   formatExamMinutes,
+  getSafeSolutionVideoUrl,
   hasActiveStudentShuffle,
   resolveExamResultOptions,
   resolveExamShuffleConfig,
@@ -46,6 +48,7 @@ import {
   slugifyFilename,
   triggerFileDownload,
 } from '../lib/webExport';
+import { SolutionVideoModal } from './SolutionVideoModal';
 
 interface WebLinkExporterProps {
   user: User | null;
@@ -57,6 +60,7 @@ interface WebLinkExporterProps {
   onSaveCurrentToCloud: () => Promise<ExamKeyRecord | null>;
   onSelectExamForEdit: (exam: ExamKeyRecord) => void;
   onToggleLockExam?: (exam: ExamKeyRecord) => Promise<void>;
+  onUpdateSolutionVideoUrl?: (exam: ExamKeyRecord, videoUrl: string) => Promise<void>;
   onDeleteCloudExam: (code: string) => Promise<void>;
   onOpenExamInApp: (targetUrl: string) => void;
   onGoToAudit: (examToLoad?: ExamKeyRecord) => void;
@@ -76,6 +80,7 @@ export function WebLinkExporter({
   onSaveCurrentToCloud,
   onSelectExamForEdit,
   onToggleLockExam,
+  onUpdateSolutionVideoUrl,
   onDeleteCloudExam,
   onOpenExamInApp,
   onGoToAudit,
@@ -95,6 +100,7 @@ export function WebLinkExporter({
   const [savingCloud, setSavingCloud] = useState(false);
   const [confirmDeleteCode, setConfirmDeleteCode] = useState<string | null>(null);
   const [togglingLockCode, setTogglingLockCode] = useState<string | null>(null);
+  const [videoModalExamCode, setVideoModalExamCode] = useState<string | null>(null);
 
   const handleToggleLock = async (exam: ExamKeyRecord) => {
     if (!onToggleLockExam || togglingLockCode) return;
@@ -533,6 +539,25 @@ export function WebLinkExporter({
                       <span>Mã đề: {activeExam.code}</span>
                     </button>
 
+                    {activeCloudRecord && onUpdateSolutionVideoUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setVideoModalExamCode(activeCloudRecord.code)}
+                        className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                          getSafeSolutionVideoUrl(activeCloudRecord.solutionVideoUrl)
+                            ? 'border-[#14503c]/45 dark:border-[#8fd3b6]/45 bg-[#edf6f1] dark:bg-[#163026] text-[#14503c] dark:text-[#8fd3b6]'
+                            : 'border-[#cdd9d2] dark:border-[#34463d] text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6]'
+                        }`}
+                      >
+                        <Video className="w-4 h-4" />
+                        <span>
+                          {getSafeSolutionVideoUrl(activeCloudRecord.solutionVideoUrl)
+                            ? 'Sửa link video bài giải'
+                            : 'Gắn link video bài giải'}
+                        </span>
+                      </button>
+                    )}
+
                     {activeCloudRecord && onToggleLockExam && (
                       <button
                         type="button"
@@ -902,6 +927,11 @@ export function WebLinkExporter({
                             {' '}· Đã khóa link
                           </span>
                         )}
+                        {getSafeSolutionVideoUrl(item.solutionVideoUrl) && (
+                          <span className="text-[#14503c] dark:text-[#8fd3b6] font-semibold">
+                            {' '}· Có video giải
+                          </span>
+                        )}
                       </p>
                     </div>
                   </div>
@@ -941,6 +971,25 @@ export function WebLinkExporter({
                       <Pencil className="w-3.5 h-3.5" />
                       <span>Sửa đề</span>
                     </button>
+
+                    {onUpdateSolutionVideoUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setVideoModalExamCode(item.code)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                          getSafeSolutionVideoUrl(item.solutionVideoUrl)
+                            ? 'border-[#14503c]/45 dark:border-[#8fd3b6]/45 bg-[#edf6f1] dark:bg-[#163026] text-[#14503c] dark:text-[#8fd3b6]'
+                            : 'border-[#cdd9d2] dark:border-[#34463d] hover:border-[#14503c] dark:hover:border-[#8fd3b6]'
+                        }`}
+                      >
+                        <Video className="w-3.5 h-3.5" />
+                        <span>
+                          {getSafeSolutionVideoUrl(item.solutionVideoUrl)
+                            ? 'Video giải'
+                            : 'Gắn video giải'}
+                        </span>
+                      </button>
+                    )}
 
                     {onToggleLockExam && (
                       <button
@@ -991,6 +1040,21 @@ export function WebLinkExporter({
           </div>
         )}
       </section>
+
+      {videoModalExamCode &&
+        onUpdateSolutionVideoUrl &&
+        (() => {
+          const targetExam = ownExams.find((e) => e.code === videoModalExamCode);
+          if (!targetExam) return null;
+          return (
+            <SolutionVideoModal
+              exam={targetExam}
+              onClose={() => setVideoModalExamCode(null)}
+              onSave={onUpdateSolutionVideoUrl}
+              onNotify={onNotify}
+            />
+          );
+        })()}
     </div>
   );
 }

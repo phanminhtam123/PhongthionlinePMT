@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
+import QRCode from 'qrcode';
 import {
   AlertTriangle,
   CheckCircle2,
   ClipboardPaste,
+  Download,
+  ExternalLink,
   FileCheck2,
   FileUp,
   Link2,
@@ -13,6 +16,8 @@ import {
   Shuffle,
   Undo2,
   Upload,
+  Video,
+  X,
 } from 'lucide-react';
 import {
   FIELD_LIMITS,
@@ -22,6 +27,7 @@ import {
   hasAnyStudentResult,
   resolveExamResultOptions,
   resolveExamShuffleConfig,
+  validateSolutionVideoUrl,
   type ExamAuditReport,
   type ExamDraft,
   type ExamResultOptions,
@@ -29,7 +35,11 @@ import {
   type ExamShuffleConfig,
   type FileImportSummary,
 } from '../types/exam';
-import { extractUploadedExamFile, importWordAnswerKeyFile } from '../lib/webExport';
+import {
+  extractUploadedExamFile,
+  importWordAnswerKeyFile,
+  slugifyFilename,
+} from '../lib/webExport';
 import type { WordPipelineProgress } from '../lib/wordQuestionPipeline';
 import {
   DEFAULT_EXAM_SRC,
@@ -88,10 +98,36 @@ export function ExamInfoTab({
   const [minutesText, setMinutesText] = useState<string>(String(draft.minutes ?? 0));
   const [preShuffleSrc, setPreShuffleSrc] = useState<string | null>(null);
   const [shuffleCount, setShuffleCount] = useState(0);
+  const [videoQrDataUrl, setVideoQrDataUrl] = useState('');
   const shuffleCfg = resolveExamShuffleConfig(draft);
   const updateShuffleCfg = (patch: Partial<ExamShuffleConfig>) => {
     onUpdateDraft({ shuffleOptions: { ...shuffleCfg, ...patch } });
   };
+
+  const videoValidation = validateSolutionVideoUrl(draft.solutionVideoUrl);
+  const validVideoUrl = videoValidation.ok ? videoValidation.url : '';
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!validVideoUrl) {
+      setVideoQrDataUrl('');
+      return;
+    }
+    QRCode.toDataURL(validVideoUrl, {
+      width: 200,
+      margin: 2,
+      color: { dark: '#14503c', light: '#ffffff' },
+    })
+      .then((dataUrl) => {
+        if (!cancelled) setVideoQrDataUrl(dataUrl);
+      })
+      .catch(() => {
+        if (!cancelled) setVideoQrDataUrl('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [validVideoUrl]);
 
   useEffect(() => {
     setMinutesText((prev) => {
@@ -772,6 +808,93 @@ export function ExamInfoTab({
                     </span>
                   </span>
                 </label>
+              </div>
+
+              {/* Solution Video Link & Live QR */}
+              <div className="pt-3 border-t border-[#dde6e1] dark:border-[#2a3a33] space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="exam-solution-video-url"
+                    className="text-sm font-semibold text-[#17231e] dark:text-[#e6eee9] inline-flex items-center gap-1.5"
+                  >
+                    <Video className="w-4 h-4 text-[#14503c] dark:text-[#8fd3b6]" />
+                    <span>Link video bài giải sau khi nộp bài (tùy chọn)</span>
+                  </label>
+                  {draft.solutionVideoUrl && (
+                    <button
+                      type="button"
+                      onClick={() => onUpdateDraft({ solutionVideoUrl: '' })}
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-[#546960] dark:text-[#98aea3] hover:text-[#b42318] dark:hover:text-[#fda29b] cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      <span>Xóa link</span>
+                    </button>
+                  )}
+                </div>
+
+                <input
+                  id="exam-solution-video-url"
+                  type="text"
+                  maxLength={FIELD_LIMITS.VIDEO_URL_MAX}
+                  value={draft.solutionVideoUrl || ''}
+                  onChange={(e) => onUpdateDraft({ solutionVideoUrl: e.target.value })}
+                  placeholder="Dán link YouTube, Google Drive, Facebook video chữa đề (VD: https://youtu.be/...)"
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-white dark:bg-[#121a17] text-sm text-[#17231e] dark:text-[#e6eee9] focus:outline-none focus:ring-2 focus:ring-[#14503c] dark:focus:ring-[#8fd3b6]"
+                />
+
+                {!videoValidation.ok && (draft.solutionVideoUrl || '').trim() ? (
+                  <p className="text-xs font-medium text-[#b42318] dark:text-[#fda29b]">
+                    {videoValidation.error}
+                  </p>
+                ) : (
+                  <p className="text-xs text-[#546960] dark:text-[#98aea3]">
+                    Khi học sinh làm bài xong và nộp bài, hệ thống sẽ tự động kèm link mở video và mã QR để học sinh xem bài giải.
+                  </p>
+                )}
+
+                {validVideoUrl && videoQrDataUrl && (
+                  <div className="rounded-lg border border-[#dde6e1] dark:border-[#2a3a33] bg-white dark:bg-[#18221e] p-3 flex flex-wrap items-center gap-4">
+                    <img
+                      src={videoQrDataUrl}
+                      alt="Mã QR xem trước video bài giải"
+                      className="w-20 h-20 rounded-md border border-[#dde6e1] bg-white p-1 shrink-0"
+                    />
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <p className="text-xs font-semibold text-[#14503c] dark:text-[#8fd3b6]">
+                        Mã QR video bài giải sẽ hiển thị cho học sinh sau khi nộp bài
+                      </p>
+                      <p className="text-xs font-mono text-[#546960] dark:text-[#98aea3] truncate">
+                        {validVideoUrl}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                        <a
+                          href={validVideoUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>Mở thử video</span>
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const a = document.createElement('a');
+                            a.href = videoQrDataUrl;
+                            a.download = `qr-video-giai-${slugifyFilename(draft.name || draft.code || 'de-thi')}.png`;
+                            document.body.appendChild(a);
+                            a.click();
+                            document.body.removeChild(a);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>Tải mã QR</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           );

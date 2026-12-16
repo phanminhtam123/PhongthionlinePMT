@@ -9,9 +9,15 @@ import {
   Pencil,
   Shuffle,
   Unlock,
+  Video,
   X,
 } from 'lucide-react';
-import type { ExamKeyRecord, ParsedQuestion, QuestionType } from '../types/exam';
+import {
+  getSafeSolutionVideoUrl,
+  type ExamKeyRecord,
+  type ParsedQuestion,
+  type QuestionType,
+} from '../types/exam';
 import { parseLatexExam } from '../lib/mathParser';
 import { QuestionCard } from './QuestionCard';
 
@@ -25,6 +31,7 @@ interface ExamContentPreviewModalProps {
   onCopyLink?: (exam: ExamKeyRecord) => void;
   onOpenExamInApp?: (exam: ExamKeyRecord) => void;
   onToggleLockExam?: (exam: ExamKeyRecord) => Promise<void> | void;
+  onEditSolutionVideo?: (exam: ExamKeyRecord) => void;
 }
 
 export function ExamContentPreviewModal({
@@ -37,6 +44,7 @@ export function ExamContentPreviewModal({
   onCopyLink,
   onOpenExamInApp,
   onToggleLockExam,
+  onEditSolutionVideo,
 }: ExamContentPreviewModalProps) {
   const [showAnswers, setShowAnswers] = useState(true);
   const [showAllSolutions, setShowAllSolutions] = useState(false);
@@ -119,10 +127,40 @@ export function ExamContentPreviewModal({
                   </span>
                 </>
               )}
+              {getSafeSolutionVideoUrl(exam.solutionVideoUrl) && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <a
+                    href={getSafeSolutionVideoUrl(exam.solutionVideoUrl)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-semibold text-[#14503c] dark:text-[#8fd3b6] hover:underline"
+                  >
+                    Có video bài giải
+                  </a>
+                </>
+              )}
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onEditSolutionVideo && (
+              <button
+                type="button"
+                onClick={() => onEditSolutionVideo(exam)}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  getSafeSolutionVideoUrl(exam.solutionVideoUrl)
+                    ? 'border-[#14503c]/40 dark:border-[#8fd3b6]/40 bg-[#edf6f1] dark:bg-[#163026] text-[#14503c] dark:text-[#8fd3b6]'
+                    : 'border-[#cdd9d2] dark:border-[#34463d] text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6]'
+                }`}
+              >
+                <Video className="w-3.5 h-3.5" />
+                <span>
+                  {getSafeSolutionVideoUrl(exam.solutionVideoUrl) ? 'Video giải' : 'Gắn video giải'}
+                </span>
+              </button>
+            )}
+
             {onToggleLockExam && (
               <button
                 type="button"

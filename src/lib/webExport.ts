@@ -2,6 +2,7 @@ import LZString from 'lz-string';
 import mammoth from 'mammoth';
 import {
   formatExamMinutes,
+  getSafeSolutionVideoUrl,
   hasActiveStudentShuffle,
   hasAnyStudentResult,
   normalizeExamMinutes,
@@ -93,7 +94,15 @@ export function buildOnlineExamUrl(code: string, customBase?: string): string {
 export function encodePortableExamUrl(
   draft: Pick<
     ExamDraft,
-    'code' | 'name' | 'school' | 'cls' | 'minutes' | 'show' | 'resultOptions' | 'shuffleOptions'
+    | 'code'
+    | 'name'
+    | 'school'
+    | 'cls'
+    | 'minutes'
+    | 'show'
+    | 'resultOptions'
+    | 'shuffleOptions'
+    | 'solutionVideoUrl'
   >,
   parsedQs: ParsedQuestion[],
   includeAnswers: boolean,
@@ -101,6 +110,7 @@ export function encodePortableExamUrl(
 ): { url: string; charCount: number; qrCompatible: boolean } {
   const baseOpts = resolveExamResultOptions(draft, { defaultRequireLogin: false });
   const shuffleCfg = resolveExamShuffleConfig(draft);
+  const safeVideoUrl = getSafeSolutionVideoUrl(draft.solutionVideoUrl);
   const effectiveOpts: ExamResultOptions = includeAnswers
     ? hasAnyStudentResult(baseOpts)
       ? { ...baseOpts, requireLoginForResults: false }
@@ -131,6 +141,7 @@ export function encodePortableExamUrl(
     show: showResults,
     resultOptions: effectiveOpts,
     ...(hasActiveStudentShuffle(shuffleCfg) ? { shuffleOptions: shuffleCfg } : {}),
+    ...(safeVideoUrl ? { solutionVideoUrl: safeVideoUrl } : {}),
     qs: parsedQs.map(({ type, t, o }) => ({ type, t, o })),
     ans: showResults ? parsedQs.map((q) => q.a) : [],
     ...(sols.some(Boolean) ? { sols } : {}),
@@ -171,6 +182,9 @@ export function decodePortableExamFromHash(hash: string): PortableExamPayload | 
       resultOptions,
       ...(data.shuffleOptions
         ? { shuffleOptions: resolveExamShuffleConfig({ shuffleOptions: data.shuffleOptions }) }
+        : {}),
+      ...(getSafeSolutionVideoUrl(data.solutionVideoUrl)
+        ? { solutionVideoUrl: getSafeSolutionVideoUrl(data.solutionVideoUrl) }
         : {}),
       qs: data.qs.slice(0, 120).map((q) => ({
         type: q.type === 'tf' || q.type === 'sa' || q.type === 'tl' ? q.type : 'mc',

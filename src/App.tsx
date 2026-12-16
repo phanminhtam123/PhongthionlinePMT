@@ -31,6 +31,7 @@ import {
   resolveGoogleRedirectResult,
   saveExamToCloud,
   setExamLinkLocked,
+  setExamSolutionVideoUrl,
   subscribeAuth,
 } from './lib/firebase';
 import {
@@ -112,6 +113,7 @@ function createInitialDraft(): ExamDraft {
     cls: '',
     minutes: 0,
     show: true,
+    solutionVideoUrl: '',
     resultOptions: { ...DEFAULT_EXAM_RESULT_OPTIONS },
     src: DEFAULT_EXAM_SRC,
   };
@@ -722,6 +724,28 @@ export default function App() {
     }
   };
 
+  const handleUpdateExamVideoUrl = async (exam: ExamKeyRecord, videoUrl: string) => {
+    if (!user || !isVerifiedTeacher) return;
+    try {
+      const savedUrl = await setExamSolutionVideoUrl(exam.code, videoUrl);
+      setCloudExams((prev) =>
+        prev.map((e) => (e.code === exam.code ? { ...e, solutionVideoUrl: savedUrl } : e)),
+      );
+      setDraft((prev) =>
+        prev.code === exam.code ? { ...prev, solutionVideoUrl: savedUrl } : prev,
+      );
+      notify(
+        savedUrl
+          ? `Đã lưu link video bài giải cho đề "${exam.name}" (${exam.code}).`
+          : `Đã gỡ link video bài giải của đề "${exam.name}" (${exam.code}).`,
+      );
+    } catch (err) {
+      const msg = formatFirestoreErrorForUser(err, 'Không thể lưu link video bài giải.');
+      notify(msg);
+      throw new Error(msg);
+    }
+  };
+
   const navigateToTeacher = () => {
     const cleanUrl = `${window.location.pathname}`;
     window.history.pushState({}, '', cleanUrl);
@@ -1173,6 +1197,7 @@ export default function App() {
                   minutes: ex.minutes,
                   show: ex.show,
                   locked: ex.locked,
+                  solutionVideoUrl: ex.solutionVideoUrl || '',
                   resultOptions: resolveExamResultOptions(ex),
                   shuffleOptions: resolveExamShuffleConfig(ex),
                   src: ex.src,
@@ -1190,6 +1215,7 @@ export default function App() {
                   minutes: ex.minutes,
                   show: ex.show,
                   locked: ex.locked,
+                  solutionVideoUrl: ex.solutionVideoUrl || '',
                   resultOptions: resolveExamResultOptions(ex),
                   shuffleOptions: resolveExamShuffleConfig(ex),
                   src: ex.src,
@@ -1208,6 +1234,7 @@ export default function App() {
                   minutes: ex.minutes,
                   show: ex.show,
                   locked: ex.locked,
+                  solutionVideoUrl: ex.solutionVideoUrl || '',
                   resultOptions: resolveExamResultOptions(ex),
                   shuffleOptions: resolveExamShuffleConfig(ex),
                   src: ex.src,
@@ -1228,6 +1255,7 @@ export default function App() {
                 setTab(4);
               }}
               onToggleLockExam={handleToggleExamLock}
+              onUpdateSolutionVideoUrl={handleUpdateExamVideoUrl}
               onDeleteCloudExam={handleDeleteCloudExam}
               onOpenExamInApp={(url) => navigateToExamUrl(url, true)}
               onCreateNewExam={() => {
@@ -1356,6 +1384,7 @@ export default function App() {
                 minutes: ex.minutes,
                 show: ex.show,
                 locked: ex.locked,
+                solutionVideoUrl: ex.solutionVideoUrl || '',
                 resultOptions: resolveExamResultOptions(ex),
                 shuffleOptions: resolveExamShuffleConfig(ex),
                 src: ex.src,
@@ -1365,6 +1394,7 @@ export default function App() {
               setTab(1);
             }}
             onToggleLockExam={handleToggleExamLock}
+            onUpdateSolutionVideoUrl={handleUpdateExamVideoUrl}
             onDeleteCloudExam={handleDeleteCloudExam}
             onOpenExamInApp={(url) => navigateToExamUrl(url, true)}
             onGoToAudit={(examToLoad) => {
@@ -1377,6 +1407,7 @@ export default function App() {
                   minutes: examToLoad.minutes,
                   show: examToLoad.show,
                   locked: examToLoad.locked,
+                  solutionVideoUrl: examToLoad.solutionVideoUrl || '',
                   resultOptions: resolveExamResultOptions(examToLoad),
                   shuffleOptions: resolveExamShuffleConfig(examToLoad),
                   src: examToLoad.src,
@@ -1411,6 +1442,7 @@ export default function App() {
                 minutes: ex.minutes,
                 show: ex.show,
                 locked: ex.locked,
+                solutionVideoUrl: ex.solutionVideoUrl || '',
                 resultOptions: resolveExamResultOptions(ex),
                 shuffleOptions: resolveExamShuffleConfig(ex),
                 src: ex.src,
@@ -1428,6 +1460,7 @@ export default function App() {
                 minutes: ex.minutes,
                 show: ex.show,
                 locked: ex.locked,
+                solutionVideoUrl: ex.solutionVideoUrl || '',
                 resultOptions: resolveExamResultOptions(ex),
                 shuffleOptions: resolveExamShuffleConfig(ex),
                 src: ex.src,
@@ -1446,6 +1479,7 @@ export default function App() {
                 minutes: ex.minutes,
                 show: ex.show,
                 locked: ex.locked,
+                solutionVideoUrl: ex.solutionVideoUrl || '',
                 resultOptions: resolveExamResultOptions(ex),
                 shuffleOptions: resolveExamShuffleConfig(ex),
                 src: ex.src,
@@ -1456,6 +1490,7 @@ export default function App() {
             }}
             onOpenExamInApp={(url) => navigateToExamUrl(url, true)}
             onToggleLockExam={handleToggleExamLock}
+            onUpdateSolutionVideoUrl={handleUpdateExamVideoUrl}
             onDeleteExam={handleDeleteCloudExam}
             onNotify={notify}
           />

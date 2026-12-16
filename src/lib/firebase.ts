@@ -45,6 +45,7 @@ import {
   normalizeExamMinutes,
   resolveExamResultOptions,
   resolveExamShuffleConfig,
+  validateSolutionVideoUrl,
   type ClassroomMemberRecord,
   type ClassroomRecord,
   type ClassroomStudentSession,
@@ -1750,6 +1751,12 @@ export async function saveExamToCloud(
     );
   }
 
+  const videoValidation = validateSolutionVideoUrl(draft.solutionVideoUrl);
+  if (!videoValidation.ok) {
+    throw new Error(videoValidation.error);
+  }
+  const normalizedVideoUrl = videoValidation.url;
+
   try {
     const effectiveLocked = Boolean(draft.locked);
     const batch = writeBatch(db);
@@ -1763,6 +1770,7 @@ export async function saveExamToCloud(
         resultOptions,
         shuffleOptions,
         ...(draft.locked !== undefined ? { locked: effectiveLocked } : {}),
+        ...(draft.solutionVideoUrl !== undefined ? { solutionVideoUrl: normalizedVideoUrl } : {}),
         src: trimmedSrc,
         questionCount: boundedQs.length,
         updatedAt: serverTimestamp(),
@@ -1779,6 +1787,7 @@ export async function saveExamToCloud(
         resultOptions,
         shuffleOptions,
         locked: effectiveLocked,
+        solutionVideoUrl: normalizedVideoUrl,
         src: trimmedSrc,
         questionCount: boundedQs.length,
         createdAt: serverTimestamp(),
@@ -1796,6 +1805,7 @@ export async function saveExamToCloud(
         resultOptions,
         shuffleOptions,
         ...(draft.locked !== undefined ? { locked: effectiveLocked } : {}),
+        ...(draft.solutionVideoUrl !== undefined ? { solutionVideoUrl: normalizedVideoUrl } : {}),
         qs: studentQuestions,
         ans: answerKeys,
         sols: solutions,
@@ -1813,6 +1823,7 @@ export async function saveExamToCloud(
         resultOptions,
         shuffleOptions,
         locked: effectiveLocked,
+        solutionVideoUrl: normalizedVideoUrl,
         qs: studentQuestions,
         ans: answerKeys,
         sols: solutions,
@@ -1843,6 +1854,7 @@ export async function saveExamToCloud(
     resultOptions,
     shuffleOptions,
     locked: Boolean(draft.locked),
+    solutionVideoUrl: normalizedVideoUrl,
     src: trimmedSrc,
     questionCount: boundedQs.length,
   };
@@ -1906,6 +1918,42 @@ export async function setExamLinkLocked(examCode: string, locked: boolean): Prom
     await batch.commit();
     publishedExamCache.delete(cleanCode);
     return locked;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function setExamSolutionVideoUrl(
+  examCode: string,
+  rawVideoUrl: string,
+): Promise<string> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    throw new Error('Vui lòng đăng nhập tài khoản giáo viên đã xác thực.');
+  }
+  const cleanCode = String(examCode || '').trim().toLowerCase();
+  if (!FIELD_LIMITS.CODE_PATTERN.test(cleanCode) || cleanCode.length < FIELD_LIMITS.CODE_MIN) {
+    throw new Error('Mã đề thi không hợp lệ.');
+  }
+  const validation = validateSolutionVideoUrl(rawVideoUrl);
+  if (!validation.ok) {
+    throw new Error(validation.error);
+  }
+  const normalizedUrl = validation.url;
+  const path = `exams/${cleanCode}`;
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'keys', cleanCode), {
+      solutionVideoUrl: normalizedUrl,
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'exams', cleanCode), {
+      solutionVideoUrl: normalizedUrl,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+    publishedExamCache.delete(cleanCode);
+    return normalizedUrl;
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

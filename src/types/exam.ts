@@ -273,6 +273,7 @@ export interface ExamDraft {
   resultOptions?: ExamResultOptions;
   shuffleOptions?: ExamShuffleConfig;
   locked?: boolean;
+  solutionVideoUrl?: string;
   src: string;
 }
 
@@ -294,6 +295,7 @@ export interface PublishedExam {
   resultOptions?: ExamResultOptions;
   shuffleOptions?: ExamShuffleConfig;
   locked?: boolean;
+  solutionVideoUrl?: string;
   qs: StudentQuestion[];
   ans: string[];
   /** Parallel array of cleaned LaTeX solutions; empty unless resultOptions.showSolutions is true */
@@ -325,6 +327,7 @@ export interface PortableExamPayload {
   show: boolean;
   resultOptions?: ExamResultOptions;
   shuffleOptions?: ExamShuffleConfig;
+  solutionVideoUrl?: string;
   qs: StudentQuestion[];
   ans: string[];
   sols?: string[];
@@ -523,7 +526,73 @@ export const FIELD_LIMITS = {
   PHONE_MAX: 11,
   PHONE_PATTERN: /^0[0-9]{8,10}$/,
   FULLNAME_MAX: 200,
+  VIDEO_URL_MAX: 500,
 } as const;
+
+export function validateSolutionVideoUrl(
+  raw: string | null | undefined,
+): { ok: true; url: string } | { ok: false; error: string } {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) {
+    return { ok: true, url: '' };
+  }
+  if (/\s/.test(trimmed)) {
+    return {
+      ok: false,
+      error: 'Link video bài giải không được chứa khoảng trắng.',
+    };
+  }
+  let candidate = trimmed;
+  if (!/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(candidate)) {
+    if (/^[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+([/?#].*)?$/.test(candidate)) {
+      candidate = `https://${candidate}`;
+    } else {
+      return {
+        ok: false,
+        error: 'Link video phải bắt đầu bằng https:// hoặc http:// (ví dụ: https://youtu.be/...).',
+      };
+    }
+  }
+  if (candidate.length > FIELD_LIMITS.VIDEO_URL_MAX) {
+    return {
+      ok: false,
+      error: `Link video tối đa ${FIELD_LIMITS.VIDEO_URL_MAX} ký tự.`,
+    };
+  }
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return {
+        ok: false,
+        error: 'Chỉ chấp nhận đường dẫn web bắt đầu bằng https:// hoặc http://.',
+      };
+    }
+    if (!parsed.hostname || !parsed.hostname.includes('.')) {
+      return {
+        ok: false,
+        error: 'Tên miền trong link video không hợp lệ.',
+      };
+    }
+    const normalized = parsed.toString();
+    if (normalized.length > FIELD_LIMITS.VIDEO_URL_MAX) {
+      return {
+        ok: false,
+        error: `Link video tối đa ${FIELD_LIMITS.VIDEO_URL_MAX} ký tự.`,
+      };
+    }
+    return { ok: true, url: normalized };
+  } catch {
+    return {
+      ok: false,
+      error: 'Đường dẫn video bài giải không hợp lệ. Vui lòng kiểm tra lại.',
+    };
+  }
+}
+
+export function getSafeSolutionVideoUrl(raw: string | null | undefined): string {
+  const res = validateSolutionVideoUrl(raw);
+  return res.ok ? res.url : '';
+}
 
 export function normalizeExamMinutes(value: unknown): number {
   const n = Number(value);

@@ -1,20 +1,27 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import QRCode from 'qrcode';
 import {
   AlertTriangle,
   ArrowLeft,
   BookOpen,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
+  Download,
+  ExternalLink,
   Eye,
   EyeOff,
   Hash,
   Loader2,
   Lock,
   LogIn,
+  QrCode,
   RefreshCw,
   Send,
   Shuffle,
   Sparkles,
+  Video,
   Volume2,
   VolumeX,
   XCircle,
@@ -23,6 +30,7 @@ import type { User } from 'firebase/auth';
 import {
   describeExamResultOptions,
   formatExamMinutes,
+  getSafeSolutionVideoUrl,
   hasAnyStudentResult,
   normalizeExamMinutes,
   resolveExamResultOptions,
@@ -38,6 +46,7 @@ import {
   formatFirestoreErrorForUser,
   submitExamAnswers,
 } from '../lib/firebase';
+import { slugifyFilename } from '../lib/webExport';
 import { calculateExamScore, gradeQuestionPart } from '../lib/mathParser';
 import {
   buildStudentShuffledExamView,
@@ -141,6 +150,8 @@ export function StudentExamView({
   const [celebrationScore, setCelebrationScore] = useState<number | null>(null);
   const [soundMuted, setSoundMuted] = useState<boolean>(() => isCelebrationSoundMuted());
   const [previewShuffleNonce, setPreviewShuffleNonce] = useState(0);
+  const [solutionVideoQrUrl, setSolutionVideoQrUrl] = useState('');
+  const [copiedVideoLink, setCopiedVideoLink] = useState(false);
   const fallbackShuffleSeedRef = useRef<string>(Math.random().toString(36).slice(2, 10));
 
   const answersRef = useRef<string[]>([]);
@@ -172,6 +183,32 @@ export function StudentExamView({
   }, []);
 
   const activeExam = mode === 'portable' ? portableExam : onlineExam;
+  const safeSolutionVideoUrl = useMemo(
+    () => getSafeSolutionVideoUrl(activeExam?.solutionVideoUrl),
+    [activeExam?.solutionVideoUrl],
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    if (stage !== 'submitted' || !safeSolutionVideoUrl) {
+      setSolutionVideoQrUrl('');
+      return;
+    }
+    QRCode.toDataURL(safeSolutionVideoUrl, {
+      width: 240,
+      margin: 2,
+      color: { dark: '#14503c', light: '#ffffff' },
+    })
+      .then((dataUrl) => {
+        if (!cancelled) setSolutionVideoQrUrl(dataUrl);
+      })
+      .catch(() => {
+        if (!cancelled) setSolutionVideoQrUrl('');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [stage, safeSolutionVideoUrl]);
   const activeStudentUid = user?.uid || classroomSession?.member.authKey || '';
   const isOwnerPreview = Boolean(
     mode === 'online' && onlineExam && user && onlineExam.ownerId === user.uid,
@@ -1100,6 +1137,7 @@ export function StudentExamView({
     resultOpts.showCorrectWrong ? 'Các câu đúng / sai' : '',
     resultOpts.showAnswerKey ? 'Đáp án đúng từng câu' : '',
     resultOpts.showSolutions ? 'Lời giải chi tiết' : '',
+    safeSolutionVideoUrl ? 'Video bài giải' : '',
   ].filter(Boolean);
 
   const congratulationSubtitle =
@@ -1319,6 +1357,93 @@ export function StudentExamView({
           )}
         </div>
       </div>
+
+      {safeSolutionVideoUrl && !blockedByLogin && (
+        <div className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-5 sm:p-6 flex flex-col sm:flex-row items-center justify-between gap-5">
+          <div className="min-w-0 flex-1 space-y-3 w-full">
+            <div className="flex items-center gap-2">
+              <div className="w-9 h-9 rounded-lg bg-[#edf6f1] dark:bg-[#163026] text-[#14503c] dark:text-[#8fd3b6] flex items-center justify-center shrink-0">
+                <Video className="w-4 h-4" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-[#17231e] dark:text-[#e6eee9]">
+                  Video bài giải chi tiết
+                </h3>
+                <p className="text-xs text-[#546960] dark:text-[#98aea3]">
+                  Xem hướng dẫn giải đề từ giáo viên hoặc dùng điện thoại quét mã QR bên cạnh.
+                </p>
+              </div>
+            </div>
+
+            <p className="text-xs font-mono text-[#546960] dark:text-[#98aea3] break-all line-clamp-2">
+              {safeSolutionVideoUrl}
+            </p>
+
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              <a
+                href={safeSolutionVideoUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center justify-center gap-2 px-4 py-2 rounded-lg bg-[#14503c] hover:bg-[#0f3f2f] text-white text-sm font-semibold transition-colors whitespace-nowrap"
+              >
+                <ExternalLink className="w-4 h-4" />
+                <span>Xem video bài giải</span>
+              </a>
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(safeSolutionVideoUrl);
+                    setCopiedVideoLink(true);
+                    onNotify('Đã sao chép link video bài giải.');
+                    window.setTimeout(() => setCopiedVideoLink(false), 1800);
+                  } catch {
+                    onNotify('Không sao chép được tự động.');
+                  }
+                }}
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-xs sm:text-sm font-semibold text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap cursor-pointer"
+              >
+                {copiedVideoLink ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                <span>{copiedVideoLink ? 'Đã chép link' : 'Sao chép link'}</span>
+              </button>
+              {solutionVideoQrUrl && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const a = document.createElement('a');
+                    a.href = solutionVideoQrUrl;
+                    a.download = `qr-video-giai-${slugifyFilename(activeExam.name || activeExam.code)}.png`;
+                    document.body.appendChild(a);
+                    a.click();
+                    document.body.removeChild(a);
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-xs sm:text-sm font-semibold text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Tải mã QR</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="shrink-0 flex flex-col items-center gap-1.5">
+            {solutionVideoQrUrl ? (
+              <img
+                src={solutionVideoQrUrl}
+                alt={`Mã QR video bài giải ${activeExam.name}`}
+                className="w-36 h-36 rounded-xl border border-[#dde6e1] bg-white p-2"
+              />
+            ) : (
+              <div className="w-36 h-36 rounded-xl border border-dashed border-[#cdd9d2] dark:border-[#34463d] flex items-center justify-center text-[#546960] dark:text-[#98aea3]">
+                <QrCode className="w-8 h-8" />
+              </div>
+            )}
+            <span className="text-[11px] font-medium text-[#546960] dark:text-[#98aea3]">
+              Quét mã QR để xem video
+            </span>
+          </div>
+        </div>
+      )}
 
       {canShowAnyDetails && submittedRecord && (
         <div className="space-y-4">

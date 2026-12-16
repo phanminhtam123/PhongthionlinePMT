@@ -191,6 +191,13 @@
           "type": "boolean",
           "description": "When true, the exam web link is locked by the teacher and students cannot start or submit new attempts."
         },
+        "solutionVideoUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500,
+          "pattern": "^(|https?://[^\\s]+)$",
+          "description": "Optional teacher-provided solution video URL displayed with a QR code to students after submitting the exam."
+        },
         "src": {
           "type": "string",
           "minLength": 1,
@@ -302,6 +309,13 @@
         "locked": {
           "type": "boolean",
           "description": "When true, the exam web link is locked by the teacher and students cannot start or submit new attempts."
+        },
+        "solutionVideoUrl": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500,
+          "pattern": "^(|https?://[^\\s]+)$",
+          "description": "Optional teacher-provided solution video URL displayed with a QR code to students after submitting the exam."
         },
         "qs": {
           "type": "array",
