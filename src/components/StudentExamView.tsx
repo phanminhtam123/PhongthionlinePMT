@@ -113,6 +113,7 @@ export function StudentExamView({
 }: StudentExamViewProps) {
   const [stage, setStage] = useState<Stage>('loading');
   const [onlineExam, setOnlineExam] = useState<PublishedExam | null>(null);
+  const [checkingLock, setCheckingLock] = useState(false);
   const [studentName, setStudentName] = useState(
     classroomSession?.member.fullName || user?.displayName || '',
   );
@@ -280,10 +281,27 @@ export function StudentExamView({
         }
       }
 
-      const friendly = formatFirestoreErrorForUser(
+      let friendly = formatFirestoreErrorForUser(
         lastErr,
         'Chưa lưu được điểm lên máy chủ. Em hãy bấm "Lưu điểm lại" khi mạng ổn định.',
       );
+      if (!ownerPreviewFlag) {
+        const errMsg = lastErr instanceof Error ? lastErr.message.toLowerCase() : '';
+        if (errMsg.includes('permission') || errMsg.includes('insufficient')) {
+          try {
+            const freshExam = await fetchPublishedExam(targetExamCode, { forceFresh: true });
+            if (freshExam) {
+              setOnlineExam(freshExam);
+              if (freshExam.locked) {
+                friendly =
+                  'Link làm bài đã bị giáo viên khóa, không thể nộp bài lên hệ thống. Em hãy liên hệ giáo viên nếu cần hỗ trợ.';
+              }
+            }
+          } catch {
+            // keep original friendly error
+          }
+        }
+      }
       const alreadySubmittedEarlier = friendly.includes('đã nộp bài thi này');
       setSubmittedRecord((prev) =>
         prev
@@ -382,8 +400,8 @@ export function StudentExamView({
     const cleanCode = examCode.trim().toLowerCase();
     const initialUid = activeStudentUid;
 
-    // Fetch exam and prior submission in parallel instead of sequentially!
-    const examPromise = fetchPublishedExam(cleanCode);
+    // Fetch exam (bypass cache so lock/unlock updates apply immediately) and prior submission in parallel!
+    const examPromise = fetchPublishedExam(cleanCode, { forceFresh: true });
     const subPromise = initialUid
       ? fetchMySubmission(cleanCode, initialUid).catch(() => null)
       : Promise.resolve<SubmissionRecord | null>(null);
@@ -633,12 +651,103 @@ export function StudentExamView({
   }
 
   if (stage === 'entry') {
+    const isLinkLocked = mode === 'online' && Boolean(onlineExam?.locked);
+
+    if (isLinkLocked && !isOwnerPreview) {
+      const handleRecheckLock = async () => {
+        if (!examCode || checkingLock) return;
+        setCheckingLock(true);
+        try {
+          const fresh = await fetchPublishedExam(examCode.trim().toLowerCase(), {
+            forceFresh: true,
+          });
+          if (!fresh) {
+            setOnlineExam(null);
+            setStage('not_found');
+            return;
+          }
+          setOnlineExam(fresh);
+          if (!fresh.locked) {
+            setAnswers(fresh.qs.map(() => ''));
+            onNotify('Giáo viên đã mở khóa link làm bài. Em có thể vào thi ngay!');
+          } else {
+            onNotify('Link làm bài hiện vẫn đang được giáo viên khóa.');
+          }
+        } catch {
+          onNotify('Không thể kiểm tra trạng thái đề thi lúc này.');
+        } finally {
+          setCheckingLock(false);
+        }
+      };
+
+      return (
+        <div className="max-w-lg mx-auto bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-6 sm:p-8 space-y-5 text-center">
+          <div className="w-12 h-12 mx-auto rounded-full bg-[#fef2f2] dark:bg-[#2c1918] border border-[#f5c2c0] dark:border-[#5b2523] flex items-center justify-center text-[#b42318] dark:text-[#fda29b]">
+            <Lock className="w-5 h-5" />
+          </div>
+          <div className="space-y-1.5">
+            <h2 className="text-xl font-bold text-[#17231e] dark:text-[#e6eee9]">
+              Link làm bài hiện đang khóa
+            </h2>
+            <p className="text-sm font-semibold text-[#14503c] dark:text-[#8fd3b6]">
+              {activeExam.name}
+            </p>
+            <p className="text-xs text-[#546960] dark:text-[#98aea3] tabular-nums">
+              {[
+                activeExam.school,
+                activeExam.cls ? `Lớp ${activeExam.cls}` : '',
+                `Mã đề ${activeExam.code}`,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </p>
+          </div>
+          <p className="text-sm text-[#4a5d54] dark:text-[#a2b5ab] leading-relaxed">
+            Giáo viên đã tạm khóa đường dẫn làm bài này nên hiện tại không thể bắt đầu làm bài mới. Em hãy chờ giáo viên mở khóa hoặc liên hệ giáo viên nếu cần hỗ trợ.
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+            <button
+              type="button"
+              disabled={checkingLock}
+              onClick={handleRecheckLock}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#14503c] hover:bg-[#0f3f2f] text-white text-sm font-semibold transition-colors disabled:opacity-60 whitespace-nowrap cursor-pointer"
+            >
+              <RefreshCw className={`w-4 h-4 ${checkingLock ? 'animate-spin' : ''}`} />
+              <span>{checkingLock ? 'Đang kiểm tra...' : 'Kiểm tra lại'}</span>
+            </button>
+            {(onBackToClassroom || onGoToClassroomLogin) && (
+              <button
+                type="button"
+                onClick={onBackToClassroom || onGoToClassroomLogin}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-sm font-semibold text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>
+                  {classroomSession && onBackToClassroom
+                    ? `Quay lại lớp ${classroomSession.classroom.name}`
+                    : 'Về trang chủ'}
+                </span>
+              </button>
+            )}
+          </div>
+        </div>
+      );
+    }
+
     const needsLoginToSubmit = mode === 'online' && !user && !classroomSession;
     const entryResultOpts = resolveExamResultOptions(activeExam, {
       defaultRequireLogin: mode === 'online',
     });
     return (
       <div className="max-w-2xl mx-auto bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-6 sm:p-8 space-y-6">
+        {isLinkLocked && isOwnerPreview && (
+          <div className="rounded-lg border border-[#f5c2c0] dark:border-[#5b2523] bg-[#fef2f2] dark:bg-[#2a1716] px-4 py-3 text-xs sm:text-sm text-[#912018] dark:text-[#fda29b] flex items-start gap-2.5">
+            <Lock className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>
+              <strong>Link đề thi này đang khóa đối với học sinh.</strong> Thầy/cô vẫn có thể mở thi thử vì đang đăng nhập bằng tài khoản tạo đề.
+            </span>
+          </div>
+        )}
         {classroomSession && onBackToClassroom && (
           <button
             type="button"
@@ -767,6 +876,10 @@ export function StudentExamView({
           <button
             type="button"
             onClick={() => {
+              if (mode === 'online' && onlineExam?.locked && !isOwnerPreview) {
+                onNotify('Link làm bài hiện đang khóa.');
+                return;
+              }
               if (!studentName.trim()) {
                 onNotify('Em hãy nhập họ và tên trước khi bắt đầu.');
                 return;

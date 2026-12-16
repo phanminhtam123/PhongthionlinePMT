@@ -187,6 +187,10 @@
             "shuffleTfOptions"
           ]
         },
+        "locked": {
+          "type": "boolean",
+          "description": "When true, the exam web link is locked by the teacher and students cannot start or submit new attempts."
+        },
         "src": {
           "type": "string",
           "minLength": 1,
@@ -294,6 +298,10 @@
             "shuffleMcOptions",
             "shuffleTfOptions"
           ]
+        },
+        "locked": {
+          "type": "boolean",
+          "description": "When true, the exam web link is locked by the teacher and students cannot start or submit new attempts."
         },
         "qs": {
           "type": "array",

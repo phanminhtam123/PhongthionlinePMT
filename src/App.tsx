@@ -30,6 +30,7 @@ import {
   peekPendingAuthIntent,
   resolveGoogleRedirectResult,
   saveExamToCloud,
+  setExamLinkLocked,
   subscribeAuth,
 } from './lib/firebase';
 import {
@@ -693,12 +694,31 @@ export default function App() {
     try {
       await deleteExamFromCloud(code);
       if (draft.code === code) {
-        setDraft((prev) => ({ ...prev, code: '' }));
+        setDraft((prev) => ({ ...prev, code: '', locked: false }));
       }
       await refreshCloudExams(user.uid);
       notify(`Đã xóa đề thi mã ${code}.`);
     } catch (err) {
       notify(formatFirestoreErrorForUser(err, 'Không xóa được kỳ thi.'));
+    }
+  };
+
+  const handleToggleExamLock = async (exam: ExamKeyRecord) => {
+    if (!user || !isVerifiedTeacher) return;
+    const nextLocked = !exam.locked;
+    try {
+      await setExamLinkLocked(exam.code, nextLocked);
+      setCloudExams((prev) =>
+        prev.map((e) => (e.code === exam.code ? { ...e, locked: nextLocked } : e)),
+      );
+      setDraft((prev) => (prev.code === exam.code ? { ...prev, locked: nextLocked } : prev));
+      notify(
+        nextLocked
+          ? `Đã khóa link làm bài "${exam.name}" (${exam.code}).`
+          : `Đã mở khóa link làm bài "${exam.name}" (${exam.code}).`,
+      );
+    } catch (err) {
+      notify(formatFirestoreErrorForUser(err, 'Không thể thay đổi trạng thái khóa link đề thi.'));
     }
   };
 
@@ -1152,6 +1172,7 @@ export default function App() {
                   cls: ex.cls,
                   minutes: ex.minutes,
                   show: ex.show,
+                  locked: ex.locked,
                   resultOptions: resolveExamResultOptions(ex),
                   shuffleOptions: resolveExamShuffleConfig(ex),
                   src: ex.src,
@@ -1168,6 +1189,7 @@ export default function App() {
                   cls: ex.cls,
                   minutes: ex.minutes,
                   show: ex.show,
+                  locked: ex.locked,
                   resultOptions: resolveExamResultOptions(ex),
                   shuffleOptions: resolveExamShuffleConfig(ex),
                   src: ex.src,
@@ -1185,6 +1207,7 @@ export default function App() {
                   cls: ex.cls,
                   minutes: ex.minutes,
                   show: ex.show,
+                  locked: ex.locked,
                   resultOptions: resolveExamResultOptions(ex),
                   shuffleOptions: resolveExamShuffleConfig(ex),
                   src: ex.src,
@@ -1204,6 +1227,7 @@ export default function App() {
                 setStatsSelectedCode(code);
                 setTab(4);
               }}
+              onToggleLockExam={handleToggleExamLock}
               onDeleteCloudExam={handleDeleteCloudExam}
               onOpenExamInApp={(url) => navigateToExamUrl(url, true)}
               onCreateNewExam={() => {
@@ -1331,6 +1355,7 @@ export default function App() {
                 cls: ex.cls,
                 minutes: ex.minutes,
                 show: ex.show,
+                locked: ex.locked,
                 resultOptions: resolveExamResultOptions(ex),
                 shuffleOptions: resolveExamShuffleConfig(ex),
                 src: ex.src,
@@ -1339,6 +1364,7 @@ export default function App() {
               setVerifiedMap({});
               setTab(1);
             }}
+            onToggleLockExam={handleToggleExamLock}
             onDeleteCloudExam={handleDeleteCloudExam}
             onOpenExamInApp={(url) => navigateToExamUrl(url, true)}
             onGoToAudit={(examToLoad) => {
@@ -1350,6 +1376,7 @@ export default function App() {
                   cls: examToLoad.cls,
                   minutes: examToLoad.minutes,
                   show: examToLoad.show,
+                  locked: examToLoad.locked,
                   resultOptions: resolveExamResultOptions(examToLoad),
                   shuffleOptions: resolveExamShuffleConfig(examToLoad),
                   src: examToLoad.src,
@@ -1375,6 +1402,61 @@ export default function App() {
             onSignIn={async () => {
               await handleLoginAsTeacher('');
             }}
+            onEditExam={(ex) => {
+              setDraft({
+                code: ex.code,
+                name: ex.name,
+                school: ex.school,
+                cls: ex.cls,
+                minutes: ex.minutes,
+                show: ex.show,
+                locked: ex.locked,
+                resultOptions: resolveExamResultOptions(ex),
+                shuffleOptions: resolveExamShuffleConfig(ex),
+                src: ex.src,
+              });
+              setLastImport(null);
+              setVerifiedMap({});
+              setTab(1);
+            }}
+            onShuffleExam={(ex) => {
+              setDraft({
+                code: ex.code,
+                name: ex.name,
+                school: ex.school,
+                cls: ex.cls,
+                minutes: ex.minutes,
+                show: ex.show,
+                locked: ex.locked,
+                resultOptions: resolveExamResultOptions(ex),
+                shuffleOptions: resolveExamShuffleConfig(ex),
+                src: ex.src,
+              });
+              setLastImport(null);
+              setVerifiedMap({});
+              setOpenShuffleSignal((s) => s + 1);
+              setTab(1);
+            }}
+            onAuditExam={(ex) => {
+              setDraft({
+                code: ex.code,
+                name: ex.name,
+                school: ex.school,
+                cls: ex.cls,
+                minutes: ex.minutes,
+                show: ex.show,
+                locked: ex.locked,
+                resultOptions: resolveExamResultOptions(ex),
+                shuffleOptions: resolveExamShuffleConfig(ex),
+                src: ex.src,
+              });
+              setLastImport(null);
+              setVerifiedMap({});
+              setTab(2);
+            }}
+            onOpenExamInApp={(url) => navigateToExamUrl(url, true)}
+            onToggleLockExam={handleToggleExamLock}
+            onDeleteExam={handleDeleteCloudExam}
             onNotify={notify}
           />
         )}

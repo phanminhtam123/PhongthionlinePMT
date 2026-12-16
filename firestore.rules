@@ -291,7 +291,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'code', 'ownerId', 'name', 'school', 'cls',
-          'minutes', 'show', 'resultOptions', 'shuffleOptions', 'src', 'questionCount',
+          'minutes', 'show', 'resultOptions', 'shuffleOptions', 'locked', 'src', 'questionCount',
           'createdAt', 'updatedAt'
         ])
         && isValidExamCode(data.code)
@@ -304,6 +304,7 @@ service cloud.firestore {
         && data.show is bool
         && (!('resultOptions' in data) || isValidExamResultOptions(data.resultOptions))
         && (!('shuffleOptions' in data) || isValidExamShuffleOptions(data.shuffleOptions))
+        && (!('locked' in data) || data.locked is bool)
         && data.src is string && data.src.size() >= 1 && data.src.size() <= 750000
         && data.questionCount is number && data.questionCount >= 1 && data.questionCount <= 120
         && data.createdAt is timestamp
@@ -318,7 +319,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'code', 'ownerId', 'name', 'school', 'cls',
-          'minutes', 'show', 'resultOptions', 'shuffleOptions', 'qs', 'ans', 'sols',
+          'minutes', 'show', 'resultOptions', 'shuffleOptions', 'locked', 'qs', 'ans', 'sols',
           'createdAt', 'updatedAt'
         ])
         && isValidExamCode(data.code)
@@ -331,6 +332,7 @@ service cloud.firestore {
         && data.show is bool
         && (!('resultOptions' in data) || isValidExamResultOptions(data.resultOptions))
         && (!('shuffleOptions' in data) || isValidExamShuffleOptions(data.shuffleOptions))
+        && (!('locked' in data) || data.locked is bool)
         && data.qs is list && data.qs.size() >= 1 && data.qs.size() <= 120
         && data.qs[0] is map
         && data.ans is list && data.ans.size() <= 120
@@ -671,7 +673,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'school', 'cls', 'minutes', 'show', 'resultOptions', 'shuffleOptions', 'src', 'questionCount', 'updatedAt'
+          'name', 'school', 'cls', 'minutes', 'show', 'resultOptions', 'shuffleOptions', 'locked', 'src', 'questionCount', 'updatedAt'
         ])
         && isApprovedTeacher();
 
@@ -707,7 +709,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'school', 'cls', 'minutes', 'show', 'resultOptions', 'shuffleOptions', 'qs', 'ans', 'sols', 'updatedAt'
+          'name', 'school', 'cls', 'minutes', 'show', 'resultOptions', 'shuffleOptions', 'locked', 'qs', 'ans', 'sols', 'updatedAt'
         ])
         && isApprovedTeacher();
 
@@ -747,6 +749,11 @@ service cloud.firestore {
           && incoming().studentUid == studentUid
           && incoming().submittedAt == request.time
           && exists(/databases/$(database)/documents/exams/$(examCode))
+          && (
+            !('locked' in get(/databases/$(database)/documents/exams/$(examCode)).data)
+            || get(/databases/$(database)/documents/exams/$(examCode)).data.locked != true
+            || isExamOwner(examCode)
+          )
           && (
             (
               isSignedIn()

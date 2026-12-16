@@ -272,6 +272,7 @@ export interface ExamDraft {
   show: boolean;
   resultOptions?: ExamResultOptions;
   shuffleOptions?: ExamShuffleConfig;
+  locked?: boolean;
   src: string;
 }
 
@@ -292,6 +293,7 @@ export interface PublishedExam {
   show: boolean;
   resultOptions?: ExamResultOptions;
   shuffleOptions?: ExamShuffleConfig;
+  locked?: boolean;
   qs: StudentQuestion[];
   ans: string[];
   /** Parallel array of cleaned LaTeX solutions; empty unless resultOptions.showSolutions is true */

@@ -10,12 +10,14 @@ import {
   FileCode,
   Globe,
   Link2,
+  Lock,
   MessageSquare,
   Pencil,
   QrCode,
   ShieldAlert,
   ShieldCheck,
   Trash2,
+  Unlock,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
@@ -54,6 +56,7 @@ interface WebLinkExporterProps {
   loadingExams: boolean;
   onSaveCurrentToCloud: () => Promise<ExamKeyRecord | null>;
   onSelectExamForEdit: (exam: ExamKeyRecord) => void;
+  onToggleLockExam?: (exam: ExamKeyRecord) => Promise<void>;
   onDeleteCloudExam: (code: string) => Promise<void>;
   onOpenExamInApp: (targetUrl: string) => void;
   onGoToAudit: (examToLoad?: ExamKeyRecord) => void;
@@ -72,6 +75,7 @@ export function WebLinkExporter({
   loadingExams,
   onSaveCurrentToCloud,
   onSelectExamForEdit,
+  onToggleLockExam,
   onDeleteCloudExam,
   onOpenExamInApp,
   onGoToAudit,
@@ -90,6 +94,17 @@ export function WebLinkExporter({
   const [copiedKey, setCopiedKey] = useState<string>('');
   const [savingCloud, setSavingCloud] = useState(false);
   const [confirmDeleteCode, setConfirmDeleteCode] = useState<string | null>(null);
+  const [togglingLockCode, setTogglingLockCode] = useState<string | null>(null);
+
+  const handleToggleLock = async (exam: ExamKeyRecord) => {
+    if (!onToggleLockExam || togglingLockCode) return;
+    setTogglingLockCode(exam.code);
+    try {
+      await onToggleLockExam(exam);
+    } finally {
+      setTogglingLockCode(null);
+    }
+  };
 
   const ownExams = useMemo(
     () => (user ? cloudExams.filter((e) => e.ownerId === user.uid) : []),
@@ -123,9 +138,11 @@ export function WebLinkExporter({
     ).length;
   }, [isDraftSelected, activeQuestions, verifiedMap]);
 
-  const isSavedOnCloud = Boolean(
-    activeExam.code && ownExams.some((e) => e.code === activeExam.code),
+  const activeCloudRecord = useMemo(
+    () => (activeExam.code ? ownExams.find((e) => e.code === activeExam.code) || null : null),
+    [activeExam.code, ownExams],
   );
+  const isSavedOnCloud = Boolean(activeCloudRecord);
 
   const onlineUrl = useMemo(() => {
     if (!isSavedOnCloud || !activeExam.code || !activeAudit.canExport) return '';
@@ -515,7 +532,42 @@ export function WebLinkExporter({
                     >
                       <span>Mã đề: {activeExam.code}</span>
                     </button>
+
+                    {activeCloudRecord && onToggleLockExam && (
+                      <button
+                        type="button"
+                        disabled={togglingLockCode === activeCloudRecord.code}
+                        onClick={() => handleToggleLock(activeCloudRecord)}
+                        className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-lg border text-sm font-semibold transition-colors whitespace-nowrap disabled:opacity-60 cursor-pointer ${
+                          activeCloudRecord.locked
+                            ? 'border-[#b42318] bg-[#fef2f2] dark:bg-[#2c1918] text-[#b42318] dark:text-[#fda29b] hover:bg-[#fee4e2] dark:hover:bg-[#3a1f1e]'
+                            : 'border-[#cdd9d2] dark:border-[#34463d] text-[#17231e] dark:text-[#e6eee9] hover:border-[#b42318] hover:text-[#b42318] dark:hover:text-[#fda29b]'
+                        }`}
+                      >
+                        {activeCloudRecord.locked ? (
+                          <Unlock className="w-4 h-4" />
+                        ) : (
+                          <Lock className="w-4 h-4" />
+                        )}
+                        <span>
+                          {togglingLockCode === activeCloudRecord.code
+                            ? 'Đang cập nhật...'
+                            : activeCloudRecord.locked
+                              ? 'Mở khóa link làm bài'
+                              : 'Khóa link làm bài'}
+                        </span>
+                      </button>
+                    )}
                   </div>
+
+                  {activeCloudRecord?.locked && (
+                    <div className="rounded-lg border border-[#f5c2c0] dark:border-[#5b2523] bg-[#fef2f2] dark:bg-[#2a1716] px-3.5 py-2.5 text-xs text-[#912018] dark:text-[#fda29b] flex items-center gap-2">
+                      <Lock className="w-3.5 h-3.5 shrink-0" />
+                      <span>
+                        Link làm bài này hiện đang bị khóa. Học sinh truy cập link sẽ thấy thông báo đề đã khóa và không thể làm bài mới.
+                      </span>
+                    </div>
+                  )}
 
                   <div className="pt-3 border-t border-[#e5ede8] dark:border-[#26352e] space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -845,6 +897,11 @@ export function WebLinkExporter({
                         ]
                           .filter(Boolean)
                           .join(' · ')}
+                        {item.locked && (
+                          <span className="text-[#b42318] dark:text-[#fda29b] font-semibold">
+                            {' '}· Đã khóa link
+                          </span>
+                        )}
                       </p>
                     </div>
                   </div>
@@ -884,6 +941,26 @@ export function WebLinkExporter({
                       <Pencil className="w-3.5 h-3.5" />
                       <span>Sửa đề</span>
                     </button>
+
+                    {onToggleLockExam && (
+                      <button
+                        type="button"
+                        disabled={togglingLockCode === item.code}
+                        onClick={() => handleToggleLock(item)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-60 cursor-pointer ${
+                          item.locked
+                            ? 'border-[#b42318] bg-[#fef2f2] dark:bg-[#2c1918] text-[#b42318] dark:text-[#fda29b]'
+                            : 'border-[#cdd9d2] dark:border-[#34463d] hover:border-[#b42318] hover:text-[#b42318] dark:hover:text-[#fda29b]'
+                        }`}
+                      >
+                        {item.locked ? (
+                          <Unlock className="w-3.5 h-3.5" />
+                        ) : (
+                          <Lock className="w-3.5 h-3.5" />
+                        )}
+                        <span>{item.locked ? 'Mở khóa link' : 'Khóa link'}</span>
+                      </button>
+                    )}
 
                     {confirmDeleteCode === item.code ? (
                       <button

@@ -1614,7 +1614,7 @@ export async function fetchClassroomAssignedExams(examCodes: string[]): Promise<
   const results = await Promise.all(
     uniqueCodes.map(async (code) => {
       try {
-        return await fetchPublishedExam(code);
+        return await fetchPublishedExam(code, { forceFresh: true });
       } catch {
         return null;
       }
@@ -1751,6 +1751,7 @@ export async function saveExamToCloud(
   }
 
   try {
+    const effectiveLocked = Boolean(draft.locked);
     const batch = writeBatch(db);
     if (keyExists) {
       batch.update(finalKeyRef, {
@@ -1761,6 +1762,7 @@ export async function saveExamToCloud(
         show: effectiveShow,
         resultOptions,
         shuffleOptions,
+        ...(draft.locked !== undefined ? { locked: effectiveLocked } : {}),
         src: trimmedSrc,
         questionCount: boundedQs.length,
         updatedAt: serverTimestamp(),
@@ -1776,6 +1778,7 @@ export async function saveExamToCloud(
         show: effectiveShow,
         resultOptions,
         shuffleOptions,
+        locked: effectiveLocked,
         src: trimmedSrc,
         questionCount: boundedQs.length,
         createdAt: serverTimestamp(),
@@ -1792,6 +1795,7 @@ export async function saveExamToCloud(
         show: effectiveShow,
         resultOptions,
         shuffleOptions,
+        ...(draft.locked !== undefined ? { locked: effectiveLocked } : {}),
         qs: studentQuestions,
         ans: answerKeys,
         sols: solutions,
@@ -1808,6 +1812,7 @@ export async function saveExamToCloud(
         show: effectiveShow,
         resultOptions,
         shuffleOptions,
+        locked: effectiveLocked,
         qs: studentQuestions,
         ans: answerKeys,
         sols: solutions,
@@ -1837,6 +1842,7 @@ export async function saveExamToCloud(
     show: effectiveShow,
     resultOptions,
     shuffleOptions,
+    locked: Boolean(draft.locked),
     src: trimmedSrc,
     questionCount: boundedQs.length,
   };
@@ -1874,6 +1880,34 @@ export async function deleteExamFromCloud(code: string): Promise<void> {
     publishedExamCache.delete(code.trim().toLowerCase());
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function setExamLinkLocked(examCode: string, locked: boolean): Promise<boolean> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    throw new Error('Vui lòng đăng nhập tài khoản giáo viên đã xác thực.');
+  }
+  const cleanCode = String(examCode || '').trim().toLowerCase();
+  if (!FIELD_LIMITS.CODE_PATTERN.test(cleanCode) || cleanCode.length < FIELD_LIMITS.CODE_MIN) {
+    throw new Error('Mã đề thi không hợp lệ.');
+  }
+  const path = `exams/${cleanCode}`;
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'keys', cleanCode), {
+      locked,
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'exams', cleanCode), {
+      locked,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+    publishedExamCache.delete(cleanCode);
+    return locked;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 

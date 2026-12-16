@@ -8,6 +8,7 @@ import {
   FolderLock,
   Link2,
   Loader2,
+  Lock,
   Pencil,
   Plus,
   RefreshCw,
@@ -17,6 +18,7 @@ import {
   ShieldCheck,
   Shuffle,
   Trash2,
+  Unlock,
   Upload,
   X,
 } from 'lucide-react';
@@ -95,6 +97,7 @@ interface MyExamsTabProps {
   onGoToAuditExam: (exam: ExamKeyRecord) => void;
   onLoadBatchItemForReview: (draft: ExamDraft, summary: FileImportSummary) => void;
   onGoToStatsForExam: (code: string) => void;
+  onToggleLockExam?: (exam: ExamKeyRecord) => Promise<void>;
   onDeleteCloudExam: (code: string) => Promise<void>;
   onOpenExamInApp: (targetUrl: string) => void;
   onCreateNewExam: () => void;
@@ -137,11 +140,13 @@ export function MyExamsTab({
   onGoToAuditExam,
   onLoadBatchItemForReview,
   onGoToStatsForExam,
+  onToggleLockExam,
   onDeleteCloudExam,
   onOpenExamInApp,
   onCreateNewExam,
   onNotify,
 }: MyExamsTabProps) {
+  const [lockingCode, setLockingCode] = useState<string | null>(null);
   const multiFileInputRef = useRef<HTMLInputElement>(null);
   const processingRef = useRef(false);
   const cancelRequestedRef = useRef(false);
@@ -1121,6 +1126,11 @@ export function MyExamsTab({
                         ]
                           .filter(Boolean)
                           .join(' · ')}
+                        {item.locked && (
+                          <span className="ml-1.5 font-semibold text-[#b42318] dark:text-[#fda29b]">
+                            · Đã khóa link
+                          </span>
+                        )}
                       </p>
                     </div>
                     <span className="px-2 py-0.5 rounded bg-[#edf6f1] dark:bg-[#163026] text-[#14503c] dark:text-[#8fd3b6] font-mono text-xs font-bold shrink-0">
@@ -1141,6 +1151,33 @@ export function MyExamsTab({
                       )}
                       <span>{copiedCode === item.code ? 'Đã chép link' : 'Chép link web'}</span>
                     </button>
+
+                    {onToggleLockExam && (
+                      <button
+                        type="button"
+                        disabled={lockingCode === item.code}
+                        onClick={async () => {
+                          setLockingCode(item.code);
+                          try {
+                            await onToggleLockExam(item);
+                          } finally {
+                            setLockingCode(null);
+                          }
+                        }}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+                          item.locked
+                            ? 'border-[#b42318]/45 dark:border-[#f04438]/50 bg-[#fef3f2] dark:bg-[#2b1414] text-[#b42318] dark:text-[#fda29b] hover:bg-[#fee4e2] dark:hover:bg-[#3a1a1a]'
+                            : 'border-[#cdd9d2] dark:border-[#34463d] text-[#17231e] dark:text-[#e6eee9] hover:border-[#b42318] dark:hover:border-[#fda29b]'
+                        }`}
+                      >
+                        {item.locked ? (
+                          <Unlock className="w-3.5 h-3.5" />
+                        ) : (
+                          <Lock className="w-3.5 h-3.5" />
+                        )}
+                        <span>{item.locked ? 'Mở khóa link' : 'Khóa link'}</span>
+                      </button>
+                    )}
 
                     <button
                       type="button"

@@ -407,29 +407,52 @@ export function RolePortalView({
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {classExams.map((ex) => (
-                    <div
-                      key={ex.code}
-                      className="p-4 rounded-xl border border-[#dde6e1] dark:border-[#24322b] bg-[#fafcfb] dark:bg-[#121a16] flex flex-col justify-between gap-3"
-                    >
-                      <div>
-                        <div className="text-sm font-bold text-[#17231e] dark:text-[#e6eee9]">
-                          {ex.name}
-                        </div>
-                        <div className="text-xs text-[#546960] dark:text-[#98aea3] mt-1 tabular-nums">
-                          {ex.qs.length} câu · {formatExamMinutes(ex.minutes)}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => onEnterExamCode(ex.code)}
-                        className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#14503c] hover:bg-[#104130] text-white text-xs font-bold transition-colors cursor-pointer"
+                  {classExams.map((ex) => {
+                    const isLocked = Boolean(ex.locked);
+                    return (
+                      <div
+                        key={ex.code}
+                        className={`p-4 rounded-xl border flex flex-col justify-between gap-3 ${
+                          isLocked
+                            ? 'border-[#f0cfce] dark:border-[#4b2625] bg-[#fdf9f9] dark:bg-[#191414]'
+                            : 'border-[#dde6e1] dark:border-[#24322b] bg-[#fafcfb] dark:bg-[#121a16]'
+                        }`}
                       >
-                        <span>Vào làm bài</span>
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ))}
+                        <div>
+                          <div className="text-sm font-bold text-[#17231e] dark:text-[#e6eee9]">
+                            {ex.name}
+                          </div>
+                          <div className="text-xs text-[#546960] dark:text-[#98aea3] mt-1 tabular-nums">
+                            {ex.qs.length} câu · {formatExamMinutes(ex.minutes)}
+                            {isLocked && (
+                              <span className="text-[#b42318] dark:text-[#fda29b] font-semibold">
+                                {' '}· Link đang khóa
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        {isLocked ? (
+                          <button
+                            type="button"
+                            disabled
+                            className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg border border-[#e5c2c0] dark:border-[#4f2a29] bg-[#fef2f2] dark:bg-[#2a1716] text-[#b42318] dark:text-[#fda29b] text-xs font-bold opacity-85 cursor-not-allowed"
+                          >
+                            <Lock className="w-3.5 h-3.5" />
+                            <span>Link đang khóa</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onEnterExamCode(ex.code)}
+                            className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#14503c] hover:bg-[#104130] text-white text-xs font-bold transition-colors cursor-pointer"
+                          >
+                            <span>Vào làm bài</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>

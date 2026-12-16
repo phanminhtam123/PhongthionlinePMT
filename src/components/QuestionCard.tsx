@@ -85,7 +85,7 @@ export function QuestionCard({
           {question.o.map((opt, k) => {
             const letter = CHOICE_LETTERS[k];
             const isRealKey = Boolean(answerKey) && answerKey === letter;
-            const revealKey = mode === 'preview' || (mode === 'review' && showAnswerKey);
+            const revealKey = (mode === 'preview' || mode === 'review') && showAnswerKey;
             const isKeyShown = revealKey && isRealKey;
             const isPicked = (mode === 'take' || mode === 'review') && studentAnswer === letter;
             const pickedCorrect = mode === 'review' && isPicked && isRealKey && showCorrectWrong;
@@ -180,7 +180,7 @@ export function QuestionCard({
             const subLetter = 'abcd'[k];
             const picked = studentAnswer[k] === 'D' || studentAnswer[k] === 'S' ? studentAnswer[k] : '';
             const keyVal = answerKey[k] === 'D' || answerKey[k] === 'S' ? answerKey[k] : '';
-            const revealKey = mode === 'preview' || (mode === 'review' && showAnswerKey);
+            const revealKey = (mode === 'preview' || mode === 'review') && showAnswerKey;
             const subCorrect = Boolean(picked && keyVal && picked === keyVal);
             const subWrong = Boolean(picked && keyVal && picked !== keyVal);
 
@@ -250,12 +250,14 @@ export function QuestionCard({
       {question.type === 'sa' && (
         <div className="pt-1">
           {mode === 'preview' ? (
-            <div className="text-sm text-[#4a5d54] dark:text-[#a2b5ab]">
-              Đáp án trả lời ngắn:{' '}
-              <span className="font-mono font-semibold text-[#14503c] dark:text-[#8fd3b6]">
-                {answerKey || '(chưa nhập)'}
-              </span>
-            </div>
+            showAnswerKey ? (
+              <div className="text-sm text-[#4a5d54] dark:text-[#a2b5ab]">
+                Đáp án trả lời ngắn:{' '}
+                <span className="font-mono font-semibold text-[#14503c] dark:text-[#8fd3b6]">
+                  {answerKey || '(chưa nhập)'}
+                </span>
+              </div>
+            ) : null
           ) : mode === 'take' ? (
             <input
               type="text"
@@ -296,8 +298,8 @@ export function QuestionCard({
         </div>
       )}
 
-      {mode === 'review' && showSolution && trimmedSolution && (
-        <div className="rounded-lg border-l-4 border-[#14503c] dark:border-[#8fd3b6] bg-[#edf6f1]/70 dark:bg-[#142b22]/70 px-4 py-3 space-y-1.5">
+      {(mode === 'review' || (mode === 'preview' && showSolution)) && showSolution && trimmedSolution && (
+        <div className="rounded-lg border border-[#14503c]/30 dark:border-[#8fd3b6]/30 bg-[#edf6f1]/70 dark:bg-[#142b22]/70 px-4 py-3 space-y-1.5">
           <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#14503c] dark:text-[#8fd3b6]">
             <BookOpen className="w-3.5 h-3.5" />
             <span>Lời giải chi tiết</span>
@@ -309,7 +311,7 @@ export function QuestionCard({
         </div>
       )}
 
-      {mode === 'preview' && trimmedSolution && (
+      {mode === 'preview' && !showSolution && trimmedSolution && (
         <details className="rounded-lg border border-[#dde6e1] dark:border-[#2a3a33] bg-[#fafcfb] dark:bg-[#131c18] px-3.5 py-2.5 text-sm">
           <summary className="cursor-pointer select-none text-xs font-semibold text-[#14503c] dark:text-[#8fd3b6] flex items-center gap-1.5">
             <BookOpen className="w-3.5 h-3.5 shrink-0" />

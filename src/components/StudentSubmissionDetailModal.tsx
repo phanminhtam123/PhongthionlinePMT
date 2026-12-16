@@ -1,0 +1,439 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BookOpen,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  MinusCircle,
+  X,
+} from 'lucide-react';
+import type { ExamKeyRecord, ParsedQuestion, QuestionType, SubmissionRecord } from '../types/exam';
+import { gradeQuestionPart } from '../lib/mathParser';
+import { QuestionCard } from './QuestionCard';
+
+export type SubmissionRowWithScore = SubmissionRecord & { score: number };
+
+type ResultFilter = 'all' | 'correct' | 'wrong' | 'partial' | 'unanswered';
+type TypeFilter = 'all' | QuestionType;
+
+interface GradedQuestionItem {
+  index: number;
+  question: ParsedQuestion;
+  answerKey: string;
+  studentAnswer: string;
+  earned: number;
+  maxPts: number;
+  status: 'correct' | 'partial' | 'wrong' | 'unanswered' | 'ungraded';
+}
+
+interface StudentSubmissionDetailModalProps {
+  exam: ExamKeyRecord;
+  parsedQs: ParsedQuestion[];
+  answerKeys: string[];
+  rows: SubmissionRowWithScore[];
+  selectedStudentUid: string;
+  onSelectStudentUid: (uid: string) => void;
+  onClose: () => void;
+}
+
+function isAnswerBlank(type: QuestionType, rawAnswer: string): boolean {
+  const trimmed = (rawAnswer || '').trim();
+  if (!trimmed) return true;
+  if (type === 'tf') {
+    return trimmed.replace(/-/g, '').trim().length === 0;
+  }
+  return false;
+}
+
+export function StudentSubmissionDetailModal({
+  exam,
+  parsedQs,
+  answerKeys,
+  rows,
+  selectedStudentUid,
+  onSelectStudentUid,
+  onClose,
+}: StudentSubmissionDetailModalProps) {
+  const [resultFilter, setResultFilter] = useState<ResultFilter>('all');
+  const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
+  const [showSolutions, setShowSolutions] = useState(false);
+
+  const scrollBodyRef = useRef<HTMLDivElement | null>(null);
+  const questionRefs = useRef<Record<number, HTMLDivElement | null>>({});
+
+  const currentIdx = useMemo(
+    () => rows.findIndex((r) => r.studentUid === selectedStudentUid),
+    [rows, selectedStudentUid],
+  );
+  const currentRow = currentIdx >= 0 ? rows[currentIdx] : null;
+
+  const prevRow = currentIdx > 0 ? rows[currentIdx - 1] : null;
+  const nextRow = currentIdx >= 0 && currentIdx < rows.length - 1 ? rows[currentIdx + 1] : null;
+
+  // Close on Escape, navigate students with Alt+Left / Alt+Right
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  // Reset scroll position when switching student
+  useEffect(() => {
+    scrollBodyRef.current?.scrollTo({ top: 0, behavior: 'auto' });
+  }, [selectedStudentUid]);
+
+  const gradedItems = useMemo<GradedQuestionItem[]>(() => {
+    if (!currentRow) return [];
+    const answers = currentRow.answers || [];
+    return parsedQs.map((question, index) => {
+      const answerKey = answerKeys[index] ?? '';
+      const studentAnswer = answers[index] ?? '';
+      const [earned, maxPts] = gradeQuestionPart(question, answerKey, studentAnswer);
+      const blank = isAnswerBlank(question.type, studentAnswer);
+
+      let status: GradedQuestionItem['status'];
+      if (maxPts <= 0) {
+        status = 'ungraded';
+      } else if (earned === maxPts) {
+        status = 'correct';
+      } else if (earned > 0) {
+        status = 'partial';
+      } else if (blank) {
+        status = 'unanswered';
+      } else {
+        status = 'wrong';
+      }
+
+      return {
+        index,
+        question,
+        answerKey,
+        studentAnswer,
+        earned,
+        maxPts,
+        status,
+      };
+    });
+  }, [currentRow, parsedQs, answerKeys]);
+
+  const counts = useMemo(() => {
+    let correct = 0;
+    let partial = 0;
+    let wrong = 0;
+    let unanswered = 0;
+    for (const item of gradedItems) {
+      if (item.status === 'correct') correct += 1;
+      else if (item.status === 'partial') partial += 1;
+      else if (item.status === 'wrong') wrong += 1;
+      else if (item.status === 'unanswered') unanswered += 1;
+    }
+    return {
+      all: gradedItems.length,
+      correct,
+      partial,
+      wrong,
+      unanswered,
+    };
+  }, [gradedItems]);
+
+  const presentTypes = useMemo(() => {
+    const order: QuestionType[] = ['mc', 'tf', 'sa', 'tl'];
+    const set = new Set(parsedQs.map((q) => q.type));
+    return order.filter((t) => set.has(t));
+  }, [parsedQs]);
+
+  const hasAnySolutions = useMemo(
+    () => parsedQs.some((q) => Boolean(q.sol && q.sol.trim())),
+    [parsedQs],
+  );
+
+  const filteredItems = useMemo(() => {
+    return gradedItems.filter((item) => {
+      if (typeFilter !== 'all' && item.question.type !== typeFilter) {
+        return false;
+      }
+      if (resultFilter === 'all') return true;
+      return item.status === resultFilter;
+    });
+  }, [gradedItems, resultFilter, typeFilter]);
+
+  const jumpToQuestion = (qIndex: number) => {
+    const targetItem = gradedItems[qIndex];
+    if (!targetItem) return;
+    // If the clicked question is hidden by current filters, switch back to "all" first
+    const matchesResult = resultFilter === 'all' || targetItem.status === resultFilter;
+    const matchesType = typeFilter === 'all' || targetItem.question.type === typeFilter;
+    if (!matchesResult) setResultFilter('all');
+    if (!matchesType) setTypeFilter('all');
+
+    window.setTimeout(() => {
+      questionRefs.current[qIndex]?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 40);
+  };
+
+  if (!currentRow) return null;
+
+  const submittedTimeLabel = currentRow.submittedAt?.toDate
+    ? currentRow.submittedAt.toDate().toLocaleString('vi-VN')
+    : 'Vừa nộp';
+
+  const typeLabelMap: Record<QuestionType, string> = {
+    mc: 'Trắc nghiệm',
+    tf: 'Đúng / Sai',
+    sa: 'Trả lời ngắn',
+    tl: 'Tự luận',
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/55 backdrop-blur-[2px]"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Chi tiết bài làm của ${currentRow.studentName}`}
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-5xl max-h-[92vh] bg-[#f4f7f5] dark:bg-[#101714] border border-[#cdd9d2] dark:border-[#34463d] rounded-2xl shadow-2xl flex flex-col overflow-hidden"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Modal Header */}
+        <header className="bg-white dark:bg-[#18221e] border-b border-[#dde6e1] dark:border-[#2a3a33] px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div className="min-w-0 flex-1">
+            <div className="flex items-baseline flex-wrap gap-x-3 gap-y-1">
+              <h2 className="text-base sm:text-lg font-bold text-[#17231e] dark:text-[#e6eee9] truncate">
+                {currentRow.studentName}
+              </h2>
+              <span className="font-mono text-base sm:text-lg font-bold tabular-nums text-[#14503c] dark:text-[#8fd3b6]">
+                {currentRow.score.toFixed(2)} / 10 điểm
+              </span>
+            </div>
+            <div className="mt-1 flex items-center flex-wrap gap-x-2 gap-y-0.5 text-xs text-[#546960] dark:text-[#98aea3] tabular-nums">
+              {currentRow.studentClass && (
+                <>
+                  <span>Lớp {currentRow.studentClass}</span>
+                  <span aria-hidden="true">·</span>
+                </>
+              )}
+              <span>Nộp lúc {submittedTimeLabel}</span>
+              <span aria-hidden="true">·</span>
+              <span className="truncate max-w-[260px] sm:max-w-md">{exam.name}</span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {rows.length > 1 && (
+              <div className="inline-flex items-center rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-[#fafcfb] dark:bg-[#121a17] overflow-hidden">
+                <button
+                  type="button"
+                  disabled={!prevRow}
+                  onClick={() => prevRow && onSelectStudentUid(prevRow.studentUid)}
+                  title={prevRow ? `Bài trước: ${prevRow.studentName}` : 'Đang ở học sinh đầu tiên'}
+                  aria-label="Học sinh trước"
+                  className="px-2.5 py-2 text-[#17231e] dark:text-[#e6eee9] hover:bg-[#edf5f0] dark:hover:bg-[#1c2b24] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <span className="px-2 text-xs font-mono font-semibold tabular-nums text-[#546960] dark:text-[#98aea3] border-x border-[#dde6e1] dark:border-[#2a3a33]">
+                  {currentIdx + 1}/{rows.length}
+                </span>
+                <button
+                  type="button"
+                  disabled={!nextRow}
+                  onClick={() => nextRow && onSelectStudentUid(nextRow.studentUid)}
+                  title={nextRow ? `Bài sau: ${nextRow.studentName}` : 'Đang ở học sinh cuối cùng'}
+                  aria-label="Học sinh sau"
+                  className="px-2.5 py-2 text-[#17231e] dark:text-[#e6eee9] hover:bg-[#edf5f0] dark:hover:bg-[#1c2b24] disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer transition-colors"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Đóng chi tiết bài làm"
+              className="p-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-[#546960] dark:text-[#98aea3] hover:text-[#17231e] dark:hover:text-[#e6eee9] hover:bg-[#f3f6f4] dark:hover:bg-[#223029] transition-colors cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </header>
+
+        {/* Filter Bar & Question Matrix */}
+        <div className="bg-white dark:bg-[#18221e] border-b border-[#dde6e1] dark:border-[#2a3a33] px-4 sm:px-6 py-3 space-y-3 shrink-0">
+          {/* Row 1: Result Filters + Solution Toggle */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div
+              className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-[#f1f5f3] dark:bg-[#121a17]"
+              role="group"
+              aria-label="Lọc câu theo kết quả"
+            >
+              {(
+                [
+                  { id: 'all', label: 'Tất cả', count: counts.all },
+                  { id: 'correct', label: 'Đúng', count: counts.correct },
+                  { id: 'wrong', label: 'Sai', count: counts.wrong },
+                  ...(counts.partial > 0 || presentTypes.includes('tf')
+                    ? [{ id: 'partial' as const, label: 'Đúng 1 phần', count: counts.partial }]
+                    : []),
+                  { id: 'unanswered', label: 'Bỏ trống', count: counts.unanswered },
+                ] as Array<{ id: ResultFilter; label: string; count: number }>
+              ).map((tab) => {
+                const active = resultFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setResultFilter(tab.id)}
+                    className={`px-3 py-1.5 rounded-md text-xs font-semibold tabular-nums transition-colors whitespace-nowrap cursor-pointer ${
+                      active
+                        ? 'bg-white dark:bg-[#1e2c26] text-[#14503c] dark:text-[#8fd3b6] shadow-xs'
+                        : 'text-[#546960] dark:text-[#98aea3] hover:text-[#17231e] dark:hover:text-[#e6eee9]'
+                    }`}
+                  >
+                    {tab.label} ({tab.count})
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {presentTypes.length > 1 && (
+                <select
+                  aria-label="Lọc theo dạng câu hỏi"
+                  value={typeFilter}
+                  onChange={(e) => setTypeFilter(e.target.value as TypeFilter)}
+                  className="px-3 py-1.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-[#fafcfb] dark:bg-[#121a17] text-xs font-semibold text-[#17231e] dark:text-[#e6eee9] focus:outline-none focus:ring-2 focus:ring-[#14503c] dark:focus:ring-[#8fd3b6] cursor-pointer"
+                >
+                  <option value="all">Mọi dạng câu ({parsedQs.length})</option>
+                  {presentTypes.map((t) => (
+                    <option key={t} value={t}>
+                      {typeLabelMap[t]} ({parsedQs.filter((q) => q.type === t).length})
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {hasAnySolutions && (
+                <button
+                  type="button"
+                  onClick={() => setShowSolutions((v) => !v)}
+                  aria-pressed={showSolutions}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                    showSolutions
+                      ? 'bg-[#14503c] dark:bg-[#8fd3b6] text-white dark:text-[#101714] border-[#14503c] dark:border-[#8fd3b6]'
+                      : 'border-[#cdd9d2] dark:border-[#34463d] text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6]'
+                  }`}
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span>{showSolutions ? 'Đang hiện lời giải' : 'Hiện lời giải'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Row 2: Quick Question Jump Strip */}
+          {gradedItems.length > 0 && (
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              {gradedItems.map((item) => {
+                const isVisible =
+                  (resultFilter === 'all' || item.status === resultFilter) &&
+                  (typeFilter === 'all' || item.question.type === typeFilter);
+                let toneClass =
+                  'border-[#cdd9d2] dark:border-[#34463d] bg-[#f8faf9] dark:bg-[#131c18] text-[#546960] dark:text-[#98aea3]';
+                let statusText = 'Chưa chấm';
+                if (item.status === 'correct') {
+                  toneClass =
+                    'border-[#14503c]/40 dark:border-[#8fd3b6]/40 bg-[#edf6f1] dark:bg-[#163026] text-[#0f6b4b] dark:text-[#7ee0b8]';
+                  statusText = 'Đúng';
+                } else if (item.status === 'partial') {
+                  toneClass =
+                    'border-[#d97706]/50 dark:border-[#fbbf24]/50 bg-[#fef3c7] dark:bg-[#2d2110] text-[#92400e] dark:text-[#fcd34d]';
+                  statusText = 'Đúng 1 phần';
+                } else if (item.status === 'wrong') {
+                  toneClass =
+                    'border-[#b42318]/45 dark:border-[#f04438]/45 bg-[#fef3f2] dark:bg-[#2b1414] text-[#b42318] dark:text-[#fda29b]';
+                  statusText = 'Sai';
+                } else if (item.status === 'unanswered') {
+                  statusText = 'Bỏ trống';
+                }
+
+                return (
+                  <button
+                    key={item.index}
+                    type="button"
+                    onClick={() => jumpToQuestion(item.index)}
+                    title={`Câu ${item.index + 1}: ${statusText} (${item.earned}/${item.maxPts})`}
+                    className={`w-7 h-7 rounded-md border text-xs font-mono font-bold tabular-nums shrink-0 transition-opacity cursor-pointer hover:ring-2 hover:ring-[#14503c]/40 ${toneClass} ${
+                      isVisible ? 'opacity-100' : 'opacity-35'
+                    }`}
+                  >
+                    {item.index + 1}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Scrollable Question Review List */}
+        <div
+          ref={scrollBodyRef}
+          className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-4"
+        >
+          {filteredItems.length === 0 ? (
+            <div className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-8 text-center space-y-3">
+              <div className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-[#edf5f0] dark:bg-[#1c2b24] text-[#14503c] dark:text-[#8fd3b6]">
+                {resultFilter === 'wrong' || resultFilter === 'unanswered' ? (
+                  <Check className="w-5 h-5" />
+                ) : (
+                  <MinusCircle className="w-5 h-5" />
+                )}
+              </div>
+              <p className="text-sm text-[#546960] dark:text-[#98aea3]">
+                Không có câu hỏi nào thuộc mục lọc đang chọn.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setResultFilter('all');
+                  setTypeFilter('all');
+                }}
+                className="px-4 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-white dark:bg-[#18221e] text-xs font-semibold text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors cursor-pointer"
+              >
+                Xem tất cả câu ({counts.all})
+              </button>
+            </div>
+          ) : (
+            filteredItems.map((item) => (
+              <div
+                key={item.index}
+                ref={(el) => {
+                  questionRefs.current[item.index] = el;
+                }}
+                className="scroll-mt-4"
+              >
+                <QuestionCard
+                  question={item.question}
+                  index={item.index}
+                  mode="review"
+                  answerKey={item.answerKey}
+                  studentAnswer={item.studentAnswer}
+                  showCorrectWrong={true}
+                  showAnswerKey={true}
+                  solution={item.question.sol || ''}
+                  showSolution={showSolutions}
+                />
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

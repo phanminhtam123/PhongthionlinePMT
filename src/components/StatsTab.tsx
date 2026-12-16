@@ -1,11 +1,20 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import {
   ArrowLeft,
-  ChevronRight,
+  ClipboardCheck,
   Download,
+  ExternalLink,
+  Eye,
+  FileText,
+  Link2,
+  Lock,
+  MoreVertical,
+  Pencil,
   RefreshCw,
   Search,
+  Shuffle,
   Trash2,
+  Unlock,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import type { ExamKeyRecord, SubmissionRecord } from '../types/exam';
@@ -17,13 +26,27 @@ import {
 } from '../lib/firebase';
 import { calculateExamScore, gradeQuestionPart, parseLatexExam } from '../lib/mathParser';
 import { triggerFileDownload } from '../lib/webExport';
+import { StudentSubmissionDetailModal } from './StudentSubmissionDetailModal';
+import { ExamContentPreviewModal } from './ExamContentPreviewModal';
 
 interface StatsTabProps {
   user: User | null;
   cloudExams: ExamKeyRecord[];
   initialSelectedCode?: string;
   onSignIn: () => Promise<void>;
+  onEditExam?: (exam: ExamKeyRecord) => void;
+  onShuffleExam?: (exam: ExamKeyRecord) => void;
+  onAuditExam?: (exam: ExamKeyRecord) => void;
+  onOpenExamInApp?: (url: string) => void;
+  onToggleLockExam?: (exam: ExamKeyRecord) => Promise<void>;
+  onDeleteExam?: (code: string) => Promise<void>;
   onNotify: (msg: string) => void;
+}
+
+interface ExamContextMenuState {
+  exam: ExamKeyRecord;
+  x: number;
+  y: number;
 }
 
 export function StatsTab({
@@ -31,6 +54,12 @@ export function StatsTab({
   cloudExams,
   initialSelectedCode,
   onSignIn,
+  onEditExam,
+  onShuffleExam,
+  onAuditExam,
+  onOpenExamInApp,
+  onToggleLockExam,
+  onDeleteExam,
   onNotify,
 }: StatsTabProps) {
   const ownExams = useMemo(
@@ -52,9 +81,88 @@ export function StatsTab({
   const [loadedCode, setLoadedCode] = useState<string>('');
   const [loading, setLoading] = useState(false);
   const [confirmDeleteUid, setConfirmDeleteUid] = useState<string | null>(null);
+  const [viewingStudentUid, setViewingStudentUid] = useState<string | null>(null);
+  const [previewingExamCode, setPreviewingExamCode] = useState<string | null>(null);
+  const [lockingCode, setLockingCode] = useState<string | null>(null);
+  const [contextMenu, setContextMenu] = useState<ExamContextMenuState | null>(null);
+  const [confirmDeleteExamCode, setConfirmDeleteExamCode] = useState<string | null>(null);
+
+  const previewingExam = useMemo(
+    () => (previewingExamCode ? ownExams.find((e) => e.code === previewingExamCode) || null : null),
+    [previewingExamCode, ownExams],
+  );
+
+  const handleToggleLock = useCallback(
+    async (exam: ExamKeyRecord) => {
+      if (!onToggleLockExam || lockingCode) return;
+      setLockingCode(exam.code);
+      try {
+        await onToggleLockExam(exam);
+      } finally {
+        setLockingCode(null);
+      }
+    },
+    [onToggleLockExam, lockingCode],
+  );
 
   const detailRef = useRef<HTMLElement | null>(null);
   const loadSeqRef = useRef(0);
+
+  // Close context menu on outside click, Escape, scroll, or resize
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => {
+      setContextMenu(null);
+      setConfirmDeleteExamCode(null);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close();
+    };
+    window.addEventListener('click', close);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('resize', close);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('resize', close);
+    };
+  }, [contextMenu]);
+
+  const openExamMenuAt = useCallback((exam: ExamKeyRecord, clientX: number, clientY: number) => {
+    const menuWidth = 232;
+    const menuHeight = 320;
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const x = Math.max(8, Math.min(clientX, vw - menuWidth - 8));
+    const y = Math.max(8, Math.min(clientY, vh - menuHeight - 8));
+    setConfirmDeleteExamCode(null);
+    setContextMenu({ exam, x, y });
+  }, []);
+
+  const handleExamContextMenu = (e: MouseEvent, exam: ExamKeyRecord) => {
+    e.preventDefault();
+    e.stopPropagation();
+    openExamMenuAt(exam, e.clientX, e.clientY);
+  };
+
+  const handleExamMenuButtonClick = (e: MouseEvent<HTMLButtonElement>, exam: ExamKeyRecord) => {
+    e.stopPropagation();
+    const rect = e.currentTarget.getBoundingClientRect();
+    openExamMenuAt(exam, rect.right - 220, rect.bottom + 4);
+  };
+
+  const buildExamLink = (code: string) =>
+    typeof window !== 'undefined' ? `${window.location.origin}/?exam=${code}` : `?exam=${code}`;
+
+  const handleCopyExamLink = async (exam: ExamKeyRecord) => {
+    const url = buildExamLink(exam.code);
+    try {
+      await navigator.clipboard.writeText(url);
+      onNotify(`Đã sao chép link thi của "${exam.name}" (${exam.code}).`);
+    } catch {
+      onNotify(`Link thi: ${url}`);
+    }
+  };
 
   useEffect(() => {
     if (initialSelectedCode && ownExams.some((e) => e.code === initialSelectedCode)) {
@@ -141,6 +249,7 @@ export function StatsTab({
     setSelectedCode(code);
     setStudentSearch('');
     setConfirmDeleteUid(null);
+    setViewingStudentUid(null);
     setMobileDetailOpen(true);
     if (typeof window !== 'undefined' && window.innerWidth < 1024) {
       window.setTimeout(() => {
@@ -342,7 +451,10 @@ export function StatsTab({
         </div>
 
         {/* Scrollable Exam List */}
-        <div className="divide-y divide-[#e5ede8] dark:divide-[#26352e] max-h-[68vh] lg:max-h-[calc(100vh-250px)] overflow-y-auto">
+        <div
+          className="divide-y divide-[#e5ede8] dark:divide-[#26352e] max-h-[68vh] lg:max-h-[calc(100vh-250px)] overflow-y-auto"
+          onScroll={() => contextMenu && setContextMenu(null)}
+        >
           {filteredExams.length === 0 ? (
             <div className="p-6 text-center text-xs text-[#546960] dark:text-[#98aea3]">
               Không tìm thấy đề thi phù hợp.
@@ -353,60 +465,123 @@ export function StatsTab({
               const count = submissionCounts[ex.code];
               const hasSubmissions = typeof count === 'number' && count > 0;
               return (
-                <button
+                <div
                   key={ex.code}
-                  type="button"
-                  onClick={() => handleSelectExam(ex.code)}
-                  aria-current={isSelected ? 'true' : undefined}
-                  className={`w-full text-left px-4 py-3.5 transition-colors cursor-pointer flex items-start justify-between gap-3 ${
+                  onContextMenu={(e) => handleExamContextMenu(e, ex)}
+                  className={`transition-colors ${
                     isSelected
                       ? 'bg-[#edf5f0] dark:bg-[#1b2d25]'
                       : 'hover:bg-[#f7faf8] dark:hover:bg-[#1c2823]'
                   }`}
                 >
-                  <div className="min-w-0 flex-1">
-                    <div
-                      className={`text-sm leading-snug line-clamp-2 ${
-                        isSelected
-                          ? 'font-bold text-[#14503c] dark:text-[#8fd3b6]'
-                          : 'font-semibold text-[#17231e] dark:text-[#e6eee9]'
-                      }`}
+                  <div className="px-4 py-3 flex items-start justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectExam(ex.code)}
+                      aria-current={isSelected ? 'true' : undefined}
+                      className="min-w-0 flex-1 text-left cursor-pointer"
                     >
-                      {ex.name}
-                    </div>
-                    <div className="mt-1 flex items-center flex-wrap gap-x-1.5 gap-y-0.5 text-xs text-[#546960] dark:text-[#98aea3] tabular-nums">
-                      <span className="font-mono font-medium">{ex.code}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{ex.questionCount} câu</span>
-                      <span aria-hidden="true">·</span>
-                      <span>{ex.minutes} phút</span>
+                      <div
+                        className={`text-sm leading-snug line-clamp-2 ${
+                          isSelected
+                            ? 'font-bold text-[#14503c] dark:text-[#8fd3b6]'
+                            : 'font-semibold text-[#17231e] dark:text-[#e6eee9]'
+                        }`}
+                      >
+                        {ex.name}
+                      </div>
+                      <div className="mt-1 flex items-center flex-wrap gap-x-1.5 gap-y-0.5 text-xs text-[#546960] dark:text-[#98aea3] tabular-nums">
+                        <span className="font-mono font-medium">{ex.code}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{ex.questionCount} câu</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{ex.minutes} phút</span>
+                        {ex.locked && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="inline-flex items-center gap-0.5 font-semibold text-[#b42318] dark:text-[#fda29b]">
+                              <Lock className="w-3 h-3" />
+                              <span>Đã khóa</span>
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </button>
+
+                    <div className="flex items-center gap-1 shrink-0 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => handleSelectExam(ex.code)}
+                        className="text-right pr-1 cursor-pointer"
+                        aria-label={`Xem thống kê đề ${ex.name}`}
+                      >
+                        <div
+                          className={`font-mono text-sm font-bold tabular-nums leading-none ${
+                            hasSubmissions
+                              ? 'text-[#14503c] dark:text-[#8fd3b6]'
+                              : 'text-[#788e84] dark:text-[#6f857b]'
+                          }`}
+                        >
+                          {typeof count === 'number' ? count : loadingCounts ? '…' : 0}
+                        </div>
+                        <div className="text-[11px] text-[#546960] dark:text-[#98aea3] mt-0.5 whitespace-nowrap">
+                          lượt làm
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={(e) => handleExamMenuButtonClick(e, ex)}
+                        aria-label={`Tùy chọn đề ${ex.name}`}
+                        title="Xem nội dung đề, sửa đề, khóa link... (hoặc chuột phải)"
+                        className="p-1.5 rounded-md text-[#546960] dark:text-[#98aea3] hover:text-[#14503c] dark:hover:text-[#8fd3b6] hover:bg-white/80 dark:hover:bg-[#121a17]/70 transition-colors cursor-pointer"
+                      >
+                        <MoreVertical className="w-4 h-4" />
+                      </button>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1.5 shrink-0 pt-0.5">
-                    <div className="text-right">
-                      <div
-                        className={`font-mono text-sm font-bold tabular-nums leading-none ${
-                          hasSubmissions
-                            ? 'text-[#14503c] dark:text-[#8fd3b6]'
-                            : 'text-[#788e84] dark:text-[#6f857b]'
-                        }`}
+                  {/* Quick inline actions right inside the clicked/selected exam */}
+                  {isSelected && (
+                    <div className="px-4 pb-3 pt-0.5 flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewingExamCode(ex.code)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#14503c]/30 dark:border-[#8fd3b6]/30 bg-white dark:bg-[#14221c] text-xs font-semibold text-[#14503c] dark:text-[#8fd3b6] hover:bg-[#14503c] hover:text-white dark:hover:bg-[#8fd3b6] dark:hover:text-[#101714] transition-colors whitespace-nowrap cursor-pointer"
                       >
-                        {typeof count === 'number' ? count : loadingCounts ? '…' : 0}
-                      </div>
-                      <div className="text-[11px] text-[#546960] dark:text-[#98aea3] mt-0.5 whitespace-nowrap">
-                        lượt làm
-                      </div>
+                        <FileText className="w-3 h-3" />
+                        <span>Xem đề</span>
+                      </button>
+
+                      {onEditExam && (
+                        <button
+                          type="button"
+                          onClick={() => onEditExam(ex)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#cdd9d2] dark:border-[#34463d] bg-white dark:bg-[#14221c] text-xs font-semibold text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          <span>Sửa đề</span>
+                        </button>
+                      )}
+
+                      {onToggleLockExam && (
+                        <button
+                          type="button"
+                          disabled={lockingCode === ex.code}
+                          onClick={() => handleToggleLock(ex)}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+                            ex.locked
+                              ? 'border-[#b42318]/40 dark:border-[#f04438]/40 bg-[#fef3f2] dark:bg-[#2b1414] text-[#b42318] dark:text-[#fda29b] hover:bg-[#fee4e2] dark:hover:bg-[#3a1a1a]'
+                              : 'border-[#cdd9d2] dark:border-[#34463d] bg-white dark:bg-[#14221c] text-[#17231e] dark:text-[#e6eee9] hover:border-[#b42318] dark:hover:border-[#fda29b]'
+                          }`}
+                        >
+                          {ex.locked ? <Unlock className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+                          <span>{ex.locked ? 'Mở khóa' : 'Khóa link'}</span>
+                        </button>
+                      )}
                     </div>
-                    <ChevronRight
-                      className={`w-4 h-4 shrink-0 transition-transform ${
-                        isSelected
-                          ? 'text-[#14503c] dark:text-[#8fd3b6] translate-x-0.5'
-                          : 'text-[#9ab0a5] dark:text-[#556b61]'
-                      }`}
-                    />
-                  </div>
-                </button>
+                  )}
+                </div>
               );
             })
           )}
@@ -448,15 +623,60 @@ export function StatsTab({
                   <span>{activeExam.school}</span>
                 </>
               )}
+              {activeExam.locked && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1 font-semibold text-[#b42318] dark:text-[#fda29b]">
+                    <Lock className="w-3 h-3" />
+                    <span>Link đang khóa</span>
+                  </span>
+                </>
+              )}
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setPreviewingExamCode(activeExam.code)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-sm font-semibold text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <FileText className="w-4 h-4" />
+              <span>Xem đề</span>
+            </button>
+
+            {onEditExam && (
+              <button
+                type="button"
+                onClick={() => onEditExam(activeExam)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-sm font-semibold text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Pencil className="w-4 h-4" />
+                <span>Sửa đề</span>
+              </button>
+            )}
+
+            {onToggleLockExam && (
+              <button
+                type="button"
+                disabled={lockingCode === activeExam.code}
+                onClick={() => handleToggleLock(activeExam)}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
+                  activeExam.locked
+                    ? 'border-[#b42318]/45 dark:border-[#f04438]/50 bg-[#fef3f2] dark:bg-[#2b1414] text-[#b42318] dark:text-[#fda29b] hover:bg-[#fee4e2] dark:hover:bg-[#3a1a1a]'
+                    : 'border-[#cdd9d2] dark:border-[#34463d] text-[#17231e] dark:text-[#e6eee9] hover:border-[#b42318] dark:hover:border-[#fda29b]'
+                }`}
+              >
+                {activeExam.locked ? <Unlock className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
+                <span>{activeExam.locked ? 'Mở khóa link' : 'Khóa link'}</span>
+              </button>
+            )}
+
             <button
               type="button"
               disabled={loading}
               onClick={handleRefreshAll}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-sm font-semibold text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-sm font-semibold text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
               <span>Làm mới</span>
@@ -573,8 +793,8 @@ export function StatsTab({
               </h3>
               <p className="text-xs text-[#546960] dark:text-[#98aea3] tabular-nums">
                 {filteredRows.length === gradedRows.length
-                  ? `${gradedRows.length} bài nộp · Sắp xếp điểm từ cao xuống thấp`
-                  : `Hiển thị ${filteredRows.length} / ${gradedRows.length} bài nộp`}
+                  ? `${gradedRows.length} bài nộp · Bấm vào học sinh để xem chi tiết bài làm`
+                  : `Hiển thị ${filteredRows.length} / ${gradedRows.length} bài nộp · Bấm vào học sinh để xem chi tiết`}
               </p>
             </div>
 
@@ -644,12 +864,13 @@ export function StatsTab({
                   filteredRows.map((row, idx) => (
                     <tr
                       key={row.studentUid}
-                      className="hover:bg-[#f7faf8] dark:hover:bg-[#1c2823] transition-colors"
+                      onClick={() => setViewingStudentUid(row.studentUid)}
+                      className="hover:bg-[#f1f7f3] dark:hover:bg-[#1c2b24] transition-colors cursor-pointer group"
                     >
                       <td className="py-3 px-4 font-mono text-xs text-[#546960] dark:text-[#98aea3] tabular-nums">
                         {idx + 1}
                       </td>
-                      <td className="py-3 px-4 font-medium text-[#17231e] dark:text-[#e6eee9]">
+                      <td className="py-3 px-4 font-medium text-[#17231e] dark:text-[#e6eee9] group-hover:text-[#14503c] dark:group-hover:text-[#8fd3b6] transition-colors">
                         {row.studentName}
                       </td>
                       <td className="py-3 px-4 text-[#546960] dark:text-[#98aea3]">
@@ -663,45 +884,62 @@ export function StatsTab({
                           ? row.submittedAt.toDate().toLocaleString('vi-VN')
                           : 'Vừa nộp'}
                       </td>
-                      <td className="py-3 px-4 text-right whitespace-nowrap">
-                        {confirmDeleteUid === row.studentUid ? (
-                          <span className="inline-flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                try {
-                                  await deleteSubmission(activeExam.code, row.studentUid);
-                                  setConfirmDeleteUid(null);
-                                  onNotify(`Đã xóa bài nộp của ${row.studentName}.`);
-                                  loadSubs(activeExam.code);
-                                } catch (err) {
-                                  onNotify(
-                                    formatFirestoreErrorForUser(err, 'Không xóa được bài nộp.'),
-                                  );
-                                }
-                              }}
-                              className="text-xs font-semibold text-[#b42318] dark:text-[#fda29b] hover:underline cursor-pointer"
-                            >
-                              Xác nhận xóa
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setConfirmDeleteUid(null)}
-                              className="text-xs text-[#546960] dark:text-[#98aea3] hover:underline cursor-pointer"
-                            >
-                              Hủy
-                            </button>
-                          </span>
-                        ) : (
+                      <td
+                        className="py-3 px-4 text-right whitespace-nowrap"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <div className="inline-flex items-center justify-end gap-3">
                           <button
                             type="button"
-                            onClick={() => setConfirmDeleteUid(row.studentUid)}
-                            className="inline-flex items-center text-[#7a312c] dark:text-[#f09b95] hover:opacity-80 cursor-pointer"
-                            aria-label={`Xóa bài nộp của ${row.studentName}`}
+                            onClick={() => setViewingStudentUid(row.studentUid)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold text-[#14503c] dark:text-[#8fd3b6] hover:bg-[#edf6f1] dark:hover:bg-[#163026] transition-colors whitespace-nowrap cursor-pointer"
                           >
-                            <Trash2 className="w-4 h-4" />
+                            <Eye className="w-3.5 h-3.5" />
+                            <span>Xem bài</span>
                           </button>
-                        )}
+
+                          {confirmDeleteUid === row.studentUid ? (
+                            <span className="inline-flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await deleteSubmission(activeExam.code, row.studentUid);
+                                    setConfirmDeleteUid(null);
+                                    if (viewingStudentUid === row.studentUid) {
+                                      setViewingStudentUid(null);
+                                    }
+                                    onNotify(`Đã xóa bài nộp của ${row.studentName}.`);
+                                    loadSubs(activeExam.code);
+                                  } catch (err) {
+                                    onNotify(
+                                      formatFirestoreErrorForUser(err, 'Không xóa được bài nộp.'),
+                                    );
+                                  }
+                                }}
+                                className="text-xs font-semibold text-[#b42318] dark:text-[#fda29b] hover:underline cursor-pointer"
+                              >
+                                Xác nhận xóa
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteUid(null)}
+                                className="text-xs text-[#546960] dark:text-[#98aea3] hover:underline cursor-pointer"
+                              >
+                                Hủy
+                              </button>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteUid(row.studentUid)}
+                              className="inline-flex items-center text-[#7a312c] dark:text-[#f09b95] hover:opacity-80 cursor-pointer"
+                              aria-label={`Xóa bài nộp của ${row.studentName}`}
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   ))
@@ -711,6 +949,209 @@ export function StatsTab({
           </div>
         </div>
       </section>
+
+      {viewingStudentUid && activeExam && (
+        <StudentSubmissionDetailModal
+          exam={activeExam}
+          parsedQs={parsedQs}
+          answerKeys={answerKeys}
+          rows={filteredRows.some((r) => r.studentUid === viewingStudentUid) ? filteredRows : gradedRows}
+          selectedStudentUid={viewingStudentUid}
+          onSelectStudentUid={setViewingStudentUid}
+          onClose={() => setViewingStudentUid(null)}
+        />
+      )}
+
+      {previewingExam && (
+        <ExamContentPreviewModal
+          exam={previewingExam}
+          parsedQs={previewingExam.code === activeExam?.code ? parsedQs : undefined}
+          onClose={() => setPreviewingExamCode(null)}
+          onEditExam={onEditExam}
+          onShuffleExam={onShuffleExam}
+          onAuditExam={onAuditExam}
+          onCopyLink={handleCopyExamLink}
+          onOpenExamInApp={
+            onOpenExamInApp ? (ex) => onOpenExamInApp(buildExamLink(ex.code)) : undefined
+          }
+          onToggleLockExam={onToggleLockExam ? handleToggleLock : undefined}
+        />
+      )}
+
+      {/* Right-click / Overflow Context Menu for Exam List */}
+      {contextMenu && (
+        <div
+          role="menu"
+          aria-label={`Tùy chọn cho ${contextMenu.exam.name}`}
+          style={{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }}
+          onClick={(e) => e.stopPropagation()}
+          className="fixed z-50 w-58 bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl shadow-xl py-1.5 text-sm"
+        >
+          <div className="px-3 py-1.5 border-b border-[#e5ede8] dark:border-[#26352e]">
+            <div className="text-xs font-bold text-[#17231e] dark:text-[#e6eee9] truncate">
+              {contextMenu.exam.name}
+            </div>
+            <div className="text-[11px] font-mono text-[#546960] dark:text-[#98aea3]">
+              Mã: {contextMenu.exam.code} · {contextMenu.exam.questionCount} câu
+              {contextMenu.exam.locked ? ' · Đã khóa' : ''}
+            </div>
+          </div>
+
+          <div className="py-1">
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const targetCode = contextMenu.exam.code;
+                setContextMenu(null);
+                setPreviewingExamCode(targetCode);
+              }}
+              className="w-full px-3 py-2 text-left text-xs font-semibold text-[#17231e] dark:text-[#e6eee9] hover:bg-[#edf5f0] dark:hover:bg-[#1e2f27] flex items-center gap-2.5 whitespace-nowrap cursor-pointer"
+            >
+              <FileText className="w-4 h-4 text-[#14503c] dark:text-[#8fd3b6] shrink-0" />
+              <span>Xem nội dung đề</span>
+            </button>
+
+            {onEditExam && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const target = contextMenu.exam;
+                  setContextMenu(null);
+                  onEditExam(target);
+                }}
+                className="w-full px-3 py-2 text-left text-xs font-semibold text-[#17231e] dark:text-[#e6eee9] hover:bg-[#edf5f0] dark:hover:bg-[#1e2f27] flex items-center gap-2.5 whitespace-nowrap cursor-pointer"
+              >
+                <Pencil className="w-4 h-4 text-[#14503c] dark:text-[#8fd3b6] shrink-0" />
+                <span>Sửa đề thi</span>
+              </button>
+            )}
+
+            {onShuffleExam && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const target = contextMenu.exam;
+                  setContextMenu(null);
+                  onShuffleExam(target);
+                }}
+                className="w-full px-3 py-2 text-left text-xs font-semibold text-[#17231e] dark:text-[#e6eee9] hover:bg-[#edf5f0] dark:hover:bg-[#1e2f27] flex items-center gap-2.5 whitespace-nowrap cursor-pointer"
+              >
+                <Shuffle className="w-4 h-4 text-[#14503c] dark:text-[#8fd3b6] shrink-0" />
+                <span>Trộn câu &amp; phương án</span>
+              </button>
+            )}
+
+            {onAuditExam && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const target = contextMenu.exam;
+                  setContextMenu(null);
+                  onAuditExam(target);
+                }}
+                className="w-full px-3 py-2 text-left text-xs font-semibold text-[#17231e] dark:text-[#e6eee9] hover:bg-[#edf5f0] dark:hover:bg-[#1e2f27] flex items-center gap-2.5 whitespace-nowrap cursor-pointer"
+              >
+                <ClipboardCheck className="w-4 h-4 text-[#14503c] dark:text-[#8fd3b6] shrink-0" />
+                <span>Kiểm duyệt đề</span>
+              </button>
+            )}
+          </div>
+
+          <div className="border-t border-[#e5ede8] dark:border-[#26352e] py-1">
+            {onToggleLockExam && (
+              <button
+                type="button"
+                role="menuitem"
+                disabled={lockingCode === contextMenu.exam.code}
+                onClick={async () => {
+                  const target = contextMenu.exam;
+                  setContextMenu(null);
+                  await handleToggleLock(target);
+                }}
+                className={`w-full px-3 py-2 text-left text-xs font-semibold flex items-center gap-2.5 whitespace-nowrap cursor-pointer disabled:opacity-50 ${
+                  contextMenu.exam.locked
+                    ? 'text-[#0f6b4b] dark:text-[#7ee0b8] hover:bg-[#edf5f0] dark:hover:bg-[#1e2f27]'
+                    : 'text-[#b45309] dark:text-[#fbbf24] hover:bg-[#fffbeb] dark:hover:bg-[#2a2110]'
+                }`}
+              >
+                {contextMenu.exam.locked ? (
+                  <Unlock className="w-4 h-4 shrink-0" />
+                ) : (
+                  <Lock className="w-4 h-4 shrink-0" />
+                )}
+                <span>
+                  {contextMenu.exam.locked ? 'Mở khóa link làm bài' : 'Khóa link làm bài'}
+                </span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const target = contextMenu.exam;
+                setContextMenu(null);
+                handleCopyExamLink(target);
+              }}
+              className="w-full px-3 py-2 text-left text-xs font-semibold text-[#17231e] dark:text-[#e6eee9] hover:bg-[#edf5f0] dark:hover:bg-[#1e2f27] flex items-center gap-2.5 whitespace-nowrap cursor-pointer"
+            >
+              <Link2 className="w-4 h-4 text-[#546960] dark:text-[#98aea3] shrink-0" />
+              <span>Sao chép link thi</span>
+            </button>
+
+            {onOpenExamInApp && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const target = contextMenu.exam;
+                  setContextMenu(null);
+                  onOpenExamInApp(buildExamLink(target.code));
+                }}
+                className="w-full px-3 py-2 text-left text-xs font-semibold text-[#17231e] dark:text-[#e6eee9] hover:bg-[#edf5f0] dark:hover:bg-[#1e2f27] flex items-center gap-2.5 whitespace-nowrap cursor-pointer"
+              >
+                <ExternalLink className="w-4 h-4 text-[#546960] dark:text-[#98aea3] shrink-0" />
+                <span>Thi thử như học sinh</span>
+              </button>
+            )}
+          </div>
+
+          {onDeleteExam && (
+            <div className="border-t border-[#e5ede8] dark:border-[#26352e] pt-1">
+              {confirmDeleteExamCode === contextMenu.exam.code ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={async () => {
+                    const targetCode = contextMenu.exam.code;
+                    setContextMenu(null);
+                    setConfirmDeleteExamCode(null);
+                    await onDeleteExam(targetCode);
+                  }}
+                  className="w-full px-3 py-2 text-left text-xs font-bold text-white bg-[#b42318] hover:bg-[#912018] flex items-center gap-2.5 whitespace-nowrap cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4 shrink-0" />
+                  <span>Bấm lại để xác nhận xóa</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => setConfirmDeleteExamCode(contextMenu.exam.code)}
+                  className="w-full px-3 py-2 text-left text-xs font-semibold text-[#b42318] dark:text-[#fda29b] hover:bg-[#fef3f2] dark:hover:bg-[#2b1414] flex items-center gap-2.5 whitespace-nowrap cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4 shrink-0" />
+                  <span>Xóa đề thi</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
