@@ -23,12 +23,14 @@ import {
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
+  describeExamAntiCheatConfig,
   describeExamResultOptions,
   describeExamShuffleConfig,
   formatExamMinutes,
   formatMaxAttempts,
   getSafeSolutionVideoUrl,
   hasActiveStudentShuffle,
+  resolveExamAntiCheatConfig,
   resolveExamResultOptions,
   resolveExamShuffleConfig,
   type ExamDraft,
@@ -444,7 +446,7 @@ export function WebLinkExporter({
                   Học sinh mở link này để làm bài. Khi nộp bài, điểm và bài làm được lưu tự động để giáo viên xem phổ điểm và tải file CSV ở mục Thống kê.
                 </p>
                 <p className="text-xs text-[#14503c] dark:text-[#8fd3b6] font-medium pt-0.5">
-                  Hiển thị sau khi nộp bài: {describeExamResultOptions(resolveExamResultOptions(activeExam))} · {formatMaxAttempts(activeExam.maxAttempts, true)}
+                  Hiển thị sau khi nộp bài: {describeExamResultOptions(resolveExamResultOptions(activeExam))} · {formatMaxAttempts(activeExam.maxAttempts, true)} · {describeExamAntiCheatConfig(resolveExamAntiCheatConfig(activeExam))}
                 </p>
               </div>
 

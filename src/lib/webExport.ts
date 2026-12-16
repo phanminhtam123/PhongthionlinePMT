@@ -7,6 +7,7 @@ import {
   hasAnyStudentResult,
   normalizeExamMinutes,
   normalizeMaxAttempts,
+  resolveExamAntiCheatConfig,
   resolveExamResultOptions,
   resolveExamShuffleConfig,
   type ExamDraft,
@@ -105,6 +106,7 @@ export function encodePortableExamUrl(
     | 'shuffleOptions'
     | 'solutionVideoUrl'
     | 'maxAttempts'
+    | 'antiCheat'
   >,
   parsedQs: ParsedQuestion[],
   includeAnswers: boolean,
@@ -112,6 +114,7 @@ export function encodePortableExamUrl(
 ): { url: string; charCount: number; qrCompatible: boolean } {
   const baseOpts = resolveExamResultOptions(draft, { defaultRequireLogin: false });
   const shuffleCfg = resolveExamShuffleConfig(draft);
+  const antiCheatCfg = resolveExamAntiCheatConfig(draft);
   const safeVideoUrl = getSafeSolutionVideoUrl(draft.solutionVideoUrl);
   const normalizedMaxAttempts = normalizeMaxAttempts(draft.maxAttempts);
   const effectiveOpts: ExamResultOptions = includeAnswers
@@ -144,6 +147,7 @@ export function encodePortableExamUrl(
     show: showResults,
     resultOptions: effectiveOpts,
     ...(hasActiveStudentShuffle(shuffleCfg) ? { shuffleOptions: shuffleCfg } : {}),
+    ...(antiCheatCfg.enabled ? { antiCheat: antiCheatCfg } : {}),
     ...(safeVideoUrl ? { solutionVideoUrl: safeVideoUrl } : {}),
     ...(normalizedMaxAttempts > 0 ? { maxAttempts: normalizedMaxAttempts } : {}),
     qs: parsedQs.map(({ type, t, o }) => ({ type, t, o })),
@@ -186,6 +190,9 @@ export function decodePortableExamFromHash(hash: string): PortableExamPayload | 
       resultOptions,
       ...(data.shuffleOptions
         ? { shuffleOptions: resolveExamShuffleConfig({ shuffleOptions: data.shuffleOptions }) }
+        : {}),
+      ...(data.antiCheat
+        ? { antiCheat: resolveExamAntiCheatConfig({ antiCheat: data.antiCheat }) }
         : {}),
       ...(getSafeSolutionVideoUrl(data.solutionVideoUrl)
         ? { solutionVideoUrl: getSafeSolutionVideoUrl(data.solutionVideoUrl) }

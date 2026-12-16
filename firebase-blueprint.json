@@ -195,6 +195,32 @@
           "type": "boolean",
           "description": "When true, the exam web link is locked by the teacher and students cannot start or submit new attempts."
         },
+        "antiCheat": {
+          "type": "object",
+          "description": "Exam anti-cheat lockdown, screenshot prevention, dynamic anti-photo watermark, and violation auto-submit settings.",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "requireFullscreen": { "type": "boolean" },
+            "detectTabSwitch": { "type": "boolean" },
+            "blockCopyAndShortcuts": { "type": "boolean" },
+            "preventScreenshot": { "type": "boolean" },
+            "dynamicWatermark": { "type": "boolean" },
+            "requireWebcam": { "type": "boolean" },
+            "forceSingleQuestion": { "type": "boolean" },
+            "maxViolations": { "type": "integer", "minimum": 0, "maximum": 20 }
+          },
+          "required": [
+            "enabled",
+            "requireFullscreen",
+            "detectTabSwitch",
+            "blockCopyAndShortcuts",
+            "preventScreenshot",
+            "dynamicWatermark",
+            "requireWebcam",
+            "forceSingleQuestion",
+            "maxViolations"
+          ]
+        },
         "solutionVideoUrl": {
           "type": "string",
           "minLength": 0,
@@ -318,6 +344,32 @@
           "type": "boolean",
           "description": "When true, the exam web link is locked by the teacher and students cannot start or submit new attempts."
         },
+        "antiCheat": {
+          "type": "object",
+          "description": "Exam anti-cheat lockdown, screenshot prevention, dynamic anti-photo watermark, and violation auto-submit settings.",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "requireFullscreen": { "type": "boolean" },
+            "detectTabSwitch": { "type": "boolean" },
+            "blockCopyAndShortcuts": { "type": "boolean" },
+            "preventScreenshot": { "type": "boolean" },
+            "dynamicWatermark": { "type": "boolean" },
+            "requireWebcam": { "type": "boolean" },
+            "forceSingleQuestion": { "type": "boolean" },
+            "maxViolations": { "type": "integer", "minimum": 0, "maximum": 20 }
+          },
+          "required": [
+            "enabled",
+            "requireFullscreen",
+            "detectTabSwitch",
+            "blockCopyAndShortcuts",
+            "preventScreenshot",
+            "dynamicWatermark",
+            "requireWebcam",
+            "forceSingleQuestion",
+            "maxViolations"
+          ]
+        },
         "solutionVideoUrl": {
           "type": "string",
           "minLength": 0,
@@ -404,6 +456,32 @@
         "attempts": {
           "type": "array",
           "description": "Bounded chronological list of student attempts (max 50) recording attemptNumber, answers, submittedAtMs, and optional cached score."
+        },
+        "antiCheatReport": {
+          "type": "object",
+          "description": "Anti-cheat violation summary and bounded event log (max 30 events) captured during the latest student exam attempt.",
+          "properties": {
+            "violationCount": { "type": "integer", "minimum": 0, "maximum": 500 },
+            "screenshotAttempts": { "type": "integer", "minimum": 0, "maximum": 500 },
+            "tabSwitchCount": { "type": "integer", "minimum": 0, "maximum": 500 },
+            "fullscreenExitCount": { "type": "integer", "minimum": 0, "maximum": 500 },
+            "blurSeconds": { "type": "integer", "minimum": 0, "maximum": 86400 },
+            "autoSubmitted": { "type": "boolean" },
+            "webcamActive": { "type": "boolean" },
+            "events": {
+              "type": "array",
+              "description": "Bounded list of up to 30 most recent violation events."
+            }
+          },
+          "required": [
+            "violationCount",
+            "screenshotAttempts",
+            "tabSwitchCount",
+            "fullscreenExitCount",
+            "blurSeconds",
+            "autoSubmitted",
+            "events"
+          ]
         },
         "status": {
           "type": "string",
@@ -697,6 +775,223 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "ExamRoom": {
+      "title": "ExamRoom",
+      "description": "Teacher-created online examination room pairing a cluster of exam papers with one or more target classrooms, schedule window, and per-student randomized distribution.",
+      "type": "object",
+      "properties": {
+        "roomCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9_-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "teacherName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "school": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "description": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 600
+        },
+        "examCodes": {
+          "type": "array",
+          "description": "Cluster of 1 to 20 published exam codes to distribute randomly across examinees."
+        },
+        "classCodes": {
+          "type": "array",
+          "description": "Zero to 30 participating 6-character classroom codes (empty allows any student with room link)."
+        },
+        "durationMinutes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300
+        },
+        "maxAttempts": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 50
+        },
+        "startAtMs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "endAtMs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "open", "closed"]
+        },
+        "antiCheat": {
+          "type": "object",
+          "description": "Unified exam room anti-cheat configuration applied to all examinees in the room."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "roomCode",
+        "ownerId",
+        "teacherName",
+        "title",
+        "school",
+        "subject",
+        "description",
+        "examCodes",
+        "classCodes",
+        "durationMinutes",
+        "maxAttempts",
+        "startAtMs",
+        "endAtMs",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ExamRoomAssignment": {
+      "title": "ExamRoomAssignment",
+      "description": "Sticky per-student random exam assignment and attempt/score status inside an ExamRoom.",
+      "type": "object",
+      "properties": {
+        "roomCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9_-]+$"
+        },
+        "participantKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "participantType": {
+          "type": "string",
+          "enum": ["classroom", "google"]
+        },
+        "classCode": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 6
+        },
+        "className": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "studentName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "accountId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "assignedExamCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "pattern": "^[a-z0-9_-]+$"
+        },
+        "assignedExamName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "status": {
+          "type": "string",
+          "enum": ["assigned", "in_progress", "submitted"]
+        },
+        "attemptCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 50
+        },
+        "score": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10
+        },
+        "violationCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 500
+        },
+        "screenshotAttempts": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 500
+        },
+        "autoSubmittedViolation": {
+          "type": "boolean"
+        },
+        "startedAtMs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "submittedAtMs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "roomCode",
+        "participantKey",
+        "participantType",
+        "classCode",
+        "className",
+        "studentName",
+        "accountId",
+        "assignedExamCode",
+        "assignedExamName",
+        "status",
+        "attemptCount",
+        "startedAtMs",
+        "submittedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -739,6 +1034,14 @@
     "/exams/{examCode}/submissions/{studentUid}": {
       "schema": { "$ref": "#/entities/Submission" },
       "description": "Student submissions for an exam (from Google-signed-in students or verified classroom members), readable by the submitting student or the exam owner."
+    },
+    "/examRooms/{roomCode}": {
+      "schema": { "$ref": "#/entities/ExamRoom" },
+      "description": "Teacher-managed online exam rooms containing an exam cluster, schedule window, and participating classes."
+    },
+    "/examRooms/{roomCode}/assignments/{participantKey}": {
+      "schema": { "$ref": "#/entities/ExamRoomAssignment" },
+      "description": "Per-student sticky randomized exam assignments and live completion/score records inside an ExamRoom."
     }
   }
 }

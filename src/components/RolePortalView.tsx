@@ -65,6 +65,7 @@ interface RolePortalViewProps {
   onStartTeacherActivation: () => void;
   onSignOut: () => Promise<void>;
   onEnterExamCode: (rawInput: string) => void;
+  onEnterRoomCode?: (rawInput: string) => void;
   onNotify?: (msg: string) => void;
 }
 
@@ -88,10 +89,12 @@ export function RolePortalView({
   onStartTeacherActivation,
   onSignOut,
   onEnterExamCode,
+  onEnterRoomCode,
   onNotify,
 }: RolePortalViewProps) {
   const [teacherPhone, setTeacherPhone] = useState('');
   const [examInput, setExamInput] = useState('');
+  const [roomInput, setRoomInput] = useState('');
 
   // Student Card Tab (default to Classroom Code login so students can enter immediately without Google email verification)
   const [studentCardMode, setStudentCardMode] = useState<StudentCardTab>('classroom');
@@ -259,6 +262,16 @@ export function RolePortalView({
     e.preventDefault();
     if (!examInput.trim()) return;
     onEnterExamCode(examInput.trim());
+  };
+
+  const handleRoomEnterSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!roomInput.trim()) return;
+    if (onEnterRoomCode) {
+      onEnterRoomCode(roomInput.trim());
+    } else {
+      onEnterExamCode(`?phong=${encodeURIComponent(roomInput.trim().toUpperCase())}`);
+    }
   };
 
   const handleClassroomSubmit = async (e: FormEvent) => {
@@ -458,36 +471,62 @@ export function RolePortalView({
               )}
             </div>
 
-            {/* Direct Exam Code Entry */}
-            <form
-              onSubmit={handleExamEnterSubmit}
-              className="pt-4 border-t border-[#dde6e1] dark:border-[#24322b] space-y-2.5"
-            >
-              <label
-                htmlFor="classroom-direct-exam"
-                className="block text-xs font-bold text-[#17231e] dark:text-[#e6eee9]"
-              >
-                Hoặc nhập mã đề / link thi khác giáo viên gửi:
-              </label>
-              <div className="flex flex-col sm:flex-row gap-2">
-                <input
-                  id="classroom-direct-exam"
-                  type="text"
-                  value={examInput}
-                  onChange={(e) => setExamInput(e.target.value)}
-                  placeholder="Nhập mã đề (VD: ab12cd) hoặc dán link thi..."
-                  className="flex-1 px-3.5 py-2.5 rounded-lg border border-[#ccd8d2] dark:border-[#2c3d35] bg-white dark:bg-[#101714] text-sm focus:outline-none focus:ring-2 focus:ring-[#14503c]"
-                />
-                <button
-                  type="submit"
-                  disabled={!examInput.trim()}
-                  className="inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-lg bg-[#f2c14e] hover:bg-[#e5b33d] disabled:opacity-50 text-[#17231e] text-xs font-bold transition-colors cursor-pointer shrink-0"
+            {/* Room Code Entry & Direct Exam Code Entry */}
+            <div className="pt-4 border-t border-[#dde6e1] dark:border-[#24322b] grid grid-cols-1 md:grid-cols-2 gap-4">
+              <form onSubmit={handleRoomEnterSubmit} className="space-y-2">
+                <label
+                  htmlFor="classroom-direct-room"
+                  className="block text-xs font-bold text-[#17231e] dark:text-[#e6eee9]"
                 >
-                  <span>Vào thi</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </form>
+                  Vào phòng thi (nhận ngẫu nhiên 1 đề):
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    id="classroom-direct-room"
+                    type="text"
+                    value={roomInput}
+                    onChange={(e) => setRoomInput(e.target.value.toUpperCase())}
+                    placeholder="Mã phòng (VD: PT4K9M)..."
+                    className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-[#ccd8d2] dark:border-[#2c3d35] bg-white dark:bg-[#101714] font-mono text-sm uppercase focus:outline-none focus:ring-2 focus:ring-[#14503c]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!roomInput.trim()}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#14503c] hover:bg-[#0f3f2f] disabled:opacity-50 text-white text-xs font-bold transition-colors cursor-pointer shrink-0"
+                  >
+                    <span>Vào phòng</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </form>
+
+              <form onSubmit={handleExamEnterSubmit} className="space-y-2">
+                <label
+                  htmlFor="classroom-direct-exam"
+                  className="block text-xs font-bold text-[#17231e] dark:text-[#e6eee9]"
+                >
+                  Hoặc nhập mã đề / link thi riêng:
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    id="classroom-direct-exam"
+                    type="text"
+                    value={examInput}
+                    onChange={(e) => setExamInput(e.target.value)}
+                    placeholder="Mã đề (ab12cd) hoặc link..."
+                    className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-[#ccd8d2] dark:border-[#2c3d35] bg-white dark:bg-[#101714] text-sm focus:outline-none focus:ring-2 focus:ring-[#14503c]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!examInput.trim()}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#f2c14e] hover:bg-[#e5b33d] disabled:opacity-50 text-[#17231e] text-xs font-bold transition-colors cursor-pointer shrink-0"
+                  >
+                    <span>Vào thi</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </form>
+            </div>
           </div>
         </div>
       </div>
@@ -759,37 +798,66 @@ export function RolePortalView({
             )}
           </div>
 
-          <form onSubmit={handleExamEnterSubmit} className="p-6 space-y-4">
-            <div>
+          <div className="p-6 space-y-5">
+            <form onSubmit={handleRoomEnterSubmit} className="space-y-2.5">
               <label
-                htmlFor="student-exam-code"
-                className="block text-sm font-bold text-[#17231e] dark:text-[#e6eee9] mb-1"
+                htmlFor="student-room-code"
+                className="block text-sm font-bold text-[#17231e] dark:text-[#e6eee9]"
               >
-                Vào phòng thi bằng mã đề hoặc đường link giáo viên gửi
+                Vào phòng thi (mã phòng do giáo viên cấp)
               </label>
-              <p className="text-xs text-[#546960] dark:text-[#98aea3] mb-3">
-                Tài khoản Học sinh chỉ dùng để làm bài thi, nộp bài và xem kết quả (nếu giáo viên cho phép).
-              </p>
               <div className="flex flex-col sm:flex-row gap-2.5">
                 <input
-                  id="student-exam-code"
+                  id="student-room-code"
                   type="text"
-                  value={examInput}
-                  onChange={(e) => setExamInput(e.target.value)}
-                  placeholder="Nhập mã đề (VD: ab12cd) hoặc dán link thi..."
-                  className="flex-1 px-3.5 py-2.5 rounded-lg border border-[#ccd8d2] dark:border-[#2c3d35] bg-white dark:bg-[#101714] text-sm focus:outline-none focus:ring-2 focus:ring-[#14503c]"
+                  value={roomInput}
+                  onChange={(e) => setRoomInput(e.target.value.toUpperCase())}
+                  placeholder="Nhập mã phòng (VD: PT4K9M) hoặc dán link phòng..."
+                  className="flex-1 px-3.5 py-2.5 rounded-lg border border-[#ccd8d2] dark:border-[#2c3d35] bg-white dark:bg-[#101714] font-mono text-sm uppercase focus:outline-none focus:ring-2 focus:ring-[#14503c]"
                 />
                 <button
                   type="submit"
-                  disabled={!examInput.trim()}
-                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#14503c] hover:bg-[#104130] disabled:opacity-50 text-white text-sm font-bold transition-colors cursor-pointer shrink-0"
+                  disabled={!roomInput.trim()}
+                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#f2c14e] hover:bg-[#e5b33d] disabled:opacity-50 text-[#17231e] text-sm font-bold transition-colors cursor-pointer shrink-0"
                 >
-                  <span>Vào làm bài</span>
+                  <span>Vào phòng thi</span>
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </div>
-            </div>
-          </form>
+            </form>
+
+            <form onSubmit={handleExamEnterSubmit} className="pt-4 border-t border-[#dde6e1] dark:border-[#24322b] space-y-2.5">
+              <div>
+                <label
+                  htmlFor="student-exam-code"
+                  className="block text-sm font-bold text-[#17231e] dark:text-[#e6eee9] mb-1"
+                >
+                  Hoặc vào bằng mã đề / đường link thi lẻ
+                </label>
+                <p className="text-xs text-[#546960] dark:text-[#98aea3] mb-3">
+                  Tài khoản Học sinh chỉ dùng để làm bài thi, nộp bài và xem kết quả (nếu giáo viên cho phép).
+                </p>
+                <div className="flex flex-col sm:flex-row gap-2.5">
+                  <input
+                    id="student-exam-code"
+                    type="text"
+                    value={examInput}
+                    onChange={(e) => setExamInput(e.target.value)}
+                    placeholder="Nhập mã đề (VD: ab12cd) hoặc dán link thi..."
+                    className="flex-1 px-3.5 py-2.5 rounded-lg border border-[#ccd8d2] dark:border-[#2c3d35] bg-white dark:bg-[#101714] text-sm focus:outline-none focus:ring-2 focus:ring-[#14503c]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!examInput.trim()}
+                    className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#14503c] hover:bg-[#104130] disabled:opacity-50 text-white text-sm font-bold transition-colors cursor-pointer shrink-0"
+                  >
+                    <span>Vào làm bài</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
         </div>
 
         <div className="bg-white dark:bg-[#17211d] border border-[#dde6e1] dark:border-[#24322b] rounded-xl px-5 py-4 flex flex-wrap items-center justify-between gap-3">
@@ -1211,35 +1279,61 @@ export function RolePortalView({
                 </div>
               </div>
 
-              <form
-                onSubmit={handleExamEnterSubmit}
-                className="pt-4 border-t border-[#dde6e1] dark:border-[#24322b] space-y-2"
-              >
-                <label
-                  htmlFor="quick-student-exam"
-                  className="block text-xs font-semibold text-[#546960] dark:text-[#98aea3]"
-                >
-                  Hoặc vào thẳng phòng thi bằng mã đề / link giáo viên gửi:
-                </label>
-                <div className="flex gap-2">
-                  <input
-                    id="quick-student-exam"
-                    type="text"
-                    value={examInput}
-                    onChange={(e) => setExamInput(e.target.value)}
-                    placeholder="Mã đề (VD: ab12cd) hoặc link..."
-                    className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-[#ccd8d2] dark:border-[#2c3d35] bg-white dark:bg-[#101714] text-sm focus:outline-none focus:ring-2 focus:ring-[#14503c]"
-                  />
-                  <button
-                    type="submit"
-                    disabled={!examInput.trim()}
-                    className="inline-flex items-center gap-1 px-3.5 py-2 rounded-lg border border-[#14503c] text-[#14503c] dark:border-[#8fd3b6] dark:text-[#8fd3b6] hover:bg-[#14503c]/5 disabled:opacity-40 text-xs font-bold whitespace-nowrap cursor-pointer"
+              <div className="pt-4 border-t border-[#dde6e1] dark:border-[#24322b] space-y-3">
+                <form onSubmit={handleRoomEnterSubmit} className="space-y-1.5">
+                  <label
+                    htmlFor="quick-student-room"
+                    className="block text-xs font-semibold text-[#546960] dark:text-[#98aea3]"
                   >
-                    <span>Vào thi</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </form>
+                    Vào phòng thi theo mã phòng giáo viên gửi:
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      id="quick-student-room"
+                      type="text"
+                      value={roomInput}
+                      onChange={(e) => setRoomInput(e.target.value.toUpperCase())}
+                      placeholder="Mã phòng (VD: PT4K9M)..."
+                      className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-[#ccd8d2] dark:border-[#2c3d35] bg-white dark:bg-[#101714] font-mono text-sm uppercase focus:outline-none focus:ring-2 focus:ring-[#14503c]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!roomInput.trim()}
+                      className="inline-flex items-center gap-1 px-3.5 py-2 rounded-lg bg-[#14503c] text-white hover:bg-[#0f3f2f] disabled:opacity-40 text-xs font-bold whitespace-nowrap cursor-pointer"
+                    >
+                      <span>Vào phòng</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </form>
+
+                <form onSubmit={handleExamEnterSubmit} className="space-y-1.5">
+                  <label
+                    htmlFor="quick-student-exam"
+                    className="block text-xs font-semibold text-[#546960] dark:text-[#98aea3]"
+                  >
+                    Hoặc vào thẳng bài thi lẻ bằng mã đề / link:
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      id="quick-student-exam"
+                      type="text"
+                      value={examInput}
+                      onChange={(e) => setExamInput(e.target.value)}
+                      placeholder="Mã đề (VD: ab12cd) hoặc link..."
+                      className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-[#ccd8d2] dark:border-[#2c3d35] bg-white dark:bg-[#101714] text-sm focus:outline-none focus:ring-2 focus:ring-[#14503c]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!examInput.trim()}
+                      className="inline-flex items-center gap-1 px-3.5 py-2 rounded-lg border border-[#14503c] text-[#14503c] dark:border-[#8fd3b6] dark:text-[#8fd3b6] hover:bg-[#14503c]/5 disabled:opacity-40 text-xs font-bold whitespace-nowrap cursor-pointer"
+                    >
+                      <span>Vào thi</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </form>
+              </div>
             </div>
           )}
 

@@ -41,19 +41,28 @@ import {
 } from './studentAuthCrypto';
 import {
   FIELD_LIMITS,
+  generateRoomCode,
   getSubmissionAttemptCount,
   getSubmissionAttempts,
   hasAnyStudentResult,
   normalizeExamMinutes,
   normalizeMaxAttempts,
+  normalizeRoomCode,
+  resolveExamAntiCheatConfig,
   resolveExamResultOptions,
   resolveExamShuffleConfig,
   validateSolutionVideoUrl,
+  type AntiCheatReport,
   type ClassroomMemberRecord,
   type ClassroomRecord,
   type ClassroomStudentSession,
+  type ExamAntiCheatConfig,
   type ExamDraft,
   type ExamKeyRecord,
+  type ExamRoomAssignmentRecord,
+  type ExamRoomAssignmentStatus,
+  type ExamRoomRecord,
+  type ExamRoomStatus,
   type ParsedQuestion,
   type PublishedExam,
   type StudentRegistrationRecord,
@@ -87,6 +96,7 @@ interface TimedCacheEntry<T> {
 }
 const userProfileCache = new Map<string, TimedCacheEntry<UserProfile>>();
 const classroomCache = new Map<string, TimedCacheEntry<ClassroomRecord>>();
+const examRoomCache = new Map<string, TimedCacheEntry<ExamRoomRecord>>();
 const publishedExamCache = new Map<string, TimedCacheEntry<PublishedExam>>();
 const submissionCache = new Map<string, TimedCacheEntry<SubmissionRecord>>();
 let studentRegSettingsCache: TimedCacheEntry<StudentRegistrationSettings> | null = null;
@@ -1735,6 +1745,7 @@ export async function saveExamToCloud(
 
   const resultOptions = resolveExamResultOptions(draft);
   const shuffleOptions = resolveExamShuffleConfig(draft);
+  const antiCheat = resolveExamAntiCheatConfig(draft);
   const effectiveShow = hasAnyStudentResult(resultOptions);
   const studentQuestions = boundedQs.map(({ type, t, o }) => ({
     type: type || 'mc',
@@ -1776,6 +1787,7 @@ export async function saveExamToCloud(
         show: effectiveShow,
         resultOptions,
         shuffleOptions,
+        antiCheat,
         ...(draft.locked !== undefined ? { locked: effectiveLocked } : {}),
         ...(draft.solutionVideoUrl !== undefined ? { solutionVideoUrl: normalizedVideoUrl } : {}),
         src: trimmedSrc,
@@ -1794,6 +1806,7 @@ export async function saveExamToCloud(
         show: effectiveShow,
         resultOptions,
         shuffleOptions,
+        antiCheat,
         locked: effectiveLocked,
         solutionVideoUrl: normalizedVideoUrl,
         src: trimmedSrc,
@@ -1813,6 +1826,7 @@ export async function saveExamToCloud(
         show: effectiveShow,
         resultOptions,
         shuffleOptions,
+        antiCheat,
         ...(draft.locked !== undefined ? { locked: effectiveLocked } : {}),
         ...(draft.solutionVideoUrl !== undefined ? { solutionVideoUrl: normalizedVideoUrl } : {}),
         qs: studentQuestions,
@@ -1832,6 +1846,7 @@ export async function saveExamToCloud(
         show: effectiveShow,
         resultOptions,
         shuffleOptions,
+        antiCheat,
         locked: effectiveLocked,
         solutionVideoUrl: normalizedVideoUrl,
         qs: studentQuestions,
@@ -1864,6 +1879,7 @@ export async function saveExamToCloud(
     show: effectiveShow,
     resultOptions,
     shuffleOptions,
+    antiCheat,
     locked: Boolean(draft.locked),
     solutionVideoUrl: normalizedVideoUrl,
     src: trimmedSrc,
@@ -2048,6 +2064,40 @@ export async function fetchMySubmission(
   }
 }
 
+function clampCount500(val: unknown): number {
+  const n = Number(val);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return Math.min(500, Math.round(n));
+}
+
+function sanitizeAntiCheatReport(raw?: AntiCheatReport | null): AntiCheatReport | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const cleanEvents = Array.isArray(raw.events)
+    ? raw.events.slice(-30).map((ev) => ({
+        type: ev.type,
+        label: clampUtf8Bytes(String(ev.label || ''), 160),
+        timestampMs:
+          typeof ev.timestampMs === 'number' && Number.isFinite(ev.timestampMs) && ev.timestampMs > 0
+            ? Math.round(ev.timestampMs)
+            : Date.now(),
+        ...(typeof ev.durationMs === 'number' && Number.isFinite(ev.durationMs) && ev.durationMs > 0
+          ? { durationMs: Math.min(86400000, Math.round(ev.durationMs)) }
+          : {}),
+      }))
+    : [];
+
+  return {
+    violationCount: clampCount500(raw.violationCount),
+    screenshotAttempts: clampCount500(raw.screenshotAttempts),
+    tabSwitchCount: clampCount500(raw.tabSwitchCount),
+    fullscreenExitCount: clampCount500(raw.fullscreenExitCount),
+    blurSeconds: Math.min(86400, Math.max(0, Math.round(Number(raw.blurSeconds) || 0))),
+    autoSubmitted: Boolean(raw.autoSubmitted),
+    ...(typeof raw.webcamActive === 'boolean' ? { webcamActive: raw.webcamActive } : {}),
+    events: cleanEvents,
+  };
+}
+
 export async function submitExamAnswers(
   examCode: string,
   studentName: string,
@@ -2058,6 +2108,7 @@ export async function submitExamAnswers(
   options?: {
     scoreHint?: number | null;
     maxAttempts?: number;
+    antiCheatReport?: AntiCheatReport | null;
   },
 ): Promise<SubmissionRecord> {
   const user = auth.currentUser;
@@ -2089,6 +2140,7 @@ export async function submitExamAnswers(
     typeof options?.scoreHint === 'number' && Number.isFinite(options.scoreHint)
       ? Math.round(options.scoreHint * 100) / 100
       : undefined;
+  const cleanReport = sanitizeAntiCheatReport(options?.antiCheatReport);
 
   let existingRecord: SubmissionRecord | null = null;
   try {
@@ -2125,6 +2177,7 @@ export async function submitExamAnswers(
       answers: cleanAnswers,
       submittedAtMs: nowMs,
       ...(validScoreHint !== undefined ? { score: validScoreHint } : {}),
+      ...(cleanReport ? { antiCheatReport: cleanReport } : {}),
     };
     const nextAttempts = [...prevAttempts, newAttempt].slice(-FIELD_LIMITS.MAX_ATTEMPTS_MAX);
 
@@ -2135,6 +2188,7 @@ export async function submitExamAnswers(
         answers: cleanAnswers,
         attemptCount: nextAttemptCount,
         attempts: nextAttempts,
+        ...(cleanReport ? { antiCheatReport: cleanReport } : {}),
         submittedAt: serverTimestamp(),
       });
     } catch (error) {
@@ -2160,6 +2214,7 @@ export async function submitExamAnswers(
       answers: cleanAnswers,
       attemptCount: nextAttemptCount,
       attempts: nextAttempts,
+      ...(cleanReport ? { antiCheatReport: cleanReport } : {}),
       status: 'submitted',
     };
     writeTimedCache(submissionCache, cacheKey, savedRec);
@@ -2171,6 +2226,7 @@ export async function submitExamAnswers(
     answers: cleanAnswers,
     submittedAtMs: nowMs,
     ...(validScoreHint !== undefined ? { score: validScoreHint } : {}),
+    ...(cleanReport ? { antiCheatReport: cleanReport } : {}),
   };
 
   const payload = {
@@ -2182,6 +2238,7 @@ export async function submitExamAnswers(
     answers: cleanAnswers,
     attemptCount: 1,
     attempts: [firstAttempt],
+    ...(cleanReport ? { antiCheatReport: cleanReport } : {}),
     status: 'submitted' as const,
     submittedAt: serverTimestamp(),
   };
@@ -2202,6 +2259,7 @@ export async function submitExamAnswers(
     answers: cleanAnswers,
     attemptCount: 1,
     attempts: [firstAttempt],
+    ...(cleanReport ? { antiCheatReport: cleanReport } : {}),
     status: 'submitted',
   };
   writeTimedCache(submissionCache, cacheKey, savedRec);
@@ -2260,3 +2318,648 @@ export async function deleteSubmission(examCode: string, studentUid: string): Pr
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+// =========================================================================
+// Exam Rooms (Phòng thi cụm nhiều đề + nhiều lớp + phát đề ngẫu nhiên)
+// =========================================================================
+
+export async function listTeacherExamRooms(ownerId: string): Promise<ExamRoomRecord[]> {
+  const currentUser = auth.currentUser;
+  if (!currentUser || !ownerId || currentUser.uid !== ownerId) {
+    return [];
+  }
+  const path = 'examRooms';
+  try {
+    const q = query(collection(db, path), where('ownerId', '==', ownerId), limit(100));
+    const snap = await getDocs(q);
+    const items = snap.docs
+      .map((d) => d.data() as ExamRoomRecord)
+      .filter((item) => item.ownerId === ownerId);
+    return items.sort((a, b) => {
+      const ta = a.updatedAt?.toMillis?.() ?? 0;
+      const tb = b.updatedAt?.toMillis?.() ?? 0;
+      return tb - ta;
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchExamRoomByCode(
+  roomCodeRaw: string,
+  options?: { forceFresh?: boolean },
+): Promise<ExamRoomRecord | null> {
+  const roomCode = normalizeRoomCode(roomCodeRaw);
+  if (
+    roomCode.length < FIELD_LIMITS.ROOM_CODE_MIN ||
+    !FIELD_LIMITS.ROOM_CODE_PATTERN.test(roomCode)
+  ) {
+    return null;
+  }
+  if (!options?.forceFresh) {
+    const cached = readTimedCache(examRoomCache, roomCode);
+    if (cached) return cached;
+  }
+  const path = `examRooms/${roomCode}`;
+  try {
+    const snap = await getDoc(doc(db, 'examRooms', roomCode));
+    if (!snap.exists()) return null;
+    const room = snap.data() as ExamRoomRecord;
+    writeTimedCache(examRoomCache, roomCode, room);
+    return room;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function saveExamRoom(input: {
+  roomCode?: string;
+  isNew?: boolean;
+  title: string;
+  school?: string;
+  subject?: string;
+  description?: string;
+  examCodes: string[];
+  classCodes: string[];
+  durationMinutes: number;
+  maxAttempts: number;
+  startAtMs?: number;
+  endAtMs?: number;
+  status: ExamRoomStatus;
+  antiCheat?: Partial<ExamAntiCheatConfig> | null;
+}): Promise<ExamRoomRecord> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    throw new Error('Vui lòng đăng nhập tài khoản Giáo viên để lưu phòng thi.');
+  }
+
+  const title = clampUtf8Bytes(input.title, FIELD_LIMITS.ROOM_TITLE_MAX);
+  if (!title) {
+    throw new Error('Vui lòng nhập Tên kỳ thi / Phòng thi.');
+  }
+
+  const school = clampUtf8Bytes(input.school || '', FIELD_LIMITS.SCHOOL_MAX);
+  const subject = clampUtf8Bytes(input.subject || 'Toán học', FIELD_LIMITS.ROOM_SUBJECT_MAX);
+  const description = clampUtf8Bytes(input.description || '', FIELD_LIMITS.ROOM_DESC_MAX);
+  const teacherName = clampUtf8Bytes(
+    user.displayName || user.email || 'Giáo viên',
+    FIELD_LIMITS.FULLNAME_MAX,
+  );
+
+  const cleanExamCodes = Array.from(
+    new Set(
+      (input.examCodes || [])
+        .map((c) => String(c || '').trim().toLowerCase())
+        .filter((c) => c.length >= FIELD_LIMITS.CODE_MIN && FIELD_LIMITS.CODE_PATTERN.test(c)),
+    ),
+  ).slice(0, FIELD_LIMITS.ROOM_MAX_EXAMS);
+
+  if (cleanExamCodes.length === 0) {
+    throw new Error('Vui lòng chọn ít nhất 1 đề thi trong cụm đề của phòng thi.');
+  }
+
+  const cleanClassCodes = Array.from(
+    new Set(
+      (input.classCodes || [])
+        .map((c) => normalizeClassCode(c))
+        .filter((c) => FIELD_LIMITS.CLASS_CODE_PATTERN.test(c)),
+    ),
+  ).slice(0, FIELD_LIMITS.ROOM_MAX_CLASSES);
+
+  const durationMinutes = normalizeExamMinutes(input.durationMinutes);
+  const maxAttempts = normalizeMaxAttempts(input.maxAttempts);
+  const startAtMs =
+    typeof input.startAtMs === 'number' && Number.isFinite(input.startAtMs) && input.startAtMs > 0
+      ? Math.round(input.startAtMs)
+      : 0;
+  const endAtMs =
+    typeof input.endAtMs === 'number' && Number.isFinite(input.endAtMs) && input.endAtMs > 0
+      ? Math.round(input.endAtMs)
+      : 0;
+
+  if (startAtMs > 0 && endAtMs > 0 && endAtMs <= startAtMs) {
+    throw new Error('Thời gian đóng phòng phải sau thời gian mở phòng.');
+  }
+
+  let roomCode = normalizeRoomCode(input.roomCode || '');
+  if (input.roomCode && input.roomCode.trim()) {
+    if (
+      roomCode.length < FIELD_LIMITS.ROOM_CODE_MIN ||
+      !FIELD_LIMITS.ROOM_CODE_PATTERN.test(roomCode)
+    ) {
+      throw new Error(
+        `Mã phòng thi phải dài ${FIELD_LIMITS.ROOM_CODE_MIN}–${FIELD_LIMITS.ROOM_CODE_MAX} ký tự (chữ in hoa, số, - hoặc _).`,
+      );
+    }
+  } else {
+    roomCode = generateRoomCode('PT');
+  }
+
+  const ref = doc(db, 'examRooms', roomCode);
+  const path = `examRooms/${roomCode}`;
+
+  let existingRoom: ExamRoomRecord | null = null;
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      existingRoom = snap.data() as ExamRoomRecord;
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+
+  if (existingRoom && existingRoom.ownerId !== user.uid) {
+    throw new Error(
+      `Mã phòng "${roomCode}" đã thuộc về giáo viên khác. Hãy chọn mã khác (VD: ${generateRoomCode('PT')}).`,
+    );
+  }
+  if (existingRoom && input.isNew) {
+    throw new Error(
+      `Mã phòng "${roomCode}" đã tồn tại. Hãy đổi mã phòng khác hoặc chọn phòng đó để chỉnh sửa.`,
+    );
+  }
+
+  const status: ExamRoomStatus =
+    input.status === 'open' || input.status === 'closed' ? input.status : 'draft';
+  const antiCheat = resolveExamAntiCheatConfig({ antiCheat: input.antiCheat });
+
+  try {
+    if (existingRoom) {
+      await updateDoc(ref, {
+        title,
+        school,
+        subject,
+        description,
+        examCodes: cleanExamCodes,
+        classCodes: cleanClassCodes,
+        durationMinutes,
+        maxAttempts,
+        startAtMs,
+        endAtMs,
+        status,
+        antiCheat,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        roomCode,
+        ownerId: user.uid,
+        teacherName,
+        title,
+        school,
+        subject,
+        description,
+        examCodes: cleanExamCodes,
+        classCodes: cleanClassCodes,
+        durationMinutes,
+        maxAttempts,
+        startAtMs,
+        endAtMs,
+        status,
+        antiCheat,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      existingRoom ? OperationType.UPDATE : OperationType.CREATE,
+      path,
+    );
+  }
+
+  examRoomCache.delete(roomCode);
+
+  return {
+    roomCode,
+    ownerId: existingRoom?.ownerId || user.uid,
+    teacherName: existingRoom?.teacherName || teacherName,
+    title,
+    school,
+    subject,
+    description,
+    examCodes: cleanExamCodes,
+    classCodes: cleanClassCodes,
+    durationMinutes,
+    maxAttempts,
+    startAtMs,
+    endAtMs,
+    status,
+    antiCheat,
+    createdAt: existingRoom?.createdAt ?? null,
+  };
+}
+
+export async function updateExamRoomStatus(
+  roomCodeRaw: string,
+  status: ExamRoomStatus,
+): Promise<ExamRoomStatus> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    throw new Error('Vui lòng đăng nhập tài khoản Giáo viên.');
+  }
+  const roomCode = normalizeRoomCode(roomCodeRaw);
+  const path = `examRooms/${roomCode}`;
+  try {
+    await updateDoc(doc(db, 'examRooms', roomCode), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+    examRoomCache.delete(roomCode);
+    return status;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteExamRoom(roomCodeRaw: string): Promise<void> {
+  const roomCode = normalizeRoomCode(roomCodeRaw);
+  const path = `examRooms/${roomCode}`;
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'examRooms', roomCode, 'assignments'), limit(500)),
+    );
+    const refs = snap.docs.map((d) => d.ref);
+    for (let i = 0; i < refs.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const r of refs.slice(i, i + 400)) {
+        batch.delete(r);
+      }
+      await batch.commit();
+    }
+    await deleteDoc(doc(db, 'examRooms', roomCode));
+    examRoomCache.delete(roomCode);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function listExamRoomAssignments(
+  roomCodeRaw: string,
+): Promise<ExamRoomAssignmentRecord[]> {
+  const roomCode = normalizeRoomCode(roomCodeRaw);
+  if (!roomCode) return [];
+  const path = `examRooms/${roomCode}/assignments`;
+  try {
+    const q = query(collection(db, 'examRooms', roomCode, 'assignments'), limit(500));
+    const snap = await getDocs(q);
+    const items = snap.docs.map((d) => d.data() as ExamRoomAssignmentRecord);
+    return items.sort((a, b) => {
+      const clsCmp = (a.className || '').localeCompare(b.className || '', 'vi');
+      if (clsCmp !== 0) return clsCmp;
+      return (a.studentName || '').localeCompare(b.studentName || '', 'vi');
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function fetchMyExamRoomAssignment(
+  roomCodeRaw: string,
+  participantKey: string,
+): Promise<ExamRoomAssignmentRecord | null> {
+  const roomCode = normalizeRoomCode(roomCodeRaw);
+  if (!roomCode || !participantKey) return null;
+  const path = `examRooms/${roomCode}/assignments/${participantKey}`;
+  try {
+    const snap = await getDoc(
+      doc(db, 'examRooms', roomCode, 'assignments', participantKey),
+    );
+    return snap.exists() ? (snap.data() as ExamRoomAssignmentRecord) : null;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+function shuffledCopy<T>(items: T[]): T[] {
+  const arr = [...items];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+export async function distributeExamsToRoomClasses(
+  room: ExamRoomRecord,
+  classDataList: Array<{ classroom: ClassroomRecord; members: ClassroomMemberRecord[] }>,
+  examNamesByCode: Record<string, string>,
+  options?: { reshuffleExisting?: boolean },
+): Promise<ExamRoomAssignmentRecord[]> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    throw new Error('Vui lòng đăng nhập tài khoản Giáo viên.');
+  }
+  const roomCode = normalizeRoomCode(room.roomCode);
+  if (room.examCodes.length === 0) {
+    throw new Error('Phòng thi cần có ít nhất 1 đề thi để phát cho thí sinh.');
+  }
+
+  const existingAssignments = await listExamRoomAssignments(roomCode);
+  const existingByKey = new Map(existingAssignments.map((a) => [a.participantKey, a]));
+
+  // Deduplicate members across selected classes by participantKey (authKey)
+  const candidates: Array<{ classroom: ClassroomRecord; member: ClassroomMemberRecord }> = [];
+  const seenKeys = new Set<string>();
+  for (const { classroom, members } of classDataList) {
+    for (const member of members) {
+      if (seenKeys.has(member.authKey)) continue;
+      seenKeys.add(member.authKey);
+      candidates.push({ classroom, member });
+    }
+  }
+
+  // Build balanced random exam deck across all candidates needing a (re-)deal
+  const needDealIndices: number[] = [];
+  candidates.forEach(({ member }, idx) => {
+    const prev = existingByKey.get(member.authKey);
+    const keepExisting =
+      !options?.reshuffleExisting &&
+      prev &&
+      room.examCodes.includes(prev.assignedExamCode);
+    if (!keepExisting) {
+      needDealIndices.push(idx);
+    }
+  });
+
+  // Shuffled student deal order + shuffled cluster blocks -> every student gets a random exam & counts stay balanced
+  const shuffledTargetIndices = shuffledCopy(needDealIndices);
+  const assignedCodeByIdx = new Map<number, string>();
+  let deck: string[] = [];
+  for (const idx of shuffledTargetIndices) {
+    if (deck.length === 0) {
+      deck = shuffledCopy(room.examCodes);
+    }
+    const picked = deck.pop()!;
+    assignedCodeByIdx.set(idx, picked);
+  }
+
+  const writes: Array<{
+    type: 'set' | 'update';
+    key: string;
+    payload: Record<string, unknown>;
+    record: ExamRoomAssignmentRecord;
+  }> = [];
+
+  candidates.forEach(({ classroom, member }, idx) => {
+    const prev = existingByKey.get(member.authKey);
+    const cleanName = clampUtf8Bytes(member.fullName, FIELD_LIMITS.STUDENT_NAME_MAX) || 'Học sinh';
+    const cleanClassName = clampUtf8Bytes(classroom.name, FIELD_LIMITS.CLASS_NAME_MAX);
+    const cleanAccount = clampUtf8Bytes(member.accountId, FIELD_LIMITS.ACCOUNT_ID_MAX);
+
+    const newExamCode = assignedCodeByIdx.get(idx);
+    if (!newExamCode && prev) {
+      // Already assigned & valid; keep existing without rewriting
+      return;
+    }
+
+    const chosenCode = newExamCode || room.examCodes[Math.floor(Math.random() * room.examCodes.length)];
+    const chosenName = clampUtf8Bytes(
+      examNamesByCode[chosenCode] || `Đề ${chosenCode}`,
+      FIELD_LIMITS.NAME_MAX,
+    );
+
+    if (prev) {
+      writes.push({
+        type: 'update',
+        key: member.authKey,
+        payload: {
+          assignedExamCode: chosenCode,
+          assignedExamName: chosenName,
+          studentName: cleanName,
+          className: cleanClassName,
+          updatedAt: serverTimestamp(),
+        },
+        record: {
+          ...prev,
+          assignedExamCode: chosenCode,
+          assignedExamName: chosenName,
+          studentName: cleanName,
+          className: cleanClassName,
+        },
+      });
+    } else {
+      const rec: ExamRoomAssignmentRecord = {
+        roomCode,
+        participantKey: member.authKey,
+        participantType: 'classroom',
+        classCode: classroom.code,
+        className: cleanClassName,
+        studentName: cleanName,
+        accountId: cleanAccount,
+        assignedExamCode: chosenCode,
+        assignedExamName: chosenName,
+        status: 'assigned',
+        attemptCount: 0,
+        startedAtMs: 0,
+        submittedAtMs: 0,
+      };
+      writes.push({
+        type: 'set',
+        key: member.authKey,
+        payload: {
+          ...rec,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        },
+        record: rec,
+      });
+    }
+  });
+
+  const path = `examRooms/${roomCode}/assignments`;
+  try {
+    for (let i = 0; i < writes.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const w of writes.slice(i, i + 400)) {
+        const ref = doc(db, 'examRooms', roomCode, 'assignments', w.key);
+        if (w.type === 'set') {
+          batch.set(ref, w.payload);
+        } else {
+          batch.update(ref, w.payload);
+        }
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+
+  return listExamRoomAssignments(roomCode);
+}
+
+export async function ensureMyRoomAssignment(
+  room: ExamRoomRecord,
+  participant: {
+    participantKey: string;
+    participantType: 'classroom' | 'google';
+    classCode: string;
+    className: string;
+    studentName: string;
+    accountId: string;
+  },
+  examNamesByCode: Record<string, string>,
+): Promise<ExamRoomAssignmentRecord> {
+  const roomCode = normalizeRoomCode(room.roomCode);
+  const path = `examRooms/${roomCode}/assignments/${participant.participantKey}`;
+  const ref = doc(db, 'examRooms', roomCode, 'assignments', participant.participantKey);
+
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      const existing = snap.data() as ExamRoomAssignmentRecord;
+      if (room.examCodes.includes(existing.assignedExamCode)) {
+        return existing;
+      }
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+
+  if (room.examCodes.length === 0) {
+    throw new Error('Phòng thi hiện chưa có đề thi nào.');
+  }
+
+  const chosenCode = room.examCodes[Math.floor(Math.random() * room.examCodes.length)];
+  const chosenName = clampUtf8Bytes(
+    examNamesByCode[chosenCode] || `Đề ${chosenCode}`,
+    FIELD_LIMITS.NAME_MAX,
+  );
+  const cleanName = clampUtf8Bytes(participant.studentName, FIELD_LIMITS.STUDENT_NAME_MAX) || 'Học sinh';
+  const cleanClassName = clampUtf8Bytes(participant.className, FIELD_LIMITS.CLASS_NAME_MAX);
+  const cleanAccount = clampUtf8Bytes(participant.accountId, FIELD_LIMITS.ACCOUNT_ID_MAX);
+
+  const rec: ExamRoomAssignmentRecord = {
+    roomCode,
+    participantKey: participant.participantKey,
+    participantType: participant.participantType,
+    classCode: participant.classCode,
+    className: cleanClassName,
+    studentName: cleanName,
+    accountId: cleanAccount,
+    assignedExamCode: chosenCode,
+    assignedExamName: chosenName,
+    status: 'assigned',
+    attemptCount: 0,
+    startedAtMs: 0,
+    submittedAtMs: 0,
+  };
+
+  try {
+    await setDoc(ref, {
+      ...rec,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return rec;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function syncRoomAssignmentProgress(
+  roomCodeRaw: string,
+  participantKey: string,
+  patch: {
+    studentName?: string;
+    status?: ExamRoomAssignmentStatus;
+    attemptCount?: number;
+    score?: number | null;
+    violationCount?: number;
+    screenshotAttempts?: number;
+    autoSubmittedViolation?: boolean;
+    startedAtMs?: number;
+    submittedAtMs?: number;
+  },
+): Promise<void> {
+  const roomCode = normalizeRoomCode(roomCodeRaw);
+  if (!roomCode || !participantKey) return;
+  const path = `examRooms/${roomCode}/assignments/${participantKey}`;
+  const ref = doc(db, 'examRooms', roomCode, 'assignments', participantKey);
+
+  try {
+    const snap = await getDoc(ref);
+    if (!snap.exists()) return;
+    const prev = snap.data() as ExamRoomAssignmentRecord;
+
+    const updates: Record<string, unknown> = {
+      updatedAt: serverTimestamp(),
+    };
+
+    if (patch.studentName) {
+      const cleanName = clampUtf8Bytes(patch.studentName, FIELD_LIMITS.STUDENT_NAME_MAX);
+      if (cleanName) updates.studentName = cleanName;
+    }
+
+    if (patch.status) {
+      // Once submitted, keep status 'submitted' unless explicitly updating with new submitted score
+      if (prev.status === 'submitted' && patch.status === 'in_progress') {
+        updates.status = 'submitted';
+      } else {
+        updates.status = patch.status;
+      }
+    }
+
+    if (typeof patch.attemptCount === 'number' && Number.isFinite(patch.attemptCount)) {
+      updates.attemptCount = Math.min(
+        FIELD_LIMITS.MAX_ATTEMPTS_MAX,
+        Math.max(prev.attemptCount || 0, Math.round(patch.attemptCount)),
+      );
+    }
+
+    if (typeof patch.violationCount === 'number' && Number.isFinite(patch.violationCount)) {
+      updates.violationCount = clampCount500(patch.violationCount);
+    }
+
+    if (typeof patch.screenshotAttempts === 'number' && Number.isFinite(patch.screenshotAttempts)) {
+      updates.screenshotAttempts = clampCount500(patch.screenshotAttempts);
+    }
+
+    if (typeof patch.autoSubmittedViolation === 'boolean') {
+      updates.autoSubmittedViolation = patch.autoSubmittedViolation;
+    }
+
+    if (typeof patch.startedAtMs === 'number' && Number.isFinite(patch.startedAtMs) && patch.startedAtMs > 0) {
+      updates.startedAtMs = prev.startedAtMs > 0 ? prev.startedAtMs : Math.round(patch.startedAtMs);
+    }
+
+    if (
+      typeof patch.submittedAtMs === 'number' &&
+      Number.isFinite(patch.submittedAtMs) &&
+      patch.submittedAtMs > 0
+    ) {
+      updates.submittedAtMs = Math.round(patch.submittedAtMs);
+    }
+
+    if (typeof patch.score === 'number' && Number.isFinite(patch.score)) {
+      const clampedScore = Math.max(0, Math.min(10, Math.round(patch.score * 100) / 100));
+      updates.score = clampedScore;
+    }
+
+    await updateDoc(ref, updates);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function fetchExamRoomSubmissionsMap(
+  examCodes: string[],
+): Promise<Record<string, SubmissionRecord[]>> {
+  const uniqueCodes = Array.from(
+    new Set(examCodes.map((c) => String(c || '').trim().toLowerCase()).filter(Boolean)),
+  );
+  if (uniqueCodes.length === 0) return {};
+  const pairs = await Promise.all(
+    uniqueCodes.map(async (code) => {
+      try {
+        const list = await listExamSubmissions(code);
+        return [code, list] as const;
+      } catch {
+        return [code, [] as SubmissionRecord[]] as const;
+      }
+    }),
+  );
+  return Object.fromEntries(pairs);
+}
+

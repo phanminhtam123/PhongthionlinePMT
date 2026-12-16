@@ -19,6 +19,7 @@ import {
 import { calculateExamScore, gradeQuestionPart } from '../lib/mathParser';
 import { QuestionCard } from './QuestionCard';
 import { PrintableExamModal } from './PrintableExamModal';
+import { VIOLATION_TYPE_LABELS } from './ExamAntiCheatOverlay';
 
 export type SubmissionRowWithScore = SubmissionRecord & {
   score: number;
@@ -72,6 +73,7 @@ export function StudentSubmissionDetailModal({
   const [typeFilter, setTypeFilter] = useState<TypeFilter>('all');
   const [showSolutions, setShowSolutions] = useState(false);
   const [selectedAttemptNumber, setSelectedAttemptNumber] = useState<number | null>(null);
+  const [showViolationEvents, setShowViolationEvents] = useState(false);
   const [printOpen, setPrintOpen] = useState(false);
 
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
@@ -100,6 +102,7 @@ export function StudentSubmissionDetailModal({
   // Reset attempt selection to latest & scroll to top when switching student
   useEffect(() => {
     setSelectedAttemptNumber(latestAttemptNumber);
+    setShowViolationEvents(false);
     scrollBodyRef.current?.scrollTo({ top: 0, behavior: 'auto' });
   }, [selectedStudentUid, latestAttemptNumber]);
 
@@ -223,6 +226,11 @@ export function StudentSubmissionDetailModal({
   if (!currentRow) return null;
 
   const activeScore = activeAttempt ? activeAttempt.recomputedScore : currentRow.score;
+  const activeAntiCheatReport =
+    activeAttempt?.antiCheatReport ??
+    (activeAttempt?.attemptNumber === latestAttemptNumber
+      ? currentRow.antiCheatReport
+      : undefined);
   const submittedTimeLabel =
     activeAttempt && activeAttempt.submittedAtMs > 0
       ? new Date(activeAttempt.submittedAtMs).toLocaleString('vi-VN')
@@ -371,6 +379,77 @@ export function StudentSubmissionDetailModal({
                 </button>
               );
             })}
+          </div>
+        )}
+
+        {/* Anti-Cheat Proctoring Report Banner (when exam used anti-cheat) */}
+        {activeAntiCheatReport && (
+          <div
+            className={`border-b px-4 sm:px-6 py-2.5 text-xs shrink-0 ${
+              activeAntiCheatReport.violationCount > 0 ||
+              activeAntiCheatReport.screenshotAttempts > 0 ||
+              activeAntiCheatReport.autoSubmitted
+                ? 'bg-[#fef2f2] dark:bg-[#2a1716] border-[#f5c2c0] dark:border-[#5b2523] text-[#912018] dark:text-[#fda29b]'
+                : 'bg-[#edf6f1] dark:bg-[#142b22] border-[#cde0d6] dark:border-[#244336] text-[#0f513b] dark:text-[#8fd3b6]'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 tabular-nums">
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 font-medium">
+                <strong>
+                  Giám sát thi:{' '}
+                  {activeAntiCheatReport.violationCount === 0 &&
+                  activeAntiCheatReport.screenshotAttempts === 0
+                    ? 'Không phát hiện vi phạm'
+                    : `${activeAntiCheatReport.violationCount} lần vi phạm`}
+                </strong>
+                {activeAntiCheatReport.screenshotAttempts > 0 && (
+                  <span>· Chụp màn hình: {activeAntiCheatReport.screenshotAttempts}</span>
+                )}
+                {activeAntiCheatReport.tabSwitchCount > 0 && (
+                  <span>· Rời tab/cửa sổ: {activeAntiCheatReport.tabSwitchCount}</span>
+                )}
+                {activeAntiCheatReport.fullscreenExitCount > 0 && (
+                  <span>· Thoát toàn màn hình: {activeAntiCheatReport.fullscreenExitCount}</span>
+                )}
+                {activeAntiCheatReport.blurSeconds > 0 && (
+                  <span>· Thời gian rời màn hình: {activeAntiCheatReport.blurSeconds}s</span>
+                )}
+                {activeAntiCheatReport.webcamActive && <span>· Camera hoạt động</span>}
+                {activeAntiCheatReport.autoSubmitted && (
+                  <strong className="uppercase text-[11px]">· Tự động thu bài</strong>
+                )}
+              </div>
+
+              {activeAntiCheatReport.events.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowViolationEvents((v) => !v)}
+                  className="font-bold underline cursor-pointer shrink-0"
+                >
+                  {showViolationEvents
+                    ? 'Ẩn nhật ký'
+                    : `Xem nhật ký (${activeAntiCheatReport.events.length})`}
+                </button>
+              )}
+            </div>
+
+            {showViolationEvents && activeAntiCheatReport.events.length > 0 && (
+              <ul className="mt-2 pt-2 border-t border-current/15 space-y-1 max-h-36 overflow-y-auto tabular-nums">
+                {activeAntiCheatReport.events.map((ev, idx) => (
+                  <li key={`${ev.timestampMs}-${idx}`} className="flex items-baseline gap-2">
+                    <span className="font-mono text-[11px] opacity-80 shrink-0">
+                      {new Date(ev.timestampMs).toLocaleTimeString('vi-VN', { hour12: false })}
+                    </span>
+                    <span className="font-semibold">
+                      {VIOLATION_TYPE_LABELS[ev.type] || ev.type}
+                    </span>
+                    {ev.label && ev.label !== VIOLATION_TYPE_LABELS[ev.type] && (
+                      <span className="opacity-85">— {ev.label}</span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
         )}
 

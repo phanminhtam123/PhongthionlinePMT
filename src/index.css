@@ -384,6 +384,34 @@ mjx-container[jax="SVG"][display="true"] > svg {
     break-inside: avoid;
     page-break-inside: avoid;
   }
+
+  /* Block printing or Save-as-PDF while student is taking a protected anti-cheat exam */
+  body.exam-anticheat-noprint #root {
+    display: none !important;
+  }
+  body.exam-anticheat-noprint::before {
+    content: 'Che do chong gian lan dang bat — khong the in hoac xuat PDF de thi trong luc lam bai.';
+    display: block;
+    padding: 32px;
+    font-size: 16pt;
+    font-weight: 700;
+    color: #111111;
+    text-align: center;
+  }
 }
+
+/* Anti-cheat text selection lock on exam questions while preserving answer inputs */
+body.exam-anticheat-noselect {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+body.exam-anticheat-noselect input,
+body.exam-anticheat-noselect textarea,
+body.exam-anticheat-noselect select {
+  -webkit-user-select: text !important;
+  user-select: text !important;
+}
+
 
 

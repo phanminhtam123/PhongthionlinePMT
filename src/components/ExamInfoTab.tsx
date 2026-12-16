@@ -58,6 +58,7 @@ import {
   hasAnyShuffleOptionEnabled,
   shuffleExamLatex,
 } from '../lib/examShuffle';
+import { AntiCheatConfigPanel } from './AntiCheatConfigPanel';
 
 interface ExamInfoTabProps {
   draft: ExamDraft;
@@ -998,6 +999,11 @@ export function ExamInfoTab({
             </div>
           );
         })()}
+
+        <AntiCheatConfigPanel
+          value={draft.antiCheat}
+          onChange={(nextAntiCheat) => onUpdateDraft({ antiCheat: nextAntiCheat })}
+        />
 
         <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-[#e5ede8] dark:border-[#26352e]">
           <button

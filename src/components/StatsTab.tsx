@@ -415,13 +415,14 @@ export function StatsTab({
         .replace(/^[=+\-@]/, "'$&")
         .replace(/"/g, '""')}"`;
     const header =
-      '\ufeffHọ tên,Lớp,Số lần làm,Điểm cao nhất,Điểm gần nhất,Lịch sử điểm,Nộp gần nhất\n';
+      '\ufeffHọ tên,Lớp,Số lần làm,Điểm cao nhất,Điểm gần nhất,Lịch sử điểm,Số vi phạm,Chụp màn hình,Tự thu bài,Nộp gần nhất\n';
     const body = gradedRows
       .map((r) => {
         const dt = r.submittedAt?.toDate ? r.submittedAt.toDate().toLocaleString('vi-VN') : '';
         const historyStr = r.attemptScores
           .map((s, idx) => `L${idx + 1}: ${s.toFixed(2)}`)
           .join(' | ');
+        const rep = r.antiCheatReport;
         return [
           r.studentName,
           r.studentClass,
@@ -429,6 +430,9 @@ export function StatsTab({
           r.bestScore.toFixed(2),
           r.latestScore.toFixed(2),
           historyStr,
+          rep ? rep.violationCount : 0,
+          rep ? rep.screenshotAttempts : 0,
+          rep?.autoSubmitted ? 'Có' : '',
           dt,
         ]
           .map(csvCell)
@@ -1044,6 +1048,7 @@ export function StatsTab({
                   <th className="py-3 px-4">Họ và tên</th>
                   <th className="py-3 px-4">Lớp</th>
                   <th className="py-3 px-4 text-right">Số lần</th>
+                  <th className="py-3 px-4 text-right">Giám sát</th>
                   <th className="py-3 px-4 text-right">Điểm cao nhất</th>
                   <th className="py-3 px-4">Nộp gần nhất</th>
                   <th className="py-3 px-4 text-right">Thao tác</th>
@@ -1069,6 +1074,9 @@ export function StatsTab({
                         <div className="h-4 w-12 ml-auto rounded bg-[#eaf0ec] dark:bg-[#223029] animate-pulse" />
                       </td>
                       <td className="py-3 px-4">
+                        <div className="h-4 w-12 ml-auto rounded bg-[#eaf0ec] dark:bg-[#223029] animate-pulse" />
+                      </td>
+                      <td className="py-3 px-4">
                         <div className="h-4 w-28 rounded bg-[#eaf0ec] dark:bg-[#223029] animate-pulse" />
                       </td>
                       <td className="py-3 px-4">
@@ -1079,7 +1087,7 @@ export function StatsTab({
                 ) : filteredRows.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={7}
+                      colSpan={8}
                       className="py-8 px-4 text-center text-[#546960] dark:text-[#98aea3]"
                     >
                       {gradedRows.length === 0
@@ -1088,7 +1096,12 @@ export function StatsTab({
                     </td>
                   </tr>
                 ) : (
-                  filteredRows.map((row, idx) => (
+                  filteredRows.map((row, idx) => {
+                    const rep = row.antiCheatReport;
+                    const hasFlag = Boolean(
+                      rep && (rep.violationCount > 0 || rep.screenshotAttempts > 0 || rep.autoSubmitted),
+                    );
+                    return (
                     <tr
                       key={row.studentUid}
                       onClick={() => setViewingStudentUid(row.studentUid)}
@@ -1105,6 +1118,22 @@ export function StatsTab({
                       </td>
                       <td className="py-3 px-4 text-right font-mono text-xs font-semibold tabular-nums text-[#546960] dark:text-[#98aea3] whitespace-nowrap">
                         {row.attemptCount} lần
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono text-xs tabular-nums whitespace-nowrap">
+                        {hasFlag && rep ? (
+                          <span
+                            className="font-semibold text-[#b42318] dark:text-[#fda29b]"
+                            title={`Chi tiết giám sát: ${rep.violationCount} vi phạm${rep.screenshotAttempts > 0 ? `, ${rep.screenshotAttempts} lần chụp màn hình` : ''}${rep.autoSubmitted ? ' (Tự động thu bài)' : ''}`}
+                          >
+                            {rep.violationCount} VP
+                            {rep.screenshotAttempts > 0 ? ` · ${rep.screenshotAttempts} chụp` : ''}
+                            {rep.autoSubmitted ? ' · Thu' : ''}
+                          </span>
+                        ) : rep ? (
+                          <span className="text-[#0f6b4b] dark:text-[#7ee0b8]">Tốt</span>
+                        ) : (
+                          <span className="text-[#546960] dark:text-[#98aea3]">–</span>
+                        )}
                       </td>
                       <td className="py-3 px-4 text-right font-mono tabular-nums">
                         <div className="font-bold text-[#14503c] dark:text-[#8fd3b6]">
@@ -1179,7 +1208,8 @@ export function StatsTab({
                         </div>
                       </td>
                     </tr>
-                  ))
+                  );
+                  })
                 )}
               </tbody>
             </table>

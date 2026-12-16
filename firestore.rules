@@ -45,6 +45,10 @@ service cloud.firestore {
       return code is string && code.size() == 6 && code.matches('^[A-Z0-9]{6}$');
     }
 
+    function isValidRoomCode(code) {
+      return code is string && code.size() >= 4 && code.size() <= 16 && code.matches('^[A-Z0-9_\\-]+$');
+    }
+
     function isValidEmail(email) {
       return email is string
         && email.size() >= 5
@@ -125,6 +129,12 @@ service cloud.firestore {
       return isApprovedTeacher()
         && exists(/databases/$(database)/documents/classrooms/$(classCode))
         && get(/databases/$(database)/documents/classrooms/$(classCode)).data.ownerId == request.auth.uid;
+    }
+
+    function isExamRoomOwner(roomCode) {
+      return isApprovedTeacher()
+        && exists(/databases/$(database)/documents/examRooms/$(roomCode))
+        && get(/databases/$(database)/documents/examRooms/$(roomCode)).data.ownerId == request.auth.uid;
     }
 
     // --- Validation Blueprints (UTF-8 byte limits synchronized with firebase-blueprint.json) ---
@@ -295,6 +305,50 @@ service cloud.firestore {
         && opts.shuffleTfOptions is bool;
     }
 
+    function isValidExamAntiCheatConfig(cfg) {
+      return cfg is map
+        && cfg.keys().hasAll([
+          'enabled', 'requireFullscreen', 'detectTabSwitch',
+          'blockCopyAndShortcuts', 'preventScreenshot', 'dynamicWatermark',
+          'requireWebcam', 'forceSingleQuestion', 'maxViolations'
+        ])
+        && cfg.keys().hasOnly([
+          'enabled', 'requireFullscreen', 'detectTabSwitch',
+          'blockCopyAndShortcuts', 'preventScreenshot', 'dynamicWatermark',
+          'requireWebcam', 'forceSingleQuestion', 'maxViolations'
+        ])
+        && cfg.enabled is bool
+        && cfg.requireFullscreen is bool
+        && cfg.detectTabSwitch is bool
+        && cfg.blockCopyAndShortcuts is bool
+        && cfg.preventScreenshot is bool
+        && cfg.dynamicWatermark is bool
+        && cfg.requireWebcam is bool
+        && cfg.forceSingleQuestion is bool
+        && cfg.maxViolations is number && cfg.maxViolations >= 0 && cfg.maxViolations <= 20;
+    }
+
+    function isValidAntiCheatReport(rep) {
+      return rep is map
+        && rep.keys().hasAll([
+          'violationCount', 'screenshotAttempts', 'tabSwitchCount',
+          'fullscreenExitCount', 'blurSeconds', 'autoSubmitted', 'events'
+        ])
+        && rep.keys().hasOnly([
+          'violationCount', 'screenshotAttempts', 'tabSwitchCount',
+          'fullscreenExitCount', 'blurSeconds', 'autoSubmitted', 'webcamActive', 'events'
+        ])
+        && rep.violationCount is number && rep.violationCount >= 0 && rep.violationCount <= 500
+        && rep.screenshotAttempts is number && rep.screenshotAttempts >= 0 && rep.screenshotAttempts <= 500
+        && rep.tabSwitchCount is number && rep.tabSwitchCount >= 0 && rep.tabSwitchCount <= 500
+        && rep.fullscreenExitCount is number && rep.fullscreenExitCount >= 0 && rep.fullscreenExitCount <= 500
+        && rep.blurSeconds is number && rep.blurSeconds >= 0 && rep.blurSeconds <= 86400
+        && rep.autoSubmitted is bool
+        && (!('webcamActive' in rep) || rep.webcamActive is bool)
+        && rep.events is list && rep.events.size() <= 30
+        && (rep.events.size() == 0 || rep.events[0] is map);
+    }
+
     function isValidExamKey(data) {
       return data.keys().hasAll([
           'code', 'ownerId', 'name', 'school', 'cls',
@@ -303,7 +357,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'code', 'ownerId', 'name', 'school', 'cls',
-          'minutes', 'maxAttempts', 'show', 'resultOptions', 'shuffleOptions', 'locked', 'solutionVideoUrl', 'src', 'questionCount',
+          'minutes', 'maxAttempts', 'show', 'resultOptions', 'shuffleOptions', 'antiCheat', 'locked', 'solutionVideoUrl', 'src', 'questionCount',
           'createdAt', 'updatedAt'
         ])
         && isValidExamCode(data.code)
@@ -317,6 +371,7 @@ service cloud.firestore {
         && data.show is bool
         && (!('resultOptions' in data) || isValidExamResultOptions(data.resultOptions))
         && (!('shuffleOptions' in data) || isValidExamShuffleOptions(data.shuffleOptions))
+        && (!('antiCheat' in data) || isValidExamAntiCheatConfig(data.antiCheat))
         && (!('locked' in data) || data.locked is bool)
         && (!('solutionVideoUrl' in data) || isValidOptionalVideoUrl(data.solutionVideoUrl))
         && data.src is string && data.src.size() >= 1 && data.src.size() <= 750000
@@ -333,7 +388,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'code', 'ownerId', 'name', 'school', 'cls',
-          'minutes', 'maxAttempts', 'show', 'resultOptions', 'shuffleOptions', 'locked', 'solutionVideoUrl', 'qs', 'ans', 'sols',
+          'minutes', 'maxAttempts', 'show', 'resultOptions', 'shuffleOptions', 'antiCheat', 'locked', 'solutionVideoUrl', 'qs', 'ans', 'sols',
           'createdAt', 'updatedAt'
         ])
         && isValidExamCode(data.code)
@@ -347,6 +402,7 @@ service cloud.firestore {
         && data.show is bool
         && (!('resultOptions' in data) || isValidExamResultOptions(data.resultOptions))
         && (!('shuffleOptions' in data) || isValidExamShuffleOptions(data.shuffleOptions))
+        && (!('antiCheat' in data) || isValidExamAntiCheatConfig(data.antiCheat))
         && (!('locked' in data) || data.locked is bool)
         && (!('solutionVideoUrl' in data) || isValidOptionalVideoUrl(data.solutionVideoUrl))
         && data.qs is list && data.qs.size() >= 1 && data.qs.size() <= 120
@@ -374,7 +430,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'examCode', 'studentUid', 'studentName', 'studentClass',
-          'classCode', 'answers', 'attemptCount', 'attempts', 'status', 'submittedAt'
+          'classCode', 'answers', 'attemptCount', 'attempts', 'antiCheatReport', 'status', 'submittedAt'
         ])
         && isValidExamCode(data.examCode)
         && isValidId(data.studentUid)
@@ -393,8 +449,76 @@ service cloud.firestore {
             && data.attempts[0] is map
           )
         )
+        && (!('antiCheatReport' in data) || isValidAntiCheatReport(data.antiCheatReport))
         && data.status is string && data.status == 'submitted'
         && data.submittedAt is timestamp;
+    }
+
+    function isValidExamRoom(data) {
+      return data.keys().hasAll([
+          'roomCode', 'ownerId', 'teacherName', 'title', 'school', 'subject', 'description',
+          'examCodes', 'classCodes', 'durationMinutes', 'maxAttempts',
+          'startAtMs', 'endAtMs', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'roomCode', 'ownerId', 'teacherName', 'title', 'school', 'subject', 'description',
+          'examCodes', 'classCodes', 'durationMinutes', 'maxAttempts',
+          'startAtMs', 'endAtMs', 'status', 'antiCheat', 'createdAt', 'updatedAt'
+        ])
+        && isValidRoomCode(data.roomCode)
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.teacherName is string && data.teacherName.size() <= 200
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
+        && data.school is string && data.school.size() <= 240
+        && data.subject is string && data.subject.size() <= 120
+        && data.description is string && data.description.size() <= 600
+        && data.examCodes is list && data.examCodes.size() >= 1 && data.examCodes.size() <= 20
+        && isValidExamCode(data.examCodes[0])
+        && data.classCodes is list && data.classCodes.size() <= 30
+        && (data.classCodes.size() == 0 || isValidClassCode(data.classCodes[0]))
+        && data.durationMinutes is number && data.durationMinutes >= 0 && data.durationMinutes <= 300
+        && isValidMaxAttempts(data.maxAttempts)
+        && data.startAtMs is number && data.startAtMs >= 0
+        && data.endAtMs is number && data.endAtMs >= 0
+        && (data.endAtMs == 0 || data.startAtMs == 0 || data.endAtMs > data.startAtMs)
+        && data.status is string && data.status in ['draft', 'open', 'closed']
+        && (!('antiCheat' in data) || isValidExamAntiCheatConfig(data.antiCheat))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidExamRoomAssignment(data) {
+      return data.keys().hasAll([
+          'roomCode', 'participantKey', 'participantType', 'classCode', 'className',
+          'studentName', 'accountId', 'assignedExamCode', 'assignedExamName',
+          'status', 'attemptCount', 'startedAtMs', 'submittedAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'roomCode', 'participantKey', 'participantType', 'classCode', 'className',
+          'studentName', 'accountId', 'assignedExamCode', 'assignedExamName',
+          'status', 'attemptCount', 'score', 'violationCount', 'screenshotAttempts', 'autoSubmittedViolation',
+          'startedAtMs', 'submittedAtMs', 'createdAt', 'updatedAt'
+        ])
+        && isValidRoomCode(data.roomCode)
+        && isValidId(data.participantKey)
+        && data.participantType is string && data.participantType in ['classroom', 'google']
+        && data.classCode is string && (data.classCode == '' || isValidClassCode(data.classCode))
+        && data.className is string && data.className.size() <= 200
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 200
+        && data.accountId is string && data.accountId.size() <= 120
+        && isValidExamCode(data.assignedExamCode)
+        && data.assignedExamName is string && data.assignedExamName.size() <= 240
+        && data.status is string && data.status in ['assigned', 'in_progress', 'submitted']
+        && data.attemptCount is number && data.attemptCount >= 0 && data.attemptCount <= 50
+        && (!('score' in data) || (data.score is number && data.score >= 0 && data.score <= 10))
+        && (!('violationCount' in data) || (data.violationCount is number && data.violationCount >= 0 && data.violationCount <= 500))
+        && (!('screenshotAttempts' in data) || (data.screenshotAttempts is number && data.screenshotAttempts >= 0 && data.screenshotAttempts <= 500))
+        && (!('autoSubmittedViolation' in data) || data.autoSubmittedViolation is bool)
+        && data.startedAtMs is number && data.startedAtMs >= 0
+        && data.submittedAtMs is number && data.submittedAtMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
     }
 
     // --- Collection: /users/{uid} (User Profiles & Role Assignments) ---
@@ -699,7 +823,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'school', 'cls', 'minutes', 'maxAttempts', 'show', 'resultOptions', 'shuffleOptions', 'locked', 'solutionVideoUrl', 'src', 'questionCount', 'updatedAt'
+          'name', 'school', 'cls', 'minutes', 'maxAttempts', 'show', 'resultOptions', 'shuffleOptions', 'antiCheat', 'locked', 'solutionVideoUrl', 'src', 'questionCount', 'updatedAt'
         ])
         && isApprovedTeacher();
 
@@ -735,7 +859,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'name', 'school', 'cls', 'minutes', 'maxAttempts', 'show', 'resultOptions', 'shuffleOptions', 'locked', 'solutionVideoUrl', 'qs', 'ans', 'sols', 'updatedAt'
+          'name', 'school', 'cls', 'minutes', 'maxAttempts', 'show', 'resultOptions', 'shuffleOptions', 'antiCheat', 'locked', 'solutionVideoUrl', 'qs', 'ans', 'sols', 'updatedAt'
         ])
         && isApprovedTeacher();
 
@@ -809,7 +933,7 @@ service cloud.firestore {
           && incoming().status == 'submitted'
           && incoming().submittedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'studentName', 'studentClass', 'answers', 'attemptCount', 'attempts', 'submittedAt'
+            'studentName', 'studentClass', 'answers', 'attemptCount', 'attempts', 'antiCheatReport', 'submittedAt'
           ])
           && (
             // Action 1: Teacher owner preview
@@ -867,6 +991,156 @@ service cloud.firestore {
           && isValidExamCode(examCode)
           && isValidId(studentUid)
           && isExamOwner(examCode);
+      }
+    }
+
+    // --- Collection: /examRooms/{roomCode} (Teacher Multi-Exam Randomized Rooms) ---
+    match /examRooms/{roomCode} {
+      // Non-PII room configuration readable by exact roomCode so students can join via link/code.
+      allow get: if isValidRoomCode(roomCode);
+
+      // Listing rooms is strictly restricted to verified teachers owning them.
+      allow list: if isApprovedTeacher()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isApprovedTeacher()
+        && isValidRoomCode(roomCode)
+        && isValidExamRoom(incoming())
+        && incoming().roomCode == roomCode
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isApprovedTeacher()
+        && isValidRoomCode(roomCode)
+        && isValidExamRoom(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().roomCode == existing().roomCode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'school', 'subject', 'description',
+          'examCodes', 'classCodes', 'durationMinutes', 'maxAttempts',
+          'startAtMs', 'endAtMs', 'status', 'antiCheat', 'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser()
+        && isApprovedTeacher()
+        && isValidRoomCode(roomCode)
+        && (resource == null || existing().ownerId == request.auth.uid);
+
+      // --- Subcollection: /examRooms/{roomCode}/assignments/{participantKey} ---
+      match /assignments/{participantKey} {
+        allow get: if isValidRoomCode(roomCode)
+          && isValidId(participantKey)
+          && (
+            isExamRoomOwner(roomCode)
+            || (isSignedIn() && request.auth.uid == participantKey)
+            || (
+              isValidHex64(participantKey)
+              && (
+                resource == null
+                || (
+                  existing().classCode is string
+                  && isValidClassCode(existing().classCode)
+                  && exists(/databases/$(database)/documents/classrooms/$(existing().classCode)/members/$(participantKey))
+                )
+              )
+            )
+          );
+
+        allow list: if isVerifiedUser()
+          && isValidRoomCode(roomCode)
+          && isExamRoomOwner(roomCode);
+
+        allow create: if isValidRoomCode(roomCode)
+          && isValidId(participantKey)
+          && isValidExamRoomAssignment(incoming())
+          && incoming().roomCode == roomCode
+          && incoming().participantKey == participantKey
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (
+            // Teacher batch-dealing or manually assigning a student in their room
+            isExamRoomOwner(roomCode)
+            || (
+              // Eligible student self-claiming a randomized exam in an open room
+              exists(/databases/$(database)/documents/examRooms/$(roomCode))
+              && get(/databases/$(database)/documents/examRooms/$(roomCode)).data.status == 'open'
+              && incoming().assignedExamCode in get(/databases/$(database)/documents/examRooms/$(roomCode)).data.examCodes
+              && (
+                (
+                  isSignedIn()
+                  && participantKey == request.auth.uid
+                  && incoming().participantType == 'google'
+                  && incoming().classCode == ''
+                  && get(/databases/$(database)/documents/examRooms/$(roomCode)).data.classCodes.size() == 0
+                )
+                || (
+                  isValidHex64(participantKey)
+                  && incoming().participantType == 'classroom'
+                  && isValidClassCode(incoming().classCode)
+                  && exists(/databases/$(database)/documents/classrooms/$(incoming().classCode)/members/$(participantKey))
+                  && (
+                    get(/databases/$(database)/documents/examRooms/$(roomCode)).data.classCodes.size() == 0
+                    || incoming().classCode in get(/databases/$(database)/documents/examRooms/$(roomCode)).data.classCodes
+                  )
+                )
+              )
+            )
+          );
+
+        allow update: if isValidRoomCode(roomCode)
+          && isValidId(participantKey)
+          && isValidExamRoomAssignment(incoming())
+          && incoming().roomCode == existing().roomCode
+          && incoming().participantKey == existing().participantKey
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action 1: Owning teacher updates / re-deals assignments
+            (
+              isExamRoomOwner(roomCode)
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'assignedExamCode', 'assignedExamName', 'studentName', 'className',
+                'status', 'attemptCount', 'score', 'violationCount', 'screenshotAttempts', 'autoSubmittedViolation',
+                'startedAtMs', 'submittedAtMs', 'updatedAt'
+              ])
+            )
+            || (
+              // Action 2: Assigned student updates own attempt/score/status without changing assignedExamCode
+              incoming().participantType == existing().participantType
+              && incoming().classCode == existing().classCode
+              && incoming().assignedExamCode == existing().assignedExamCode
+              && incoming().assignedExamName == existing().assignedExamName
+              && incoming().attemptCount >= existing().attemptCount
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'studentName', 'status', 'attemptCount', 'score',
+                'violationCount', 'screenshotAttempts', 'autoSubmittedViolation',
+                'startedAtMs', 'submittedAtMs', 'updatedAt'
+              ])
+              && (
+                (
+                  isSignedIn()
+                  && participantKey == request.auth.uid
+                  && existing().participantType == 'google'
+                )
+                || (
+                  isValidHex64(participantKey)
+                  && existing().participantType == 'classroom'
+                  && isValidClassCode(existing().classCode)
+                  && exists(/databases/$(database)/documents/classrooms/$(existing().classCode)/members/$(participantKey))
+                )
+              )
+            )
+          );
+
+        allow delete: if isVerifiedUser()
+          && isValidRoomCode(roomCode)
+          && isValidId(participantKey)
+          && isExamRoomOwner(roomCode);
       }
     }
   }

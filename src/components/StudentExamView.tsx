@@ -48,8 +48,11 @@ import {
   hasAnyStudentResult,
   normalizeExamMinutes,
   normalizeMaxAttempts,
+  resolveExamAntiCheatConfig,
   resolveExamResultOptions,
+  type AntiCheatReport,
   type ClassroomStudentSession,
+  type ExamRoomStudentOverride,
   type PortableExamPayload,
   type PublishedExam,
   type SubmissionAttempt,
@@ -87,6 +90,11 @@ import { QuestionCard } from './QuestionCard';
 import { StudentFeedbackPanel } from './StudentFeedbackPanel';
 import { LargeVisualCountdownCard, StickyExamCountdownBar } from './ExamCountdownTimer';
 import { PrintableExamModal } from './PrintableExamModal';
+import {
+  AntiCheatPreExamNotice,
+  createInitialAntiCheatReport,
+  ExamAntiCheatRuntime,
+} from './ExamAntiCheatOverlay';
 
 const EXAM_FONT_ORDER: ExamFontSize[] = ['sm', 'md', 'lg', 'xl'];
 const EXAM_FONT_SHORT_LABELS: Record<ExamFontSize, string> = {
@@ -100,6 +108,7 @@ interface StudentExamViewProps {
   mode: 'online' | 'portable';
   examCode?: string;
   portableExam?: PortableExamPayload | null;
+  roomOverride?: ExamRoomStudentOverride | null;
   user: User | null;
   classroomSession?: ClassroomStudentSession | null;
   uiPrefs?: UiPreferences;
@@ -150,6 +159,7 @@ export function StudentExamView({
   mode,
   examCode = '',
   portableExam = null,
+  roomOverride = null,
   user,
   classroomSession = null,
   uiPrefs,
@@ -184,6 +194,7 @@ export function StudentExamView({
     answers: string[];
     attempts: SubmissionAttempt[];
     attemptCount: number;
+    antiCheatReport?: AntiCheatReport;
     syncedToTeacher: boolean;
     syncStatus: 'idle' | 'syncing' | 'synced' | 'error';
     syncError?: string;
@@ -204,6 +215,12 @@ export function StudentExamView({
   const [solutionVideoQrUrl, setSolutionVideoQrUrl] = useState('');
   const [copiedVideoLink, setCopiedVideoLink] = useState(false);
   const [printOpen, setPrintOpen] = useState(false);
+  const [webcamStream, setWebcamStream] = useState<MediaStream | null>(null);
+  const [webcamError, setWebcamError] = useState('');
+  const [requestingWebcam, setRequestingWebcam] = useState(false);
+  const webcamStreamRef = useRef<MediaStream | null>(null);
+  webcamStreamRef.current = webcamStream;
+  const antiCheatReportRef = useRef<AntiCheatReport>(createInitialAntiCheatReport(false));
   const fallbackShuffleSeedRef = useRef<string>(Math.random().toString(36).slice(2, 10));
   const reviewSectionRef = useRef<HTMLDivElement>(null);
   const takingQuestionRefs = useRef<Record<number, HTMLDivElement | null>>({});
@@ -219,6 +236,51 @@ export function StudentExamView({
   const submittedRef = useRef(submittedRecord);
   submittedRef.current = submittedRecord;
   const syncingRef = useRef(false);
+
+  const stopWebcamStream = useCallback(() => {
+    const stream = webcamStreamRef.current;
+    if (stream) {
+      stream.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {
+          // ignore track stop error
+        }
+      });
+    }
+    setWebcamStream(null);
+  }, []);
+
+  const handleRequestEntryWebcam = useCallback(async (): Promise<MediaStream | null> => {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      const msg = 'Trình duyệt hoặc thiết bị hiện tại không hỗ trợ Camera (WebRTC).';
+      setWebcamError(msg);
+      onNotify(msg);
+      return null;
+    }
+    setRequestingWebcam(true);
+    setWebcamError('');
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 320 }, height: { ideal: 240 }, facingMode: 'user' },
+        audio: false,
+      });
+      setWebcamStream((prev) => {
+        if (prev && prev !== stream) {
+          prev.getTracks().forEach((t) => t.stop());
+        }
+        return stream;
+      });
+      return stream;
+    } catch {
+      const msg = 'Chưa cấp quyền Camera hoặc không tìm thấy Webcam. Hãy cho phép quyền Camera trên trình duyệt.';
+      setWebcamError(msg);
+      onNotify(msg);
+      return null;
+    } finally {
+      setRequestingWebcam(false);
+    }
+  }, [onNotify]);
 
   const triggerCelebration = useCallback((scoreValue: number | null) => {
     setCelebrationScore(scoreValue);
@@ -237,6 +299,15 @@ export function StudentExamView({
   useEffect(() => {
     return () => {
       stopCelebrationSound();
+      if (webcamStreamRef.current) {
+        webcamStreamRef.current.getTracks().forEach((t) => {
+          try {
+            t.stop();
+          } catch {
+            // ignore
+          }
+        });
+      }
     };
   }, []);
 
@@ -335,6 +406,7 @@ export function StudentExamView({
       celebrateScoreOnSuccess?: number | null,
       scoreHint?: number | null,
       maxAttemptsLimit?: number,
+      antiCheatReport?: AntiCheatReport,
     ) => {
       if (syncingRef.current) return;
       if (mode !== 'online' || (!user && !classroomSession)) return;
@@ -353,9 +425,11 @@ export function StudentExamView({
                   answers: recordAnswers,
                   submittedAtMs: Date.now(),
                   ...(typeof scoreHint === 'number' ? { score: scoreHint } : {}),
+                  ...(antiCheatReport ? { antiCheatReport } : {}),
                 },
               ],
               attemptCount: 1,
+              ...(antiCheatReport ? { antiCheatReport } : {}),
               syncedToTeacher: false,
               syncStatus: 'syncing',
             },
@@ -374,6 +448,7 @@ export function StudentExamView({
             {
               scoreHint,
               maxAttempts: maxAttemptsLimit,
+              antiCheatReport,
             },
           );
           const elapsedMs = Math.max(1, Math.round(performance.now() - startedAt));
@@ -584,6 +659,7 @@ export function StudentExamView({
             answers: prevSub.answers,
             attempts: prevAttempts,
             attemptCount: prevCount,
+            ...(prevSub.antiCheatReport ? { antiCheatReport: prevSub.antiCheatReport } : {}),
             syncedToTeacher: true,
             syncStatus: 'synced',
           });
@@ -632,6 +708,7 @@ export function StudentExamView({
         undefined,
         scoreHint,
         onlineExam.maxAttempts,
+        rec.antiCheatReport,
       );
       return;
     }
@@ -650,6 +727,7 @@ export function StudentExamView({
           answers: prev.answers,
           attempts: prevAttempts,
           attemptCount: prevCount,
+          ...(prev.antiCheatReport ? { antiCheatReport: prev.antiCheatReport } : {}),
           syncedToTeacher: true,
           syncStatus: 'synced',
         });
@@ -666,9 +744,27 @@ export function StudentExamView({
     };
   }, [mode, onlineExam?.code, onlineExam?.ownerId, activeStudentUid, user?.uid, classroomSession, syncSubmissionToCloud]);
 
-  const storageKey = activeExam ? `math_exam_end_${mode}_${activeExam.code}` : '';
+  const effectiveExamMinutes = roomOverride
+    ? normalizeExamMinutes(roomOverride.durationMinutes)
+    : normalizeExamMinutes(activeExam?.minutes ?? 0);
+  const effectiveMaxAttempts = roomOverride
+    ? normalizeMaxAttempts(roomOverride.maxAttempts)
+    : normalizeMaxAttempts(activeExam?.maxAttempts ?? 0);
+  const effectiveAntiCheat = useMemo(
+    () =>
+      roomOverride?.antiCheat
+        ? resolveExamAntiCheatConfig({ antiCheat: roomOverride.antiCheat })
+        : resolveExamAntiCheatConfig(activeExam ?? undefined),
+    [roomOverride?.antiCheat, activeExam],
+  );
 
-  const finishExam = async (autoTimeUp = false) => {
+  const storageKey = activeExam
+    ? roomOverride
+      ? `math_exam_end_${mode}_room_${roomOverride.roomCode}_${activeExam.code}`
+      : `math_exam_end_${mode}_${activeExam.code}`
+    : '';
+
+  const finishExam = async (autoTimeUp = false, autoViolationSubmit = false) => {
     if (!activeExam || submitting) return;
     setSubmitting(true);
     const currentDisplayedAns = [...answersRef.current];
@@ -683,6 +779,19 @@ export function StudentExamView({
     const resolvedClass =
       studentClass.trim() || classroomSession?.classroom.grade || classroomSession?.classroom.name || '';
     const canSyncNow = mode === 'online' && Boolean(user || classroomSession);
+
+    const finalAntiCheatReport: AntiCheatReport | undefined = effectiveAntiCheat.enabled
+      ? {
+          ...antiCheatReportRef.current,
+          autoSubmitted: autoViolationSubmit || antiCheatReportRef.current.autoSubmitted,
+          events: [...antiCheatReportRef.current.events],
+        }
+      : undefined;
+
+    stopWebcamStream();
+    if (document.fullscreenElement && document.exitFullscreen) {
+      void document.exitFullscreen().catch(() => {});
+    }
 
     try {
       if (storageKey) localStorage.removeItem(storageKey);
@@ -715,6 +824,7 @@ export function StudentExamView({
       answers: canonicalAns,
       submittedAtMs: Date.now(),
       ...(computedScore !== null ? { score: computedScore } : {}),
+      ...(finalAntiCheatReport ? { antiCheatReport: finalAntiCheatReport } : {}),
     };
     const nextAttempts = [...prevAttempts, newAttemptEntry].slice(-FIELD_LIMITS.MAX_ATTEMPTS_MAX);
 
@@ -724,6 +834,7 @@ export function StudentExamView({
       answers: canonicalAns,
       attempts: nextAttempts,
       attemptCount: nextAttemptCount,
+      ...(finalAntiCheatReport ? { antiCheatReport: finalAntiCheatReport } : {}),
       syncedToTeacher: false,
       syncStatus: (canSyncNow ? 'syncing' : 'idle') as 'idle' | 'syncing' | 'synced' | 'error',
     };
@@ -740,6 +851,7 @@ export function StudentExamView({
             answers: canonicalAns,
             attempts: nextAttempts,
             attemptCount: nextAttemptCount,
+            ...(finalAntiCheatReport ? { antiCheatReport: finalAntiCheatReport } : {}),
             savedAt: Date.now(),
           }),
         );
@@ -762,7 +874,9 @@ export function StudentExamView({
     setSubmitting(false);
     triggerCelebration(revealedScore);
 
-    if (autoTimeUp) {
+    if (autoViolationSubmit) {
+      onNotify('Đã tự động thu bài do vượt quá số lần vi phạm quy chế thi.');
+    } else if (autoTimeUp) {
       onNotify('Đã hết thời gian làm bài. Hệ thống đã tự động nộp bài.');
     }
 
@@ -775,15 +889,19 @@ export function StudentExamView({
         isOwnerPreview,
         undefined,
         computedScore,
-        activeExam.maxAttempts,
+        effectiveMaxAttempts,
+        finalAntiCheatReport,
       );
+    }
+    if (roomOverride?.onSubmitted) {
+      roomOverride.onSubmitted(computedScore, nextAttemptCount, finalAntiCheatReport);
     }
   };
 
   const handleStartRetake = async () => {
     if (!activeExam) return;
     const prevCount = submittedRecord?.attemptCount || submittedRecord?.attempts.length || 0;
-    const allowedMax = normalizeMaxAttempts(activeExam.maxAttempts);
+    const allowedMax = effectiveMaxAttempts;
 
     if (mode === 'online' && onlineExam && !isOwnerPreview) {
       try {
@@ -794,7 +912,9 @@ export function StudentExamView({
             onNotify('Link làm bài đã bị giáo viên khóa, không thể làm lại.');
             return;
           }
-          const freshMax = normalizeMaxAttempts(fresh.maxAttempts);
+          const freshMax = roomOverride
+            ? normalizeMaxAttempts(roomOverride.maxAttempts)
+            : normalizeMaxAttempts(fresh.maxAttempts);
           if (freshMax > 0 && prevCount >= freshMax) {
             onNotify(`Em đã sử dụng hết ${freshMax} lượt làm bài cho đề thi này.`);
             return;
@@ -836,12 +956,27 @@ export function StudentExamView({
     stopCelebrationSound();
     unlockCelebrationAudio();
 
+    let camReady = webcamStreamRef.current;
+    if (effectiveAntiCheat.enabled && effectiveAntiCheat.requireWebcam && !camReady) {
+      camReady = await handleRequestEntryWebcam();
+      if (!camReady) return;
+    }
+    antiCheatReportRef.current = createInitialAntiCheatReport(Boolean(camReady));
+
     if (studentName.trim() || submittedRecord?.studentName) {
       if (!studentName.trim() && submittedRecord?.studentName) {
         setStudentName(submittedRecord.studentName);
       }
       if (!studentClass.trim() && submittedRecord?.studentClass) {
         setStudentClass(submittedRecord.studentClass);
+      }
+      if (
+        effectiveAntiCheat.enabled &&
+        effectiveAntiCheat.requireFullscreen &&
+        document.documentElement.requestFullscreen &&
+        !document.fullscreenElement
+      ) {
+        void document.documentElement.requestFullscreen().catch(() => {});
       }
       setStage('taking');
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -853,7 +988,7 @@ export function StudentExamView({
   // Countdown timer (or elapsed stopwatch in untimed free mode) when taking exam
   useEffect(() => {
     if (stage !== 'taking' || !activeExam) return;
-    const durationMins = normalizeExamMinutes(activeExam.minutes);
+    const durationMins = effectiveExamMinutes;
     timeAlertedRef.current = { fiveMin: false, oneMin: false };
 
     if (durationMins === 0) {
@@ -882,6 +1017,9 @@ export function StudentExamView({
     } catch {
       // ignore
     }
+    if (roomOverride?.endAtMs && roomOverride.endAtMs > Date.now()) {
+      endAt = Math.min(endAt, roomOverride.endAtMs);
+    }
 
     const totalSecs = durationMins * 60;
     const tick = () => {
@@ -905,11 +1043,14 @@ export function StudentExamView({
     const iv = setInterval(tick, 1000);
     tick();
     return () => clearInterval(iv);
-  }, [stage, activeExam?.code, activeExam?.minutes, currentAttemptNumber]);
+  }, [stage, activeExam?.code, effectiveExamMinutes, currentAttemptNumber, roomOverride?.endAtMs]);
 
   // Keyboard arrow navigation when student is in Single-Question Focus Mode
   useEffect(() => {
-    if (stage !== 'taking' || effectivePrefs.examLayout !== 'single' || shuffledView.qs.length === 0) {
+    const isSingleMode =
+      (effectiveAntiCheat.enabled && effectiveAntiCheat.forceSingleQuestion) ||
+      effectivePrefs.examLayout === 'single';
+    if (stage !== 'taking' || !isSingleMode || shuffledView.qs.length === 0) {
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
@@ -933,7 +1074,13 @@ export function StudentExamView({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [stage, effectivePrefs.examLayout, shuffledView.qs.length]);
+  }, [
+    stage,
+    effectivePrefs.examLayout,
+    effectiveAntiCheat.enabled,
+    effectiveAntiCheat.forceSingleQuestion,
+    shuffledView.qs.length,
+  ]);
 
   const answeredCount = useMemo(
     () =>
@@ -1075,6 +1222,11 @@ export function StudentExamView({
         )}
 
         <div className="space-y-1.5 border-b border-[#e5ede8] dark:border-[#26352e] pb-4">
+          {roomOverride && (
+            <p className="text-xs font-bold text-[#14503c] dark:text-[#8fd3b6] uppercase tracking-wide">
+              Phòng thi {roomOverride.roomCode} · {roomOverride.roomTitle} · Đề phát ngẫu nhiên: {activeExam.code}
+            </p>
+          )}
           <h2 className="text-2xl font-bold text-[#17231e] dark:text-[#e6eee9]">
             {activeExam.name}
           </h2>
@@ -1082,11 +1234,11 @@ export function StudentExamView({
             {[
               activeExam.school,
               activeExam.cls ? `Lớp ${activeExam.cls}` : '',
-              normalizeExamMinutes(activeExam.minutes) > 0
-                ? `Thời gian ${normalizeExamMinutes(activeExam.minutes)} phút`
+              effectiveExamMinutes > 0
+                ? `Thời gian ${effectiveExamMinutes} phút`
                 : formatExamMinutes(0, true),
               `${activeExam.qs.length} câu hỏi`,
-              formatMaxAttempts(activeExam.maxAttempts, true),
+              formatMaxAttempts(effectiveMaxAttempts, true),
             ]
               .filter(Boolean)
               .join(' · ')}
@@ -1188,10 +1340,20 @@ export function StudentExamView({
           </div>
         </div>
 
+        <AntiCheatPreExamNotice
+          config={effectiveAntiCheat}
+          webcamStream={webcamStream}
+          webcamError={webcamError}
+          requestingWebcam={requestingWebcam}
+          onRequestWebcam={() => {
+            void handleRequestEntryWebcam();
+          }}
+        />
+
         <div className="flex flex-wrap items-center justify-between gap-3">
           <button
             type="button"
-            onClick={() => {
+            onClick={async () => {
               if (mode === 'online' && onlineExam?.locked && !isOwnerPreview) {
                 onNotify('Link làm bài hiện đang khóa.');
                 return;
@@ -1204,9 +1366,24 @@ export function StudentExamView({
                 onNotify('Đề thi yêu cầu đăng nhập (Mã lớp hoặc Google) để nộp bài cho giáo viên.');
                 return;
               }
+              let camReady = webcamStreamRef.current;
+              if (effectiveAntiCheat.enabled && effectiveAntiCheat.requireWebcam && !camReady) {
+                camReady = await handleRequestEntryWebcam();
+                if (!camReady) return;
+              }
+              antiCheatReportRef.current = createInitialAntiCheatReport(Boolean(camReady));
+              if (
+                effectiveAntiCheat.enabled &&
+                effectiveAntiCheat.requireFullscreen &&
+                document.documentElement.requestFullscreen &&
+                !document.fullscreenElement
+              ) {
+                void document.documentElement.requestFullscreen().catch(() => {});
+              }
               unlockCelebrationAudio();
               setActiveQuestionIndex(0);
               setFlaggedMap({});
+              roomOverride?.onStarted?.();
               setStage('taking');
             }}
             className="px-6 py-2.5 rounded-lg bg-[var(--board)] text-white text-sm font-semibold hover:bg-[var(--board-hover)] transition-colors cursor-pointer whitespace-nowrap"
@@ -1232,13 +1409,14 @@ export function StudentExamView({
   }
 
   if (stage === 'taking') {
-    const durationMins = normalizeExamMinutes(activeExam.minutes);
+    const durationMins = effectiveExamMinutes;
     const totalQs = shuffledView.qs.length;
     const answeredFlags = shuffledView.qs.map((_, idx) => isAnswerFilled(answers[idx]));
     const flaggedFlags = shuffledView.qs.map((_, idx) => Boolean(flaggedMap[idx]));
     const flaggedCount = flaggedFlags.filter(Boolean).length;
     const safeActiveIdx = Math.min(Math.max(0, activeQuestionIndex), Math.max(0, totalQs - 1));
-    const isSingleLayout = effectivePrefs.examLayout === 'single';
+    const forcedSingleQuestion = effectiveAntiCheat.enabled && effectiveAntiCheat.forceSingleQuestion;
+    const isSingleLayout = forcedSingleQuestion || effectivePrefs.examLayout === 'single';
     const hasMcQuestions = shuffledView.qs.some((q) => q.type === 'mc');
     const currentFontIndex = Math.max(0, EXAM_FONT_ORDER.indexOf(effectivePrefs.examFontSize));
 
@@ -1325,6 +1503,26 @@ export function StudentExamView({
 
     return (
       <div className="space-y-5">
+        <ExamAntiCheatRuntime
+          active={stage === 'taking'}
+          config={effectiveAntiCheat}
+          studentName={studentName.trim() || classroomSession?.member.fullName || user?.displayName || 'Học sinh'}
+          studentIdentifier={
+            classroomSession?.member.accountId ||
+            user?.email ||
+            studentClass.trim() ||
+            activeStudentUid.slice(0, 12)
+          }
+          examOrRoomCode={roomOverride?.roomCode || activeExam.code}
+          webcamStream={webcamStream}
+          onUpdateWebcamStream={setWebcamStream}
+          reportRef={antiCheatReportRef}
+          onAutoSubmitViolation={() => {
+            void finishExam(false, true);
+          }}
+          onNotify={onNotify}
+        />
+
         {/* Mobile & Tablet compact sticky countdown header (<= 15% mobile height cap) */}
         <div className="lg:hidden no-print">
           <StickyExamCountdownBar {...sharedTimerProps} />
@@ -1375,8 +1573,16 @@ export function StudentExamView({
                     >
                       <button
                         type="button"
+                        disabled={forcedSingleQuestion}
+                        title={
+                          forcedSingleQuestion
+                            ? 'Chế độ chống gian lận đang khóa hiển thị từng câu một'
+                            : 'Xem toàn bộ đề thi'
+                        }
                         onClick={() => onUpdateUiPrefs({ examLayout: 'all' })}
-                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-40 ${
+                          forcedSingleQuestion ? 'cursor-not-allowed' : 'cursor-pointer'
+                        } ${
                           !isSingleLayout
                             ? 'bg-[var(--board)] text-white'
                             : 'text-[var(--muted)] hover:text-[var(--ink)]'
@@ -1759,7 +1965,7 @@ export function StudentExamView({
     showCorrectWrong: canViewResults && resultOpts.showCorrectWrong,
   });
 
-  const examMaxAttempts = normalizeMaxAttempts(activeExam.maxAttempts);
+  const examMaxAttempts = effectiveMaxAttempts;
   const isExamLocked = mode === 'online' && Boolean(onlineExam?.locked);
   const canRetakeNow =
     isOwnerPreview ||
@@ -1976,6 +2182,23 @@ export function StudentExamView({
           </p>
         )}
 
+        {submittedRecord?.antiCheatReport &&
+          (submittedRecord.antiCheatReport.autoSubmitted ||
+            submittedRecord.antiCheatReport.violationCount > 0) && (
+            <div className="rounded-lg border border-[#f5c2c0] dark:border-[#5b2523] bg-[#fef2f2] dark:bg-[#2a1716] px-3.5 py-2.5 text-xs text-[#912018] dark:text-[#fda29b] flex items-start gap-2 tabular-nums">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                {submittedRecord.antiCheatReport.autoSubmitted
+                  ? `Bài thi đã được hệ thống tự động thu do đạt giới hạn ${submittedRecord.antiCheatReport.violationCount} lần vi phạm quy chế`
+                  : `Hệ thống giám sát ghi nhận ${submittedRecord.antiCheatReport.violationCount} lần vi phạm quy chế`}
+                {submittedRecord.antiCheatReport.screenshotAttempts > 0
+                  ? ` (${submittedRecord.antiCheatReport.screenshotAttempts} thao tác chụp màn hình)`
+                  : ''}
+                . Thông tin đã được gửi kèm bài làm tới giáo viên.
+              </span>
+            </div>
+          )}
+
         {submittedRecord?.syncStatus === 'error' && (
           <div className="rounded-lg border border-[#f04438]/40 bg-[#fef3f2] dark:bg-[#2b1414] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2.5 text-xs text-[#912018] dark:text-[#fda29b]">
             <span className="inline-flex items-center gap-1.5 font-medium">
@@ -1995,7 +2218,8 @@ export function StudentExamView({
                   isOwnerPreview,
                   finalScore,
                   finalScore,
-                  activeExam.maxAttempts,
+                  effectiveMaxAttempts,
+                  submittedRecord.antiCheatReport,
                 );
               }}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[#b42318] hover:bg-[#912018] text-white font-semibold transition-colors cursor-pointer whitespace-nowrap"
@@ -2366,7 +2590,7 @@ export function StudentExamView({
         school={activeExam.school}
         cls={activeExam.cls}
         code={shuffledView.plan.isShuffled ? shuffledView.plan.variantCode : activeExam.code}
-        minutes={activeExam.minutes}
+        minutes={effectiveExamMinutes}
         questions={shuffledView.qs}
         answerKeys={
           canViewResults && resultOpts.showAnswerKey ? shuffledView.ans : []

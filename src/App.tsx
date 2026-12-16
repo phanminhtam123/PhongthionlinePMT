@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BookOpen, LogIn, LogOut, Moon, Palette, ShieldCheck, Sun } from 'lucide-react';
 import type { User } from 'firebase/auth';
 import {
+  DEFAULT_EXAM_ANTICHEAT_CONFIG,
   DEFAULT_EXAM_RESULT_OPTIONS,
+  resolveExamAntiCheatConfig,
   resolveExamResultOptions,
   resolveExamShuffleConfig,
   type ClassroomStudentSession,
@@ -35,6 +37,7 @@ import {
   setExamSolutionVideoUrl,
   subscribeAuth,
 } from './lib/firebase';
+import { normalizeRoomCode } from './types/exam';
 import {
   auditExam,
   DEFAULT_EXAM_SRC,
@@ -60,20 +63,23 @@ import { ExamAuditTab, questionFingerprint } from './components/ExamAuditTab';
 import { WebLinkExporter } from './components/WebLinkExporter';
 import { StatsTab } from './components/StatsTab';
 import { StudentExamView } from './components/StudentExamView';
+import { StudentExamRoomView } from './components/StudentExamRoomView';
 import { RolePortalView } from './components/RolePortalView';
 import { TeacherAccessManagerModal } from './components/TeacherAccessManagerModal';
 import { AppearanceSettingsModal } from './components/AppearanceSettingsModal';
 import { LogoutConfirmModal } from './components/LogoutConfirmModal';
 import { MyExamsTab } from './components/MyExamsTab';
 import { ClassroomsTab } from './components/ClassroomsTab';
+import { ExamRoomsTab } from './components/ExamRoomsTab';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
-type TeacherTab = 0 | 1 | 2 | 3 | 4 | 5 | 6;
+type TeacherTab = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
 
 interface RouteState {
-  view: 'teacher' | 'student_online' | 'student_portable';
+  view: 'teacher' | 'student_online' | 'student_room' | 'student_portable';
   examCode?: string;
+  roomCode?: string;
   portableExam?: PortableExamPayload;
 }
 
@@ -88,12 +94,22 @@ function parseCurrentRoute(): RouteState {
     }
   }
 
+  const hashPhong = hash.match(/^#phong-([a-z0-9_-]+)$/i);
+  if (hashPhong) {
+    return { view: 'student_room', roomCode: normalizeRoomCode(hashPhong[1]) };
+  }
+
   const hashDe = hash.match(/^#de-([a-z0-9_-]+)$/i);
   if (hashDe) {
     return { view: 'student_online', examCode: hashDe[1].toLowerCase() };
   }
 
   const params = new URLSearchParams(window.location.search);
+  const queryPhong = params.get('phong');
+  if (queryPhong && queryPhong.trim()) {
+    return { view: 'student_room', roomCode: normalizeRoomCode(queryPhong) };
+  }
+
   const queryDe = params.get('de');
   if (queryDe && queryDe.trim()) {
     return { view: 'student_online', examCode: queryDe.trim().toLowerCase() };
@@ -127,6 +143,7 @@ function createInitialDraft(): ExamDraft {
     show: true,
     solutionVideoUrl: '',
     resultOptions: { ...DEFAULT_EXAM_RESULT_OPTIONS },
+    antiCheat: { ...DEFAULT_EXAM_ANTICHEAT_CONFIG },
     src: DEFAULT_EXAM_SRC,
   };
 }
@@ -834,7 +851,13 @@ export default function App() {
   const handleEnterExamCode = (rawInput: string) => {
     const trimmed = rawInput.trim();
     if (!trimmed) return;
-    if (trimmed.includes('#web=') || trimmed.includes('?de=') || trimmed.includes('#de-')) {
+    if (
+      trimmed.includes('#web=') ||
+      trimmed.includes('?de=') ||
+      trimmed.includes('#de-') ||
+      trimmed.includes('?phong=') ||
+      trimmed.includes('#phong-')
+    ) {
       navigateToExamUrl(trimmed, false);
       return;
     }
@@ -844,6 +867,21 @@ export default function App() {
       return;
     }
     navigateToExamUrl(`${window.location.pathname}?de=${encodeURIComponent(cleanCode)}`, false);
+  };
+
+  const handleEnterRoomCode = (rawInput: string) => {
+    const trimmed = rawInput.trim();
+    if (!trimmed) return;
+    if (trimmed.includes('?phong=') || trimmed.includes('#phong-')) {
+      navigateToExamUrl(trimmed, false);
+      return;
+    }
+    const cleanCode = normalizeRoomCode(trimmed);
+    if (cleanCode.length < 4) {
+      notify('Mã phòng thi không hợp lệ (tối thiểu 4 ký tự).');
+      return;
+    }
+    navigateToExamUrl(`${window.location.pathname}?phong=${encodeURIComponent(cleanCode)}`, false);
   };
 
   const jumpToEditorLine = (line: number) => {
@@ -1015,6 +1053,7 @@ export default function App() {
   const teacherNavItems: Array<{ id: TeacherTab; label: string }> = [
     { id: 5, label: 'Kho đề của tôi' },
     { id: 6, label: 'Lớp học' },
+    { id: 7, label: 'Phòng thi' },
     { id: 0, label: 'Thông tin đề' },
     { id: 1, label: 'Nội dung đề' },
     { id: 2, label: 'Kiểm duyệt đề' },
@@ -1064,7 +1103,7 @@ export default function App() {
             )}
 
             {/* Zone 2: Navigation (Verified Teacher studio only; completely hidden from students) */}
-            <nav className="hidden lg:flex items-center gap-5" aria-label="Điều hướng chính">
+            <nav className="hidden lg:flex items-center gap-3.5 xl:gap-5" aria-label="Điều hướng chính">
               {showTeacherStudio ? (
                 teacherNavItems.map((item) => (
                   <button
@@ -1235,6 +1274,7 @@ export default function App() {
             }}
             onSignOut={handleRequestSignOut}
             onEnterExamCode={handleEnterExamCode}
+            onEnterRoomCode={handleEnterRoomCode}
             onNotify={notify}
           />
         )}
@@ -1250,6 +1290,17 @@ export default function App() {
               setStatsSelectedClassCode(classCode);
               setTab(4);
             }}
+            onNotify={notify}
+          />
+        )}
+
+        {showTeacherStudio && user && tab === 7 && (
+          <ExamRoomsTab
+            key={user.uid}
+            user={user}
+            cloudExams={cloudExams}
+            defaultSchool={draft.school}
+            onOpenRoomInApp={(url) => navigateToExamUrl(url, true)}
             onNotify={notify}
           />
         )}
@@ -1286,6 +1337,7 @@ export default function App() {
                   solutionVideoUrl: ex.solutionVideoUrl || '',
                   resultOptions: resolveExamResultOptions(ex),
                   shuffleOptions: resolveExamShuffleConfig(ex),
+                  antiCheat: resolveExamAntiCheatConfig(ex),
                   src: ex.src,
                 });
                 setLastImport(null);
@@ -1305,6 +1357,7 @@ export default function App() {
                   solutionVideoUrl: ex.solutionVideoUrl || '',
                   resultOptions: resolveExamResultOptions(ex),
                   shuffleOptions: resolveExamShuffleConfig(ex),
+                  antiCheat: resolveExamAntiCheatConfig(ex),
                   src: ex.src,
                 });
                 setLastImport(null);
@@ -1325,6 +1378,7 @@ export default function App() {
                   solutionVideoUrl: ex.solutionVideoUrl || '',
                   resultOptions: resolveExamResultOptions(ex),
                   shuffleOptions: resolveExamShuffleConfig(ex),
+                  antiCheat: resolveExamAntiCheatConfig(ex),
                   src: ex.src,
                 });
                 setLastImport(null);
@@ -1477,6 +1531,7 @@ export default function App() {
                 solutionVideoUrl: ex.solutionVideoUrl || '',
                 resultOptions: resolveExamResultOptions(ex),
                 shuffleOptions: resolveExamShuffleConfig(ex),
+                antiCheat: resolveExamAntiCheatConfig(ex),
                 src: ex.src,
               });
               setLastImport(null);
@@ -1501,6 +1556,7 @@ export default function App() {
                   solutionVideoUrl: examToLoad.solutionVideoUrl || '',
                   resultOptions: resolveExamResultOptions(examToLoad),
                   shuffleOptions: resolveExamShuffleConfig(examToLoad),
+                  antiCheat: resolveExamAntiCheatConfig(examToLoad),
                   src: examToLoad.src,
                 });
                 setLastImport(null);
@@ -1539,6 +1595,7 @@ export default function App() {
                 solutionVideoUrl: ex.solutionVideoUrl || '',
                 resultOptions: resolveExamResultOptions(ex),
                 shuffleOptions: resolveExamShuffleConfig(ex),
+                antiCheat: resolveExamAntiCheatConfig(ex),
                 src: ex.src,
               });
               setLastImport(null);
@@ -1558,6 +1615,7 @@ export default function App() {
                 solutionVideoUrl: ex.solutionVideoUrl || '',
                 resultOptions: resolveExamResultOptions(ex),
                 shuffleOptions: resolveExamShuffleConfig(ex),
+                antiCheat: resolveExamAntiCheatConfig(ex),
                 src: ex.src,
               });
               setLastImport(null);
@@ -1578,6 +1636,7 @@ export default function App() {
                 solutionVideoUrl: ex.solutionVideoUrl || '',
                 resultOptions: resolveExamResultOptions(ex),
                 shuffleOptions: resolveExamShuffleConfig(ex),
+                antiCheat: resolveExamAntiCheatConfig(ex),
                 src: ex.src,
               });
               setLastImport(null);
@@ -1606,6 +1665,26 @@ export default function App() {
             onSignIn={handleLoginAsStudent}
             onGoToClassroomLogin={navigateToTeacher}
             onBackToClassroom={classroomSession ? navigateToTeacher : undefined}
+            onNotify={notify}
+          />
+        )}
+
+        {route.view === 'student_room' && (
+          <StudentExamRoomView
+            roomCode={route.roomCode || ''}
+            user={user}
+            classroomSession={classroomSession}
+            uiPrefs={uiPrefs}
+            onUpdateUiPrefs={handleUpdateUiPrefs}
+            onOpenAppearance={() => openAppearanceModal(true)}
+            onTakingStageChange={setIsStudentTaking}
+            onClassroomLoginSuccess={(session) => {
+              setClassroomSession(session);
+              setVerifyError('');
+            }}
+            onClassroomLogout={handleRequestClassroomLogout}
+            onSignIn={handleLoginAsStudent}
+            onGoHome={navigateToTeacher}
             onNotify={notify}
           />
         )}

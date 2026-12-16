@@ -234,6 +234,187 @@ export function describeExamShuffleConfig(cfg: ExamShuffleConfig): string {
   return `Tự trộn theo từng phần cho mỗi HS (${parts.join(', ')})`;
 }
 
+export type ExamAntiCheatPreset = 'off' | 'standard' | 'strict';
+
+export interface ExamAntiCheatConfig {
+  /** Bật/tắt chế độ chống gian lận khi làm bài */
+  enabled: boolean;
+  /** Yêu cầu toàn màn hình (Fullscreen) khi làm bài */
+  requireFullscreen: boolean;
+  /** Giám sát chuyển tab / ẩn cửa sổ & tự che màn hình khi mất tiêu điểm */
+  detectTabSwitch: boolean;
+  /** Chặn sao chép, dán, chuột phải, in trang và phím tắt kiểm tra nguồn */
+  blockCopyAndShortcuts: boolean;
+  /** Chống chụp màn hình (chặn PrintScreen / tổ hợp chụp, che màn chắn tức thời & xóa clipboard) */
+  preventScreenshot: boolean;
+  /** Phủ thủy vân định danh động (họ tên, tài khoản, mã đề, giờ thực) chống dùng điện thoại/máy khác chụp */
+  dynamicWatermark: boolean;
+  /** Yêu cầu bật Camera giám sát hiện diện trong quá trình làm bài */
+  requireWebcam: boolean;
+  /** Ép hiển thị từng câu hỏi một (giảm khả năng dùng máy khác chụp nguyên trang đề) */
+  forceSingleQuestion: boolean;
+  /** Số lần vi phạm tối đa trước khi tự động nộp bài (0 = chỉ cảnh báo & ghi nhật ký) */
+  maxViolations: number;
+}
+
+export type AntiCheatViolationType =
+  | 'tab_switch'
+  | 'window_blur'
+  | 'fullscreen_exit'
+  | 'screenshot_attempt'
+  | 'copy_paste'
+  | 'devtools_shortcut'
+  | 'print_attempt'
+  | 'window_resize'
+  | 'camera_off';
+
+export interface AntiCheatViolationEvent {
+  type: AntiCheatViolationType;
+  label: string;
+  timestampMs: number;
+  durationMs?: number;
+}
+
+export interface AntiCheatReport {
+  violationCount: number;
+  screenshotAttempts: number;
+  tabSwitchCount: number;
+  fullscreenExitCount: number;
+  blurSeconds: number;
+  autoSubmitted: boolean;
+  webcamActive?: boolean;
+  events: AntiCheatViolationEvent[];
+}
+
+export const DEFAULT_EXAM_ANTICHEAT_CONFIG: ExamAntiCheatConfig = {
+  enabled: false,
+  requireFullscreen: false,
+  detectTabSwitch: false,
+  blockCopyAndShortcuts: false,
+  preventScreenshot: false,
+  dynamicWatermark: false,
+  requireWebcam: false,
+  forceSingleQuestion: false,
+  maxViolations: 0,
+};
+
+export function normalizeMaxViolations(value: unknown): number {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(FIELD_LIMITS.MAX_VIOLATIONS_MAX, Math.round(n));
+}
+
+export function getPresetAntiCheatConfig(
+  preset: ExamAntiCheatPreset,
+  requireWebcam = false,
+): ExamAntiCheatConfig {
+  if (preset === 'off') {
+    return { ...DEFAULT_EXAM_ANTICHEAT_CONFIG };
+  }
+  if (preset === 'strict') {
+    return {
+      enabled: true,
+      requireFullscreen: true,
+      detectTabSwitch: true,
+      blockCopyAndShortcuts: true,
+      preventScreenshot: true,
+      dynamicWatermark: true,
+      requireWebcam,
+      forceSingleQuestion: true,
+      maxViolations: 3,
+    };
+  }
+  return {
+    enabled: true,
+    requireFullscreen: true,
+    detectTabSwitch: true,
+    blockCopyAndShortcuts: true,
+    preventScreenshot: true,
+    dynamicWatermark: true,
+    requireWebcam,
+    forceSingleQuestion: false,
+    maxViolations: 5,
+  };
+}
+
+export function resolveExamAntiCheatConfig(
+  source?: { antiCheat?: Partial<ExamAntiCheatConfig> | null } | Partial<ExamAntiCheatConfig> | null,
+): ExamAntiCheatConfig {
+  const raw =
+    source && 'antiCheat' in source
+      ? source.antiCheat
+      : (source as Partial<ExamAntiCheatConfig> | null | undefined);
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_EXAM_ANTICHEAT_CONFIG };
+  }
+  const enabled = Boolean(raw.enabled);
+  if (!enabled) {
+    return { ...DEFAULT_EXAM_ANTICHEAT_CONFIG };
+  }
+  return {
+    enabled: true,
+    requireFullscreen:
+      typeof raw.requireFullscreen === 'boolean' ? raw.requireFullscreen : true,
+    detectTabSwitch:
+      typeof raw.detectTabSwitch === 'boolean' ? raw.detectTabSwitch : true,
+    blockCopyAndShortcuts:
+      typeof raw.blockCopyAndShortcuts === 'boolean' ? raw.blockCopyAndShortcuts : true,
+    preventScreenshot:
+      typeof raw.preventScreenshot === 'boolean' ? raw.preventScreenshot : true,
+    dynamicWatermark:
+      typeof raw.dynamicWatermark === 'boolean' ? raw.dynamicWatermark : true,
+    requireWebcam: Boolean(raw.requireWebcam),
+    forceSingleQuestion: Boolean(raw.forceSingleQuestion),
+    maxViolations: normalizeMaxViolations(
+      raw.maxViolations !== undefined ? raw.maxViolations : 5,
+    ),
+  };
+}
+
+export function detectAntiCheatPreset(cfg: ExamAntiCheatConfig): ExamAntiCheatPreset | 'custom' {
+  if (!cfg.enabled) return 'off';
+  if (
+    cfg.requireFullscreen &&
+    cfg.detectTabSwitch &&
+    cfg.blockCopyAndShortcuts &&
+    cfg.preventScreenshot &&
+    cfg.dynamicWatermark &&
+    !cfg.forceSingleQuestion &&
+    cfg.maxViolations === 5
+  ) {
+    return 'standard';
+  }
+  if (
+    cfg.requireFullscreen &&
+    cfg.detectTabSwitch &&
+    cfg.blockCopyAndShortcuts &&
+    cfg.preventScreenshot &&
+    cfg.dynamicWatermark &&
+    cfg.forceSingleQuestion &&
+    cfg.maxViolations === 3
+  ) {
+    return 'strict';
+  }
+  return 'custom';
+}
+
+export function describeExamAntiCheatConfig(cfg: ExamAntiCheatConfig): string {
+  if (!cfg.enabled) {
+    return 'Chế độ tự do (không bật giám sát chống gian lận)';
+  }
+  const parts: string[] = [];
+  if (cfg.requireFullscreen) parts.push('Toàn màn hình');
+  if (cfg.detectTabSwitch) parts.push('Chống chuyển tab');
+  if (cfg.preventScreenshot) parts.push('Chống chụp màn hình');
+  if (cfg.dynamicWatermark) parts.push('Thủy vân chống chụp máy ngoài');
+  if (cfg.blockCopyAndShortcuts) parts.push('Khóa copy/F12');
+  if (cfg.forceSingleQuestion) parts.push('Hiện từng câu');
+  if (cfg.requireWebcam) parts.push('Camera giám sát');
+  if (cfg.maxViolations > 0) parts.push(`Tự nộp sau ${cfg.maxViolations} vi phạm`);
+  return parts.length > 0 ? parts.join(' · ') : 'Bật giám sát cơ bản';
+}
+
+
 export interface ParsedQuestion {
   type: QuestionType;
   /** Question text / prompt (may include LaTeX, \dothi, \bieudo, \hinh, tikzpicture, tabular) */
@@ -274,6 +455,7 @@ export interface ExamDraft {
   show: boolean;
   resultOptions?: ExamResultOptions;
   shuffleOptions?: ExamShuffleConfig;
+  antiCheat?: ExamAntiCheatConfig;
   locked?: boolean;
   solutionVideoUrl?: string;
   src: string;
@@ -298,6 +480,7 @@ export interface PublishedExam {
   show: boolean;
   resultOptions?: ExamResultOptions;
   shuffleOptions?: ExamShuffleConfig;
+  antiCheat?: ExamAntiCheatConfig;
   locked?: boolean;
   solutionVideoUrl?: string;
   qs: StudentQuestion[];
@@ -314,6 +497,8 @@ export interface SubmissionAttempt {
   submittedAtMs: number;
   /** Optional cached score (/10) computed at submission time when answer keys were available */
   score?: number | null;
+  /** Báo cáo giám sát chống gian lận của lượt làm bài này */
+  antiCheatReport?: AntiCheatReport;
 }
 
 export interface SubmissionRecord {
@@ -328,6 +513,8 @@ export interface SubmissionRecord {
   attemptCount?: number;
   /** Lịch sử các lần làm bài theo thứ tự thời gian */
   attempts?: SubmissionAttempt[];
+  /** Báo cáo giám sát chống gian lận của lượt làm bài gần nhất */
+  antiCheatReport?: AntiCheatReport;
   status: 'submitted';
   submittedAt?: Timestamp | null;
 }
@@ -344,6 +531,7 @@ export interface PortableExamPayload {
   show: boolean;
   resultOptions?: ExamResultOptions;
   shuffleOptions?: ExamShuffleConfig;
+  antiCheat?: ExamAntiCheatConfig;
   solutionVideoUrl?: string;
   qs: StudentQuestion[];
   ans: string[];
@@ -508,16 +696,82 @@ export interface ClassroomStudentSession {
   sessionToken: string;
 }
 
+export type ExamRoomStatus = 'draft' | 'open' | 'closed';
+
+export type ExamRoomAssignmentStatus = 'assigned' | 'in_progress' | 'submitted';
+
+export interface ExamRoomRecord {
+  roomCode: string;
+  ownerId: string;
+  teacherName: string;
+  title: string;
+  school: string;
+  subject: string;
+  description: string;
+  examCodes: string[];
+  classCodes: string[];
+  durationMinutes: number;
+  maxAttempts: number;
+  startAtMs: number;
+  endAtMs: number;
+  status: ExamRoomStatus;
+  antiCheat?: ExamAntiCheatConfig;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface ExamRoomAssignmentRecord {
+  roomCode: string;
+  participantKey: string;
+  participantType: 'classroom' | 'google';
+  classCode: string;
+  className: string;
+  studentName: string;
+  accountId: string;
+  assignedExamCode: string;
+  assignedExamName: string;
+  status: ExamRoomAssignmentStatus;
+  attemptCount: number;
+  score?: number;
+  violationCount?: number;
+  screenshotAttempts?: number;
+  autoSubmittedViolation?: boolean;
+  startedAtMs: number;
+  submittedAtMs: number;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export interface ExamRoomStudentOverride {
+  roomCode: string;
+  roomTitle: string;
+  durationMinutes: number;
+  maxAttempts: number;
+  endAtMs?: number;
+  antiCheat?: ExamAntiCheatConfig;
+  onStarted?: () => void;
+  onSubmitted?: (score: number | null, attemptCount: number, antiCheatReport?: AntiCheatReport) => void;
+  onBackToRoom?: () => void;
+}
+
 /** Validation constants (UTF-8 byte ceilings) synchronized verbatim with firebase-blueprint.json and firestore.rules */
 export const FIELD_LIMITS = {
   CODE_MIN: 4,
   CODE_MAX: 32,
   CODE_PATTERN: /^[a-z0-9_-]+$/,
+  ROOM_CODE_MIN: 4,
+  ROOM_CODE_MAX: 16,
+  ROOM_CODE_PATTERN: /^[A-Z0-9_-]+$/,
   CLASS_CODE_LENGTH: 6,
   CLASS_CODE_PATTERN: /^[A-Z0-9]{6}$/,
   HEX64_PATTERN: /^[a-f0-9]{64}$/,
   NAME_MIN: 1,
   NAME_MAX: 240,
+  ROOM_TITLE_MAX: 240,
+  ROOM_SUBJECT_MAX: 120,
+  ROOM_DESC_MAX: 600,
+  ROOM_MAX_EXAMS: 20,
+  ROOM_MAX_CLASSES: 30,
   CLASS_NAME_MAX: 200,
   CLASS_GRADE_MAX: 60,
   CLASS_DESC_MAX: 500,
@@ -528,6 +782,7 @@ export const FIELD_LIMITS = {
   MINUTES_MAX: 300,
   MAX_ATTEMPTS_MIN: 0,
   MAX_ATTEMPTS_MAX: 50,
+  MAX_VIOLATIONS_MAX: 20,
   SRC_MIN: 1,
   SRC_MAX: 750000,
   MAX_QUESTIONS: 120,
@@ -661,6 +916,7 @@ export function getSubmissionAttempts(
             ? a.submittedAtMs
             : 0,
         ...(typeof a.score === 'number' && Number.isFinite(a.score) ? { score: a.score } : {}),
+        ...(a.antiCheatReport ? { antiCheatReport: a.antiCheatReport } : {}),
       }))
       .sort((a, b) => a.attemptNumber - b.attemptNumber);
   }
@@ -670,6 +926,7 @@ export function getSubmissionAttempts(
       attemptNumber: 1,
       answers: Array.isArray(sub.answers) ? sub.answers.map((v) => String(v ?? '')) : [],
       submittedAtMs: fallbackMs,
+      ...(sub.antiCheatReport ? { antiCheatReport: sub.antiCheatReport } : {}),
     },
   ];
 }
@@ -685,3 +942,67 @@ export function getSubmissionAttemptCount(
   const fromArr = Array.isArray(sub.attempts) ? sub.attempts.length : 0;
   return Math.max(1, fromField, fromArr);
 }
+
+export function normalizeRoomCode(raw: string): string {
+  return String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '')
+    .slice(0, FIELD_LIMITS.ROOM_CODE_MAX);
+}
+
+export function generateRoomCode(prefix = 'PT'): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const cleanPrefix = normalizeRoomCode(prefix).slice(0, 3) || 'PT';
+  let suffix = '';
+  for (let i = 0; i < 5; i++) {
+    suffix += alphabet[Math.floor(Math.random() * alphabet.length)];
+  }
+  return `${cleanPrefix}${suffix}`;
+}
+
+export type ExamRoomTimingPhase = 'draft' | 'closed' | 'scheduled' | 'active' | 'expired';
+
+export function getExamRoomTimingState(
+  room: Pick<ExamRoomRecord, 'status' | 'startAtMs' | 'endAtMs'>,
+  nowMs = Date.now(),
+): {
+  phase: ExamRoomTimingPhase;
+  canEnter: boolean;
+  label: string;
+} {
+  if (room.status === 'draft') {
+    return {
+      phase: 'draft',
+      canEnter: false,
+      label: 'Chưa phát đề / Chưa mở phòng',
+    };
+  }
+  if (room.status === 'closed') {
+    return {
+      phase: 'closed',
+      canEnter: false,
+      label: 'Phòng thi đã đóng',
+    };
+  }
+  if (room.startAtMs > 0 && nowMs < room.startAtMs) {
+    return {
+      phase: 'scheduled',
+      canEnter: false,
+      label: 'Chưa đến giờ mở phòng',
+    };
+  }
+  if (room.endAtMs > 0 && nowMs >= room.endAtMs) {
+    return {
+      phase: 'expired',
+      canEnter: false,
+      label: 'Đã hết thời gian mở phòng',
+    };
+  }
+  return {
+    phase: 'active',
+    canEnter: true,
+    label: 'Đang mở phòng thi',
+  };
+}
+
