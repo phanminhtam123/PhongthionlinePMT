@@ -44,6 +44,7 @@ import {
   clearEssaySubmissionOcrReport,
   deleteEssaySubmission,
   fetchEssayAnswerKey,
+  fetchEssayExamsSubmissionSummaryMap,
   fetchEssayPromptPdfBase64,
   listEssaySubmissions,
   listTeacherEssayExams,
@@ -52,6 +53,8 @@ import {
   saveEssaySubmissionOcrReport,
   setEssayExamArchived,
   setEssaySubmissionArchived,
+  summarizeEssaySubmissions,
+  type EssayExamSubmissionSummary,
 } from '../lib/essayFirebase';
 import {
   exportEssayGradedImage,
@@ -122,6 +125,7 @@ export function EssayGradingTab({
   // Exams state
   const [exams, setExams] = useState<EssayExamRecord[]>([]);
   const [loadingExams, setLoadingExams] = useState(true);
+  const [examSummaryMap, setExamSummaryMap] = useState<Record<string, EssayExamSubmissionSummary>>({});
   const [examArchiveFilter, setExamArchiveFilter] = useState<'active' | 'archived'>('active');
   const [examSearch, setExamSearch] = useState('');
   const [selectedExamCode, setSelectedExamCode] = useState(initialExamCode);
@@ -196,6 +200,13 @@ export function EssayGradingTab({
         const firstActive = list.find((e) => !e.archived);
         return firstActive?.code || list[0]?.code || '';
       });
+      if (list.length > 0) {
+        void fetchEssayExamsSubmissionSummaryMap(list.map((e) => e.code))
+          .then((map) => setExamSummaryMap(map))
+          .catch(() => {});
+      } else {
+        setExamSummaryMap({});
+      }
     } catch (err) {
       onNotify(formatFirestoreErrorForUser(err, 'Không tải được danh sách đề thi Tự luận.'));
     } finally {
@@ -272,6 +283,14 @@ export function EssayGradingTab({
   useEffect(() => {
     void loadSelectedExamData(selectedExam);
   }, [selectedExam, loadSelectedExamData]);
+
+  useEffect(() => {
+    if (!selectedExam || loadingSubmissions) return;
+    setExamSummaryMap((prev) => ({
+      ...prev,
+      [selectedExam.code]: summarizeEssaySubmissions(submissions),
+    }));
+  }, [selectedExam, submissions, loadingSubmissions]);
 
   const activeSubmissions = useMemo(
     () => submissions.filter((s) => !s.archived),
@@ -1049,6 +1068,7 @@ export function EssayGradingTab({
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-56 overflow-y-auto pr-0.5">
             {filteredExams.map((ex) => {
               const active = ex.code === selectedExam?.code;
+              const sum = examSummaryMap[ex.code];
               return (
                 <button
                   key={ex.code}
@@ -1081,6 +1101,25 @@ export function EssayGradingTab({
                       {ex.status === 'open' ? 'Đang mở' : 'Đã khóa'}
                     </span>
                   </div>
+                  {sum && (
+                    <div className="text-[11px] mt-1 tabular-nums truncate">
+                      <strong className="text-[var(--ink)]">{sum.total} bài nộp</strong>
+                      <span className="text-[var(--muted)]"> · </span>
+                      <span className="text-[#0f6b4b] dark:text-[#7ee0b8] font-semibold">
+                        Đã chấm: {sum.graded}
+                      </span>
+                      <span className="text-[var(--muted)]"> · </span>
+                      <span
+                        className={
+                          sum.ungraded > 0
+                            ? 'text-[#b45309] dark:text-[#fcd34d] font-semibold'
+                            : 'text-[var(--muted)] font-semibold'
+                        }
+                      >
+                        Chưa chấm: {sum.ungraded}
+                      </span>
+                    </div>
+                  )}
                 </button>
               );
             })}

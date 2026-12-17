@@ -520,6 +520,63 @@ export async function listEssaySubmissions(rawCode: string): Promise<EssaySubmis
   }
 }
 
+export interface EssayExamSubmissionSummary {
+  total: number;
+  graded: number;
+  ungraded: number;
+  returned: number;
+}
+
+export function summarizeEssaySubmissions(
+  subs: EssaySubmissionRecord[],
+): EssayExamSubmissionSummary {
+  const active = subs.filter((s) => !s.archived);
+  let graded = 0;
+  let returned = 0;
+  for (const s of active) {
+    if (getEffectiveEssayScore(s) !== null) {
+      graded += 1;
+    }
+    if (s.manualGrading?.returnedToStudent) {
+      returned += 1;
+    }
+  }
+  return {
+    total: active.length,
+    graded,
+    ungraded: Math.max(0, active.length - graded),
+    returned,
+  };
+}
+
+export async function fetchEssayExamsSubmissionSummaryMap(
+  examCodes: string[],
+): Promise<Record<string, EssayExamSubmissionSummary>> {
+  const cleanCodes = Array.from(
+    new Set(examCodes.map((c) => normalizeEssayCode(c)).filter(Boolean)),
+  );
+  const result: Record<string, EssayExamSubmissionSummary> = {};
+  for (let i = 0; i < cleanCodes.length; i += 5) {
+    const batch = cleanCodes.slice(i, i + 5);
+    const entries = await Promise.all(
+      batch.map(async (code) => {
+        try {
+          const subs = await listEssaySubmissions(code);
+          return [code, summarizeEssaySubmissions(subs)] as const;
+        } catch {
+          return [code, null] as const;
+        }
+      }),
+    );
+    for (const [code, summary] of entries) {
+      if (summary) {
+        result[code] = summary;
+      }
+    }
+  }
+  return result;
+}
+
 export async function saveEssaySubmissionOcrReport(
   rawCode: string,
   submissionId: string,

@@ -59,12 +59,15 @@ import {
   deleteEssayExam,
   deleteEssaySubmission,
   fetchEssayAnswerKey,
+  fetchEssayExamsSubmissionSummaryMap,
   fetchEssayPromptPdfBase64,
   listEssaySubmissions,
   listTeacherEssayExams,
   saveEssayExam,
   saveEssaySubmissionOcrReport,
   setEssayExamStatus,
+  summarizeEssaySubmissions,
+  type EssayExamSubmissionSummary,
 } from '../lib/essayFirebase';
 import {
   exportEssayGradedImage,
@@ -125,6 +128,8 @@ export function EssayExamsTab({
 }: EssayExamsTabProps) {
   const [exams, setExams] = useState<EssayExamRecord[]>([]);
   const [loadingExams, setLoadingExams] = useState(true);
+  const [examSummaryMap, setExamSummaryMap] = useState<Record<string, EssayExamSubmissionSummary>>({});
+  const [loadingSummaries, setLoadingSummaries] = useState(false);
   const [classrooms, setClassrooms] = useState<ClassroomRecord[]>([]);
 
   // Composer / Editor state
@@ -241,6 +246,15 @@ export function EssayExamsTab({
       ]);
       setExams(examList);
       setClassrooms(classList);
+      if (examList.length > 0) {
+        setLoadingSummaries(true);
+        void fetchEssayExamsSubmissionSummaryMap(examList.map((e) => e.code))
+          .then((map) => setExamSummaryMap(map))
+          .catch(() => {})
+          .finally(() => setLoadingSummaries(false));
+      } else {
+        setExamSummaryMap({});
+      }
     } catch (err) {
       onNotify(formatFirestoreErrorForUser(err, 'Không tải được danh sách bài thi tự luận.'));
     } finally {
@@ -251,6 +265,14 @@ export function EssayExamsTab({
   useEffect(() => {
     void loadExamsAndClasses();
   }, [loadExamsAndClasses]);
+
+  useEffect(() => {
+    if (!activeExam || loadingSubmissions) return;
+    setExamSummaryMap((prev) => ({
+      ...prev,
+      [activeExam.code]: summarizeEssaySubmissions(submissions),
+    }));
+  }, [activeExam, submissions, loadingSubmissions]);
 
   useEffect(() => {
     if (!qrModalExam) {
@@ -2185,7 +2207,7 @@ export function EssayExamsTab({
                 className="py-3.5 flex flex-wrap items-center justify-between gap-3"
               >
                 <div className="space-y-1 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <span className="font-bold text-sm text-[var(--ink)]">{ex.title}</span>
                     <span className="font-mono text-xs text-[var(--muted)]">· {ex.code}</span>
                     <span
@@ -2197,6 +2219,40 @@ export function EssayExamsTab({
                     >
                       · {ex.status === 'open' ? 'Đang mở nhận bài' : 'Đã khóa link'}
                     </span>
+                    {(() => {
+                      const sum = examSummaryMap[ex.code];
+                      if (!sum && loadingSummaries) {
+                        return (
+                          <span className="text-xs text-[var(--muted)]">
+                            · Đang đếm bài nộp...
+                          </span>
+                        );
+                      }
+                      if (!sum) return null;
+                      return (
+                        <span className="text-xs tabular-nums">
+                          <span className="text-[var(--muted)]">· </span>
+                          <strong className="text-[var(--ink)]">
+                            {sum.total} bài đã nộp
+                          </strong>{' '}
+                          <span className="text-[var(--muted)]">(</span>
+                          <span className="text-[#0f6b4b] dark:text-[#7ee0b8] font-semibold">
+                            Đã chấm: {sum.graded}
+                          </span>
+                          <span className="text-[var(--muted)]"> · </span>
+                          <span
+                            className={
+                              sum.ungraded > 0
+                                ? 'text-[#b45309] dark:text-[#fcd34d] font-semibold'
+                                : 'text-[var(--muted)] font-semibold'
+                            }
+                          >
+                            Chưa chấm: {sum.ungraded}
+                          </span>
+                          <span className="text-[var(--muted)]">)</span>
+                        </span>
+                      );
+                    })()}
                   </div>
                   <div className="text-xs text-[var(--muted)]">
                     {ex.cls ? `Lớp ${ex.cls} · ` : ''}
