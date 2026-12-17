@@ -46,6 +46,13 @@ import {
   registerAndEnterClassroom,
   submitStudentRegistration,
 } from '../lib/firebase';
+import {
+  buildReturnedEssayUrl,
+  listStudentEssayScoreNotices,
+  markEssayScoreNoticeSeen,
+} from '../lib/essayFirebase';
+import { formatVnScore } from '../lib/essayPaperExport';
+import type { EssayScoreNoticeRecord } from '../types/essay';
 
 interface RolePortalViewProps {
   user: FirebaseUser | null;
@@ -139,6 +146,10 @@ export function RolePortalView({
   const [classExams, setClassExams] = useState<PublishedExam[]>([]);
   const [loadingClassExams, setLoadingClassExams] = useState(false);
 
+  // Returned Essay Score Notices ("Báo điểm Tự luận cho HS")
+  const [essayNotices, setEssayNotices] = useState<EssayScoreNoticeRecord[]>([]);
+  const [loadingEssayNotices, setLoadingEssayNotices] = useState(false);
+
   // Student Registration (Auto-approved by default until locked by Admin)
   const [regSettings, setRegSettings] = useState<StudentRegistrationSettings>(DEFAULT_STUDENT_REG_SETTINGS);
   const [regEmail, setRegEmail] = useState('');
@@ -209,7 +220,7 @@ export function RolePortalView({
     };
   }, [classCodeInput]);
 
-  // Load assigned exams when student is inside a classroom session
+  // Load assigned exams & returned essay score notices when student is inside a classroom session
   useEffect(() => {
     if (!classroomSession) {
       setClassExams([]);
@@ -224,6 +235,22 @@ export function RolePortalView({
       .finally(() => {
         if (!cancelled) setLoadingClassExams(false);
       });
+
+    setLoadingEssayNotices(true);
+    listStudentEssayScoreNotices(
+      classroomSession.member.authKey,
+      classroomSession.classroom.code,
+    )
+      .then((notices) => {
+        if (!cancelled) setEssayNotices(notices);
+      })
+      .catch(() => {
+        if (!cancelled) setEssayNotices([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingEssayNotices(false);
+      });
+
     return () => {
       cancelled = true;
     };
@@ -243,10 +270,36 @@ export function RolePortalView({
       setMyRegistration(null);
       setShowSignedInRegForm(false);
     }
+
+    if (!classroomSession && user && profile?.role === 'student') {
+      setLoadingEssayNotices(true);
+      listStudentEssayScoreNotices(user.uid)
+        .then((notices) => {
+          if (!cancelled) setEssayNotices(notices);
+        })
+        .catch(() => {
+          if (!cancelled) setEssayNotices([]);
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingEssayNotices(false);
+        });
+    } else if (!classroomSession) {
+      setEssayNotices([]);
+    }
     return () => {
       cancelled = true;
     };
-  }, [user?.uid, user?.email, user?.displayName, profile?.role]);
+  }, [user?.uid, user?.email, user?.displayName, profile?.role, classroomSession]);
+
+  const handleOpenEssayScoreNotice = (notice: EssayScoreNoticeRecord) => {
+    if (!notice.seenByStudent) {
+      setEssayNotices((prev) =>
+        prev.map((n) => (n.noticeId === notice.noticeId ? { ...n, seenByStudent: true } : n)),
+      );
+      void markEssayScoreNoticeSeen(notice.submitterUid, notice.noticeId).catch(() => {});
+    }
+    onEnterExamCode(buildReturnedEssayUrl(notice.examCode, notice.submissionId));
+  };
 
   const handleTeacherLoginSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -470,6 +523,70 @@ export function RolePortalView({
                 </div>
               )}
             </div>
+
+            {/* Returned Essay Score Notifications in Classroom */}
+            {(loadingEssayNotices || essayNotices.length > 0) && (
+              <div className="pt-4 border-t border-[#dde6e1] dark:border-[#24322b] space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-sm font-bold text-[#17231e] dark:text-[#e6eee9] flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-[#0f6b4b]" />
+                    <span>Điểm &amp; Phiếu trả bài Tự luận ({essayNotices.length})</span>
+                  </h2>
+                </div>
+                {loadingEssayNotices && essayNotices.length === 0 ? (
+                  <p className="text-xs text-[#546960] dark:text-[#98aea3]">
+                    Đang kiểm tra điểm tự luận được trả...
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {essayNotices.map((notice) => (
+                      <div
+                        key={notice.noticeId}
+                        className="p-3.5 rounded-xl border border-[#cde0d6] dark:border-[#294438] bg-[#f4faf7] dark:bg-[#12201b] flex flex-wrap items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="text-sm font-bold text-[#17231e] dark:text-[#e6eee9] flex flex-wrap items-center gap-2">
+                            <span>{notice.examTitle}</span>
+                            {!notice.seenByStudent && (
+                              <span className="text-[11px] font-bold text-[#c81e1e] dark:text-[#fda29b]">
+                                · Điểm mới
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs text-[#546960] dark:text-[#98aea3] tabular-nums">
+                            {notice.subject || 'Toán học'} · GV: {notice.teacherName} · Trả bài lúc{' '}
+                            {new Date(notice.returnedAtMs || notice.gradedAtMs).toLocaleString('vi-VN')}
+                          </div>
+                          {notice.teacherNote && (
+                            <p className="text-xs text-[#17231e] dark:text-[#d7e5de] pt-0.5">
+                              Nhận xét: {notice.teacherNote}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-3 shrink-0">
+                          <div className="text-right tabular-nums">
+                            <div className="text-[10px] font-semibold uppercase text-[#546960] dark:text-[#98aea3]">
+                              Điểm
+                            </div>
+                            <div className="text-lg font-extrabold text-[#c81e1e] dark:text-[#fda29b]">
+                              {formatVnScore(notice.totalScore, true)}/{formatVnScore(notice.maxScore)}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEssayScoreNotice(notice)}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#14503c] hover:bg-[#0f3f2f] text-white text-xs font-bold whitespace-nowrap cursor-pointer"
+                          >
+                            <span>Xem phiếu trả bài</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Room Code Entry & Direct Exam Code Entry */}
             <div className="pt-4 border-t border-[#dde6e1] dark:border-[#24322b] grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -857,6 +974,68 @@ export function RolePortalView({
                 </div>
               </div>
             </form>
+
+            {/* Returned Essay Score Notifications for Google Student */}
+            {(loadingEssayNotices || essayNotices.length > 0) && (
+              <div className="pt-4 border-t border-[#dde6e1] dark:border-[#24322b] space-y-3">
+                <h3 className="text-sm font-bold text-[#17231e] dark:text-[#e6eee9] flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-[#0f6b4b]" />
+                  <span>Thông báo điểm &amp; Phiếu trả bài Tự luận ({essayNotices.length})</span>
+                </h3>
+                {loadingEssayNotices && essayNotices.length === 0 ? (
+                  <p className="text-xs text-[#546960] dark:text-[#98aea3]">
+                    Đang tải danh sách điểm tự luận...
+                  </p>
+                ) : (
+                  <div className="space-y-2.5">
+                    {essayNotices.map((notice) => (
+                      <div
+                        key={notice.noticeId}
+                        className="p-3.5 rounded-xl border border-[#cde0d6] dark:border-[#294438] bg-[#f4faf7] dark:bg-[#12201b] flex flex-wrap items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="text-sm font-bold text-[#17231e] dark:text-[#e6eee9]">
+                            {notice.examTitle}
+                            {!notice.seenByStudent && (
+                              <span className="ml-2 text-xs font-bold text-[#c81e1e] dark:text-[#fda29b]">
+                                · Mới
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs text-[#546960] dark:text-[#98aea3] tabular-nums">
+                            {notice.subject || 'Toán học'} · GV: {notice.teacherName} · Trả bài{' '}
+                            {new Date(notice.returnedAtMs || notice.gradedAtMs).toLocaleString('vi-VN')}
+                          </div>
+                          {notice.teacherNote && (
+                            <p className="text-xs text-[#17231e] dark:text-[#d7e5de]">
+                              Nhận xét: {notice.teacherNote}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-3 shrink-0">
+                          <div className="text-right tabular-nums">
+                            <div className="text-[10px] font-semibold uppercase text-[#546960] dark:text-[#98aea3]">
+                              Điểm
+                            </div>
+                            <div className="text-lg font-extrabold text-[#c81e1e] dark:text-[#fda29b]">
+                              {formatVnScore(notice.totalScore, true)}/{formatVnScore(notice.maxScore)}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEssayScoreNotice(notice)}
+                            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#14503c] hover:bg-[#0f3f2f] text-white text-xs font-bold whitespace-nowrap cursor-pointer"
+                          >
+                            <span>Xem phiếu trả bài</span>
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 

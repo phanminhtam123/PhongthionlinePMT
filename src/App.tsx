@@ -73,13 +73,14 @@ import { MyExamsTab } from './components/MyExamsTab';
 import { ClassroomsTab } from './components/ClassroomsTab';
 import { ExamRoomsTab } from './components/ExamRoomsTab';
 import { EssayExamsTab } from './components/EssayExamsTab';
+import { EssayGradingTab } from './components/EssayGradingTab';
 import { StudentEssayView } from './components/StudentEssayView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { StudentViewPreviewModal } from './components/StudentViewPreviewModal';
 import { normalizeEssayCode } from './types/essay';
 
-type TeacherTab = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+type TeacherTab = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
 
 interface RouteState {
   view: 'teacher' | 'student_online' | 'student_room' | 'student_portable' | 'student_essay';
@@ -236,6 +237,7 @@ export default function App() {
   const [statsSelectedCode, setStatsSelectedCode] = useState<string>('');
   const [statsInitialMode, setStatsInitialMode] = useState<'exam' | 'class'>('exam');
   const [statsSelectedClassCode, setStatsSelectedClassCode] = useState<string>('');
+  const [essayGradingExamCode, setEssayGradingExamCode] = useState<string>('');
   const [cloudExams, setCloudExams] = useState<ExamKeyRecord[]>([]);
   const [loadingExams, setLoadingExams] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -510,6 +512,7 @@ export default function App() {
     setFocusLine(null);
     setPendingBatchFiles(null);
     setStatsSelectedCode('');
+    setEssayGradingExamCode('');
     setTab(5);
   }, [user?.uid]);
 
@@ -1093,6 +1096,7 @@ export default function App() {
     { id: 6, label: 'Lớp học' },
     { id: 7, label: 'Phòng thi' },
     { id: 8, label: 'Thi tự luận' },
+    { id: 9, label: 'Chấm tự luận' },
     { id: 0, label: 'Thông tin đề' },
     { id: 1, label: 'Nội dung đề' },
     { id: 2, label: 'Kiểm duyệt đề' },
@@ -1142,14 +1146,14 @@ export default function App() {
             )}
 
             {/* Zone 2: Navigation (Verified Teacher studio only; completely hidden from students) */}
-            <nav className="hidden xl:flex items-center gap-3.5 2xl:gap-5 min-w-0" aria-label="Điều hướng chính">
+            <nav className="hidden xl:flex items-center gap-2.5 2xl:gap-4 min-w-0" aria-label="Điều hướng chính">
               {showTeacherStudio ? (
                 teacherNavItems.map((item) => (
                   <button
                     key={item.id}
                     type="button"
                     onClick={() => setTab(item.id)}
-                    className={`py-1.5 text-sm font-semibold whitespace-nowrap shrink-0 transition-colors border-b-2 cursor-pointer ${
+                    className={`py-1.5 text-[13px] 2xl:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors border-b-2 cursor-pointer ${
                       tab === item.id
                         ? 'text-[var(--chalk)] border-[var(--chalk)]'
                         : 'text-white/85 border-transparent hover:text-white'
@@ -1350,6 +1354,20 @@ export default function App() {
             user={user}
             defaultSchool={draft.school}
             onOpenStudentEssayInApp={(url) => navigateToExamUrl(url, true)}
+            onOpenGradingHub={(examCode) => {
+              setEssayGradingExamCode(examCode);
+              setTab(9);
+            }}
+            onNotify={notify}
+          />
+        )}
+
+        {showTeacherStudio && user && tab === 9 && (
+          <EssayGradingTab
+            key={user.uid}
+            user={user}
+            initialExamCode={essayGradingExamCode}
+            onGoToComposer={() => setTab(8)}
             onNotify={notify}
           />
         )}

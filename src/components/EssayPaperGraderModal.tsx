@@ -42,6 +42,7 @@ import {
   buildReturnedEssayUrl,
   clearEssayManualGrading,
   saveEssayManualGrading,
+  upsertStudentEssayScoreNotice,
 } from '../lib/essayFirebase';
 import {
   computeStampsTotalScore,
@@ -363,6 +364,13 @@ export function EssayPaperGraderModal({
         if (saved.returnedToStudent) {
           setReturnedToStudent(true);
           if (saved.returnedAtMs) setReturnedAtMs(saved.returnedAtMs);
+          void upsertStudentEssayScoreNotice(exam, submission, {
+            totalScore: saved.totalScore,
+            maxScore: saved.maxScore,
+            teacherNote: saved.teacherNote,
+            gradedAtMs: saved.gradedAtMs,
+            returnedAtMs: saved.returnedAtMs || Date.now(),
+          }).catch(() => {});
         }
         onUpdatedSubmission({
           ...submission,
@@ -625,7 +633,7 @@ export function EssayPaperGraderModal({
     }
     setSaveState('saving');
     try {
-      await clearEssayManualGrading(exam.code, submission.id);
+      await clearEssayManualGrading(exam.code, submission.id, submission.submitterUid);
       dirtyRef.current = false;
       setStamps([]);
       setUndoStack([]);

@@ -29,6 +29,8 @@ export interface EssayExamRecord {
   promptPdfChunkCount?: number;
   hasAnswerKey: boolean;
   status: EssayExamStatus;
+  archived?: boolean;
+  archivedAtMs?: number;
   publicKeySpkiB64: string;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
@@ -117,8 +119,31 @@ export interface EssaySubmissionRecord {
   pages: EncryptedEssayImagePage[];
   ocrReport?: EssayOcrReport | null;
   manualGrading?: EssayManualGrading | null;
+  archived?: boolean;
+  archivedAtMs?: number;
   submittedAtMs: number;
   submittedAt?: Timestamp | null;
+}
+
+export interface EssayScoreNoticeRecord {
+  noticeId: string;
+  examCode: string;
+  submissionId: string;
+  ownerId: string;
+  teacherName: string;
+  examTitle: string;
+  subject: string;
+  submitterUid: string;
+  classCode: string;
+  studentName: string;
+  studentClass: string;
+  totalScore: number;
+  maxScore: number;
+  teacherNote: string;
+  gradedAtMs: number;
+  returnedAtMs: number;
+  seenByStudent: boolean;
+  updatedAt?: Timestamp | null;
 }
 
 export function getEffectiveEssayScore(sub: EssaySubmissionRecord): number | null {

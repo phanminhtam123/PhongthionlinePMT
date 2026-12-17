@@ -86,6 +86,7 @@ export function StudentEssayView({
   const [loadingPromptPdf, setLoadingPromptPdf] = useState(false);
   const [promptPdfError, setPromptPdfError] = useState('');
   const [fullscreenPdf, setFullscreenPdf] = useState(false);
+  const [lookupSubIdInput, setLookupSubIdInput] = useState('');
 
   const [secondsLeft, setSecondsLeft] = useState<number>(0);
 
@@ -722,27 +723,55 @@ export function StudentEssayView({
   return (
     <div className="max-w-4xl mx-auto space-y-6">
       {/* Header Banner */}
-      <div className="bg-[var(--card-bg)] border border-[var(--card-border)] rounded-xl p-5 sm:p-6 flex flex-wrap items-center justify-between gap-4">
-        <div className="space-y-1">
-          <div className="text-xs font-semibold text-[var(--accent)] uppercase tracking-wide">
-            Bài thi Tự luận trực tuyến · {exam.subject || 'Toán học'}
+      <div className="bg-[var(--card-bg)] border border-[var(--card-border)] rounded-xl p-5 sm:p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1">
+            <div className="text-xs font-semibold text-[var(--accent)] uppercase tracking-wide">
+              Bài thi Tự luận trực tuyến · {exam.subject || 'Toán học'}
+            </div>
+            <h1 className="text-xl sm:text-2xl font-bold text-[var(--ink)]">{exam.title}</h1>
+            <p className="text-xs text-[var(--muted)]">
+              {[exam.school, exam.cls ? `Khối/Lớp ${exam.cls}` : '', `GV: ${exam.teacherName}`]
+                .filter(Boolean)
+                .join(' · ')}
+            </p>
           </div>
-          <h1 className="text-xl sm:text-2xl font-bold text-[var(--ink)]">{exam.title}</h1>
-          <p className="text-xs text-[var(--muted)]">
-            {[exam.school, exam.cls ? `Khối/Lớp ${exam.cls}` : '', `GV: ${exam.teacherName}`]
-              .filter(Boolean)
-              .join(' · ')}
-          </p>
+
+          {exam.durationMinutes > 0 && (
+            <div className="px-4 py-2.5 rounded-xl border border-[var(--card-border)] bg-black/[0.03] dark:bg-white/[0.04] text-right">
+              <div className="text-[11px] font-semibold text-[var(--muted)] flex items-center justify-end gap-1">
+                <Clock className="w-3.5 h-3.5" />
+                <span>Thời gian tham khảo</span>
+              </div>
+              <div className="text-2xl font-extrabold font-mono text-[var(--ink)] tabular-nums">
+                {timerParts.formatted}
+              </div>
+            </div>
+          )}
         </div>
 
-        {exam.durationMinutes > 0 && (
-          <div className="px-4 py-2.5 rounded-xl border border-[var(--card-border)] bg-black/[0.03] dark:bg-white/[0.04] text-right">
-            <div className="text-[11px] font-semibold text-[var(--muted)] flex items-center justify-end gap-1">
-              <Clock className="w-3.5 h-3.5" />
-              <span>Thời gian tham khảo</span>
-            </div>
-            <div className="text-2xl font-extrabold font-mono text-[var(--ink)] tabular-nums">
-              {timerParts.formatted}
+        {!previewSimulation && (
+          <div className="pt-3 border-t border-[var(--card-border)] flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs text-[var(--muted)]">
+              Đã nộp bài và muốn xem điểm giáo viên đã trả bài?
+            </span>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={lookupSubIdInput}
+                onChange={(e) => setLookupSubIdInput(e.target.value)}
+                placeholder="Nhập mã tra cứu bài nộp (sub_...)"
+                className="px-3 py-1.5 rounded-lg border border-[var(--card-border)] bg-[var(--card-bg)] font-mono text-xs text-[var(--ink)] w-52 sm:w-64"
+              />
+              <button
+                type="button"
+                disabled={checkingResult || !lookupSubIdInput.trim()}
+                onClick={() => void handleCheckReturnedResult(lookupSubIdInput.trim())}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#14503c]/40 text-xs font-bold text-[#14503c] dark:text-[#8fd3b6] hover:bg-[#14503c]/10 disabled:opacity-45 whitespace-nowrap cursor-pointer"
+              >
+                <FileCheck2 className="w-3.5 h-3.5" />
+                <span>{checkingResult ? 'Đang tra...' : 'Xem điểm trả bài'}</span>
+              </button>
             </div>
           </div>
         )}

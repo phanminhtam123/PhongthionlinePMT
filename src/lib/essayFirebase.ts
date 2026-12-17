@@ -25,6 +25,7 @@ import { generateEssayRsaKeyPair } from './essayCrypto';
 import {
   ESSAY_LIMITS,
   generateEssayCode,
+  getEffectiveEssayScore,
   normalizeEssayCode,
   normalizeEssayMaxPages,
   type EncryptedEssayImagePage,
@@ -36,6 +37,7 @@ import {
   type EssayManualGrading,
   type EssayOcrReport,
   type EssayPromptPage,
+  type EssayScoreNoticeRecord,
   type EssaySubmissionRecord,
 } from '../types/essay';
 import { normalizeExamMinutes, type ClassroomStudentSession } from '../types/exam';
@@ -360,6 +362,23 @@ export async function setEssayExamStatus(
   }
 }
 
+export async function setEssayExamArchived(
+  rawCode: string,
+  archived: boolean,
+): Promise<void> {
+  const code = normalizeEssayCode(rawCode);
+  if (!code) return;
+  try {
+    await updateDoc(doc(db, 'essayExams', code), {
+      archived: Boolean(archived),
+      archivedAtMs: archived ? Date.now() : 0,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `essayExams/${code}`);
+  }
+}
+
 export async function deleteEssayExam(rawCode: string): Promise<void> {
   const code = normalizeEssayCode(rawCode);
   if (!code) return;
@@ -378,10 +397,16 @@ export async function deleteEssayExam(rawCode: string): Promise<void> {
     }
 
     const subsSnap = await getDocs(query(collection(db, 'essayExams', code, 'submissions'), limit(500)));
-    for (let i = 0; i < subsSnap.docs.length; i += 400) {
+    for (let i = 0; i < subsSnap.docs.length; i += 200) {
       const batch = writeBatch(db);
-      for (const d of subsSnap.docs.slice(i, i + 400)) {
+      for (const d of subsSnap.docs.slice(i, i + 200)) {
         batch.delete(d.ref);
+        const subData = d.data() as { submitterUid?: string };
+        if (subData.submitterUid) {
+          batch.delete(
+            doc(db, 'studentEssayNotices', subData.submitterUid, 'notices', buildEssayNoticeId(code, d.id)),
+          );
+        }
       }
       await batch.commit();
     }
@@ -612,9 +637,58 @@ export async function saveEssayManualGrading(
   }
 }
 
+export function buildEssayNoticeId(rawCode: string, submissionId: string): string {
+  const code = normalizeEssayCode(rawCode);
+  const cleanId = String(submissionId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '');
+  return `${code}__${cleanId}`.slice(0, 128);
+}
+
+export async function upsertStudentEssayScoreNotice(
+  exam: EssayExamRecord,
+  submission: EssaySubmissionRecord,
+  info: {
+    totalScore: number;
+    maxScore: number;
+    teacherNote: string;
+    gradedAtMs: number;
+    returnedAtMs: number;
+  },
+): Promise<void> {
+  if (!submission.id || !submission.submitterUid) return;
+  const code = normalizeEssayCode(exam.code);
+  const noticeId = buildEssayNoticeId(code, submission.id);
+  const noticePath = `studentEssayNotices/${submission.submitterUid}/notices/${noticeId}`;
+  const payload = {
+    noticeId,
+    examCode: code,
+    submissionId: submission.id,
+    ownerId: exam.ownerId,
+    teacherName: clampText(exam.teacherName || 'Giáo viên', 200),
+    examTitle: clampText(exam.title || 'Bài thi Tự luận', 240) || 'Bài thi Tự luận',
+    subject: clampText(exam.subject || 'Toán học', 120),
+    submitterUid: submission.submitterUid,
+    classCode: String(submission.classCode || ''),
+    studentName: clampText(submission.studentName, 200) || 'Học sinh',
+    studentClass: clampText(submission.studentClass, 120) || '—',
+    totalScore: Math.max(0, Math.min(100, Math.round((Number(info.totalScore) || 0) * 100) / 100)),
+    maxScore: Math.max(1, Math.min(100, Math.round((Number(info.maxScore) || 10) * 100) / 100)),
+    teacherNote: String(info.teacherNote || '').slice(0, 4000),
+    gradedAtMs: Math.max(0, Math.round(Number(info.gradedAtMs) || Date.now())),
+    returnedAtMs: Math.max(0, Math.round(Number(info.returnedAtMs) || Date.now())),
+    seenByStudent: false,
+    updatedAt: serverTimestamp(),
+  };
+  try {
+    await setDoc(doc(db, 'studentEssayNotices', submission.submitterUid, 'notices', noticeId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, noticePath);
+  }
+}
+
 export async function clearEssayManualGrading(
   rawCode: string,
   submissionId: string,
+  submitterUid?: string,
 ): Promise<void> {
   const code = normalizeEssayCode(rawCode);
   if (!code || !submissionId) return;
@@ -622,12 +696,260 @@ export async function clearEssayManualGrading(
     await updateDoc(doc(db, 'essayExams', code, 'submissions', submissionId), {
       manualGrading: null,
     });
+    if (submitterUid) {
+      await deleteDoc(
+        doc(db, 'studentEssayNotices', submitterUid, 'notices', buildEssayNoticeId(code, submissionId)),
+      ).catch(() => {});
+    }
   } catch (err) {
     handleFirestoreError(
       err,
       OperationType.UPDATE,
       `essayExams/${code}/submissions/${submissionId}`,
     );
+  }
+}
+
+export async function setEssaySubmissionArchived(
+  rawCode: string,
+  submissionId: string,
+  archived: boolean,
+): Promise<void> {
+  const code = normalizeEssayCode(rawCode);
+  if (!code || !submissionId) return;
+  try {
+    await updateDoc(doc(db, 'essayExams', code, 'submissions', submissionId), {
+      archived: Boolean(archived),
+      archivedAtMs: archived ? Date.now() : 0,
+    });
+  } catch (err) {
+    handleFirestoreError(
+      err,
+      OperationType.UPDATE,
+      `essayExams/${code}/submissions/${submissionId}`,
+    );
+  }
+}
+
+export async function batchSetEssaySubmissionsArchived(
+  rawCode: string,
+  submissionIds: string[],
+  archived: boolean,
+): Promise<void> {
+  const code = normalizeEssayCode(rawCode);
+  if (!code || submissionIds.length === 0) return;
+  const nowMs = archived ? Date.now() : 0;
+  try {
+    for (let i = 0; i < submissionIds.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const id of submissionIds.slice(i, i + 400)) {
+        batch.update(doc(db, 'essayExams', code, 'submissions', id), {
+          archived: Boolean(archived),
+          archivedAtMs: nowMs,
+        });
+      }
+      await batch.commit();
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `essayExams/${code}/submissions`);
+  }
+}
+
+export async function quickSaveEssayScore(
+  exam: EssayExamRecord,
+  submission: EssaySubmissionRecord,
+  input: {
+    totalScore: number;
+    maxScore?: number;
+    teacherNote: string;
+    returnToStudent?: boolean;
+  },
+): Promise<EssaySubmissionRecord> {
+  if (!submission.id) {
+    throw new Error('Thiếu mã bài nộp.');
+  }
+  const nowMs = Date.now();
+  const prevMg = submission.manualGrading;
+  const shouldReturn =
+    input.returnToStudent !== undefined
+      ? Boolean(input.returnToStudent)
+      : Boolean(prevMg?.returnedToStudent);
+  const returnedAtMs = shouldReturn ? prevMg?.returnedAtMs || nowMs : prevMg?.returnedAtMs;
+
+  const savedManual = await saveEssayManualGrading(exam.code, submission.id, {
+    stamps: prevMg?.stamps || [],
+    totalScore: input.totalScore,
+    maxScore: input.maxScore ?? prevMg?.maxScore ?? 10,
+    teacherNote: input.teacherNote,
+    ...(prevMg?.pageRotations ? { pageRotations: prevMg.pageRotations } : {}),
+    gradedAtMs: nowMs,
+    returnedToStudent: shouldReturn,
+    ...(returnedAtMs ? { returnedAtMs } : {}),
+  });
+
+  if (shouldReturn) {
+    await upsertStudentEssayScoreNotice(exam, submission, {
+      totalScore: savedManual.totalScore,
+      maxScore: savedManual.maxScore,
+      teacherNote: savedManual.teacherNote,
+      gradedAtMs: savedManual.gradedAtMs,
+      returnedAtMs: savedManual.returnedAtMs || nowMs,
+    });
+  } else if (prevMg?.returnedToStudent && submission.submitterUid) {
+    await deleteDoc(
+      doc(
+        db,
+        'studentEssayNotices',
+        submission.submitterUid,
+        'notices',
+        buildEssayNoticeId(exam.code, submission.id),
+      ),
+    ).catch(() => {});
+  }
+
+  return {
+    ...submission,
+    manualGrading: savedManual,
+  };
+}
+
+export async function returnAndNotifyEssaySubmission(
+  exam: EssayExamRecord,
+  submission: EssaySubmissionRecord,
+): Promise<EssaySubmissionRecord> {
+  const effectiveScore = getEffectiveEssayScore(submission) ?? 0;
+  const maxScore = submission.manualGrading?.maxScore || 10;
+  const teacherNote =
+    submission.manualGrading?.teacherNote ||
+    submission.ocrReport?.teacherNote ||
+    submission.ocrReport?.matchedSummary ||
+    '';
+
+  return quickSaveEssayScore(exam, submission, {
+    totalScore: effectiveScore,
+    maxScore,
+    teacherNote,
+    returnToStudent: true,
+  });
+}
+
+export async function batchReturnAndNotifyEssaySubmissions(
+  exam: EssayExamRecord,
+  submissions: EssaySubmissionRecord[],
+): Promise<EssaySubmissionRecord[]> {
+  const code = normalizeEssayCode(exam.code);
+  const valid = submissions.filter((s) => Boolean(s.id));
+  if (!code || valid.length === 0) return [];
+  const nowMs = Date.now();
+  const updatedList: EssaySubmissionRecord[] = [];
+
+  try {
+    for (let i = 0; i < valid.length; i += 200) {
+      const slice = valid.slice(i, i + 200);
+      const batch = writeBatch(db);
+      for (const sub of slice) {
+        const subId = sub.id!;
+        const prevMg = sub.manualGrading;
+        const effective = getEffectiveEssayScore(sub) ?? 0;
+        const maxScore = Math.max(1, Math.min(100, Math.round((prevMg?.maxScore || 10) * 100) / 100));
+        const totalScore = Math.max(0, Math.min(100, Math.round(effective * 100) / 100));
+        const teacherNote = String(
+          prevMg?.teacherNote || sub.ocrReport?.teacherNote || sub.ocrReport?.matchedSummary || '',
+        ).slice(0, 4000);
+        const gradedAtMs = prevMg?.gradedAtMs || sub.ocrReport?.gradedAtMs || nowMs;
+        const returnedAtMs = prevMg?.returnedAtMs || nowMs;
+
+        const nextManual: EssayManualGrading = {
+          stamps: prevMg?.stamps || [],
+          totalScore,
+          maxScore,
+          teacherNote,
+          ...(prevMg?.pageRotations ? { pageRotations: prevMg.pageRotations } : {}),
+          gradedAtMs,
+          returnedToStudent: true,
+          returnedAtMs,
+        };
+
+        batch.update(doc(db, 'essayExams', code, 'submissions', subId), {
+          manualGrading: nextManual,
+        });
+
+        if (sub.submitterUid) {
+          const noticeId = buildEssayNoticeId(code, subId);
+          batch.set(doc(db, 'studentEssayNotices', sub.submitterUid, 'notices', noticeId), {
+            noticeId,
+            examCode: code,
+            submissionId: subId,
+            ownerId: exam.ownerId,
+            teacherName: clampText(exam.teacherName || 'Giáo viên', 200),
+            examTitle: clampText(exam.title || 'Bài thi Tự luận', 240) || 'Bài thi Tự luận',
+            subject: clampText(exam.subject || 'Toán học', 120),
+            submitterUid: sub.submitterUid,
+            classCode: String(sub.classCode || ''),
+            studentName: clampText(sub.studentName, 200) || 'Học sinh',
+            studentClass: clampText(sub.studentClass, 120) || '—',
+            totalScore,
+            maxScore,
+            teacherNote,
+            gradedAtMs,
+            returnedAtMs,
+            seenByStudent: false,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        updatedList.push({
+          ...sub,
+          manualGrading: nextManual,
+        });
+      }
+      await batch.commit();
+    }
+    return updatedList;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `essayExams/${code}/submissions`);
+  }
+}
+
+export async function listStudentEssayScoreNotices(
+  submitterUid: string,
+  classCode?: string,
+): Promise<EssayScoreNoticeRecord[]> {
+  if (!submitterUid) return [];
+  const path = `studentEssayNotices/${submitterUid}/notices`;
+  const colRef = collection(db, 'studentEssayNotices', submitterUid, 'notices');
+  const cleanClass = classCode ? normalizeClassCode(classCode) : '';
+  try {
+    const q = cleanClass
+      ? query(
+          colRef,
+          where('submitterUid', '==', submitterUid),
+          where('classCode', '==', cleanClass),
+          limit(50),
+        )
+      : query(colRef, limit(50));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => d.data() as EssayScoreNoticeRecord)
+      .sort((a, b) => (b.returnedAtMs || 0) - (a.returnedAtMs || 0));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function markEssayScoreNoticeSeen(
+  submitterUid: string,
+  noticeId: string,
+): Promise<void> {
+  if (!submitterUid || !noticeId) return;
+  const path = `studentEssayNotices/${submitterUid}/notices/${noticeId}`;
+  try {
+    await updateDoc(doc(db, 'studentEssayNotices', submitterUid, 'notices', noticeId), {
+      seenByStudent: true,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
 
@@ -657,11 +979,17 @@ export async function fetchEssaySubmissionById(
 export async function deleteEssaySubmission(
   rawCode: string,
   submissionId: string,
+  submitterUid?: string,
 ): Promise<void> {
   const code = normalizeEssayCode(rawCode);
   if (!code || !submissionId) return;
   try {
     await deleteDoc(doc(db, 'essayExams', code, 'submissions', submissionId));
+    if (submitterUid) {
+      await deleteDoc(
+        doc(db, 'studentEssayNotices', submitterUid, 'notices', buildEssayNoticeId(code, submissionId)),
+      ).catch(() => {});
+    }
   } catch (err) {
     handleFirestoreError(
       err,
@@ -678,16 +1006,22 @@ export async function deleteAllEssaySubmissions(rawCode: string): Promise<number
   try {
     while (true) {
       const snap = await getDocs(
-        query(collection(db, 'essayExams', code, 'submissions'), limit(400)),
+        query(collection(db, 'essayExams', code, 'submissions'), limit(200)),
       );
       if (snap.empty) break;
       const batch = writeBatch(db);
       for (const d of snap.docs) {
         batch.delete(d.ref);
+        const subData = d.data() as { submitterUid?: string };
+        if (subData.submitterUid) {
+          batch.delete(
+            doc(db, 'studentEssayNotices', subData.submitterUid, 'notices', buildEssayNoticeId(code, d.id)),
+          );
+        }
       }
       await batch.commit();
       deleted += snap.size;
-      if (snap.size < 400) break;
+      if (snap.size < 200) break;
     }
     return deleted;
   } catch (err) {

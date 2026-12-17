@@ -83,6 +83,7 @@ interface EssayExamsTabProps {
   user: User;
   defaultSchool?: string;
   onOpenStudentEssayInApp: (url: string) => void;
+  onOpenGradingHub?: (examCode: string) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -119,6 +120,7 @@ export function EssayExamsTab({
   user,
   defaultSchool = '',
   onOpenStudentEssayInApp,
+  onOpenGradingHub,
   onNotify,
 }: EssayExamsTabProps) {
   const [exams, setExams] = useState<EssayExamRecord[]>([]);
@@ -2142,19 +2144,31 @@ export function EssayExamsTab({
 
       {/* Section 2: Assigned Essay Exams List */}
       <section className="bg-[var(--card-bg)] border border-[var(--card-border)] rounded-xl p-5 sm:p-6 space-y-4">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-base font-bold text-[var(--ink)]">
             Danh sách bài Thi Tự Luận đã giao ({exams.length})
           </h3>
-          <button
-            type="button"
-            onClick={loadExamsAndClasses}
-            disabled={loadingExams}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--card-border)] text-xs font-semibold text-[var(--ink)] hover:bg-black/5 cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loadingExams ? 'animate-spin' : ''}`} />
-            <span>Tải lại</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {onOpenGradingHub && (
+              <button
+                type="button"
+                onClick={() => onOpenGradingHub(exams[0]?.code || '')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#c81e1e] hover:bg-[#a61717] text-white text-xs font-bold whitespace-nowrap cursor-pointer"
+              >
+                <PenLine className="w-3.5 h-3.5" />
+                <span>Mở mục Chấm tự luận</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={loadExamsAndClasses}
+              disabled={loadingExams}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--card-border)] text-xs font-semibold text-[var(--ink)] hover:bg-black/5 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingExams ? 'animate-spin' : ''}`} />
+              <span>Tải lại</span>
+            </button>
+          </div>
         </div>
 
         {loadingExams ? (
@@ -2194,6 +2208,16 @@ export function EssayExamsTab({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  {onOpenGradingHub && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenGradingHub(ex.code)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#c81e1e] hover:bg-[#a61717] text-white text-xs font-bold cursor-pointer"
+                    >
+                      <PenLine className="w-3.5 h-3.5" />
+                      <span>Chấm bài &amp; Trả bài</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => openSubmissionsWorkspace(ex)}

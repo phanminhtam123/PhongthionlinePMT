@@ -1225,6 +1225,13 @@
           "type": "string",
           "enum": ["open", "locked"]
         },
+        "archived": {
+          "type": "boolean"
+        },
+        "archivedAtMs": {
+          "type": "integer",
+          "minimum": 0
+        },
         "publicKeySpkiB64": {
           "type": "string",
           "minLength": 64,
@@ -1363,6 +1370,13 @@
           "type": "object",
           "description": "Interactive on-paper teacher score stamps, component breakdown, total score, teacher comments, and return-to-student state."
         },
+        "archived": {
+          "type": "boolean"
+        },
+        "archivedAtMs": {
+          "type": "integer",
+          "minimum": 0
+        },
         "submittedAtMs": {
           "type": "integer",
           "minimum": 0
@@ -1428,6 +1442,51 @@
         "chunkIndex",
         "totalChunks",
         "dataBase64",
+        "updatedAt"
+      ]
+    },
+    "EssayScoreNotice": {
+      "title": "EssayScoreNotice",
+      "description": "Student-scoped score notification created when a teacher returns a graded essay submission.",
+      "type": "object",
+      "properties": {
+        "noticeId": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "examCode": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "submissionId": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "teacherName": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "examTitle": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "subject": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "submitterUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "classCode": { "type": "string", "minLength": 0, "maxLength": 6 },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "studentClass": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "totalScore": { "type": "number", "minimum": 0, "maximum": 100 },
+        "maxScore": { "type": "number", "minimum": 1, "maxLength": 100 },
+        "teacherNote": { "type": "string", "minLength": 0, "maxLength": 4000 },
+        "gradedAtMs": { "type": "integer", "minimum": 0 },
+        "returnedAtMs": { "type": "integer", "minimum": 0 },
+        "seenByStudent": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "noticeId",
+        "examCode",
+        "submissionId",
+        "ownerId",
+        "teacherName",
+        "examTitle",
+        "subject",
+        "submitterUid",
+        "classCode",
+        "studentName",
+        "studentClass",
+        "totalScore",
+        "maxScore",
+        "teacherNote",
+        "gradedAtMs",
+        "returnedAtMs",
+        "seenByStudent",
         "updatedAt"
       ]
     }
@@ -1504,6 +1563,10 @@
     "/essayExams/{examCode}/submissions/{submissionId}": {
       "schema": { "$ref": "#/entities/EssaySubmission" },
       "description": "Encrypted student photo essay submissions and teacher OCR grading reports."
+    },
+    "/studentEssayNotices/{submitterUid}/notices/{noticeId}": {
+      "schema": { "$ref": "#/entities/EssayScoreNotice" },
+      "description": "Returned essay score notifications scoped strictly to each student account (Google UID or Classroom scrypt authKey)."
     }
   }
 }

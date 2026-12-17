@@ -597,7 +597,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'code', 'ownerId', 'teacherName', 'title', 'school', 'cls', 'subject',
           'durationMinutes', 'maxPages', 'classCodes', 'promptFileName', 'promptText',
-          'promptPages', 'promptPdfBytes', 'promptPdfChunkCount', 'hasAnswerKey', 'status', 'publicKeySpkiB64', 'createdAt', 'updatedAt'
+          'promptPages', 'promptPdfBytes', 'promptPdfChunkCount', 'hasAnswerKey', 'status',
+          'archived', 'archivedAtMs', 'publicKeySpkiB64', 'createdAt', 'updatedAt'
         ])
         && isValidExamCode(data.code)
         && isValidId(data.ownerId)
@@ -619,6 +620,8 @@ service cloud.firestore {
         && (!('promptPdfChunkCount' in data) || (data.promptPdfChunkCount is number && data.promptPdfChunkCount >= 0 && data.promptPdfChunkCount <= 24))
         && data.hasAnswerKey is bool
         && data.status is string && data.status in ['open', 'locked']
+        && (!('archived' in data) || data.archived is bool)
+        && (!('archivedAtMs' in data) || (data.archivedAtMs is number && data.archivedAtMs >= 0))
         && data.publicKeySpkiB64 is string && data.publicKeySpkiB64.size() >= 64 && data.publicKeySpkiB64.size() <= 4096
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -713,7 +716,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'examCode', 'submitterUid', 'studentName', 'studentClass', 'classCode',
-          'wrappedAesKeyB64', 'encryptionAlgo', 'pages', 'ocrReport', 'manualGrading', 'submittedAtMs', 'submittedAt'
+          'wrappedAesKeyB64', 'encryptionAlgo', 'pages', 'ocrReport', 'manualGrading',
+          'archived', 'archivedAtMs', 'submittedAtMs', 'submittedAt'
         ])
         && isValidExamCode(data.examCode)
         && isValidId(data.submitterUid)
@@ -726,8 +730,43 @@ service cloud.firestore {
         && data.pages[0] is map
         && (!('ocrReport' in data) || isValidEssayOcrReport(data.ocrReport))
         && (!('manualGrading' in data) || isValidEssayManualGrading(data.manualGrading))
+        && (!('archived' in data) || data.archived is bool)
+        && (!('archivedAtMs' in data) || (data.archivedAtMs is number && data.archivedAtMs >= 0))
         && data.submittedAtMs is number && data.submittedAtMs >= 0
         && data.submittedAt is timestamp;
+    }
+
+    function isValidEssayScoreNotice(data) {
+      return data.keys().hasAll([
+          'noticeId', 'examCode', 'submissionId', 'ownerId', 'teacherName',
+          'examTitle', 'subject', 'submitterUid', 'classCode',
+          'studentName', 'studentClass', 'totalScore', 'maxScore',
+          'teacherNote', 'gradedAtMs', 'returnedAtMs', 'seenByStudent', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'noticeId', 'examCode', 'submissionId', 'ownerId', 'teacherName',
+          'examTitle', 'subject', 'submitterUid', 'classCode',
+          'studentName', 'studentClass', 'totalScore', 'maxScore',
+          'teacherNote', 'gradedAtMs', 'returnedAtMs', 'seenByStudent', 'updatedAt'
+        ])
+        && isValidId(data.noticeId)
+        && isValidExamCode(data.examCode)
+        && isValidId(data.submissionId)
+        && isValidId(data.ownerId)
+        && data.teacherName is string && data.teacherName.size() <= 200
+        && data.examTitle is string && data.examTitle.size() >= 1 && data.examTitle.size() <= 240
+        && data.subject is string && data.subject.size() <= 120
+        && isValidId(data.submitterUid)
+        && data.classCode is string && (data.classCode == '' || isValidClassCode(data.classCode))
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 200
+        && data.studentClass is string && data.studentClass.size() >= 1 && data.studentClass.size() <= 120
+        && data.totalScore is number && data.totalScore >= 0 && data.totalScore <= 100
+        && data.maxScore is number && data.maxScore >= 1 && data.maxScore <= 100
+        && data.teacherNote is string && data.teacherNote.size() <= 4000
+        && data.gradedAtMs is number && data.gradedAtMs >= 0
+        && data.returnedAtMs is number && data.returnedAtMs >= 0
+        && data.seenByStudent is bool
+        && data.updatedAt is timestamp;
     }
 
     // --- Collection: /users/{uid} (User Profiles & Role Assignments) ---
@@ -1569,7 +1608,8 @@ service cloud.firestore {
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'teacherName', 'title', 'school', 'cls', 'subject',
           'durationMinutes', 'maxPages', 'classCodes', 'promptFileName', 'promptText',
-          'promptPages', 'promptPdfBytes', 'promptPdfChunkCount', 'hasAnswerKey', 'status', 'publicKeySpkiB64', 'updatedAt'
+          'promptPages', 'promptPdfBytes', 'promptPdfChunkCount', 'hasAnswerKey', 'status',
+          'archived', 'archivedAtMs', 'publicKeySpkiB64', 'updatedAt'
         ])
         && isApprovedTeacher();
 
@@ -1655,6 +1695,7 @@ service cloud.firestore {
           && incoming().submittedAt == request.time
           && (!('ocrReport' in incoming()) || incoming().ocrReport == null)
           && (!('manualGrading' in incoming()) || incoming().manualGrading == null)
+          && (!('archived' in incoming()) || incoming().archived == false)
           && exists(/databases/$(database)/documents/essayExams/$(examCode))
           && get(/databases/$(database)/documents/essayExams/$(examCode)).data.status == 'open'
           && incoming().pages.size() <= get(/databases/$(database)/documents/essayExams/$(examCode)).data.maxPages
@@ -1705,7 +1746,9 @@ service cloud.firestore {
           && incoming().pages == existing().pages
           && incoming().submittedAtMs == existing().submittedAtMs
           && incoming().submittedAt == existing().submittedAt
-          && incoming().diff(existing()).affectedKeys().hasOnly(['ocrReport', 'manualGrading']);
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'ocrReport', 'manualGrading', 'archived', 'archivedAtMs'
+          ]);
 
         allow delete: if isVerifiedUser()
           && isValidExamCode(examCode)
@@ -1745,6 +1788,91 @@ service cloud.firestore {
       allow delete: if isVerifiedUser()
         && isValidExamCode(examCode)
         && isApprovedTeacher()
+        && (resource == null || existing().ownerId == request.auth.uid);
+    }
+
+    // --- Collection: /studentEssayNotices/{submitterUid}/notices/{noticeId} (Báo điểm Tự luận cho HS) ---
+    match /studentEssayNotices/{submitterUid}/notices/{noticeId} {
+      allow get: if isValidId(submitterUid)
+        && isValidId(noticeId)
+        && (
+          (resource == null && isApprovedTeacher())
+          || (
+            resource != null
+            && (
+              (isApprovedTeacher() && existing().ownerId == request.auth.uid)
+              || (isSignedIn() && request.auth.uid == submitterUid)
+              || (
+                isValidHex64(submitterUid)
+                && existing().submitterUid == submitterUid
+                && existing().classCode is string
+                && isValidClassCode(existing().classCode)
+                && exists(/databases/$(database)/documents/classrooms/$(existing().classCode)/members/$(submitterUid))
+              )
+            )
+          )
+        );
+
+      allow list: if isValidId(submitterUid)
+        && (
+          (isApprovedTeacher() && existing().ownerId == request.auth.uid)
+          || (isSignedIn() && request.auth.uid == submitterUid)
+          || (
+            isValidHex64(submitterUid)
+            && existing().submitterUid == submitterUid
+            && existing().classCode is string
+            && isValidClassCode(existing().classCode)
+            && exists(/databases/$(database)/documents/classrooms/$(existing().classCode)/members/$(submitterUid))
+          )
+        );
+
+      allow create: if isVerifiedUser()
+        && isApprovedTeacher()
+        && isValidId(submitterUid)
+        && isValidId(noticeId)
+        && isValidEssayScoreNotice(incoming())
+        && incoming().noticeId == noticeId
+        && incoming().submitterUid == submitterUid
+        && incoming().ownerId == request.auth.uid
+        && isEssayExamOwner(incoming().examCode)
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(submitterUid)
+        && isValidId(noticeId)
+        && (
+          (
+            isVerifiedUser()
+            && isApprovedTeacher()
+            && existing().ownerId == request.auth.uid
+            && isEssayExamOwner(existing().examCode)
+            && isValidEssayScoreNotice(incoming())
+            && incoming().noticeId == existing().noticeId
+            && incoming().examCode == existing().examCode
+            && incoming().submissionId == existing().submissionId
+            && incoming().submitterUid == existing().submitterUid
+            && incoming().ownerId == existing().ownerId
+            && incoming().updatedAt == request.time
+          )
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['seenByStudent', 'updatedAt'])
+            && incoming().seenByStudent is bool
+            && incoming().updatedAt == request.time
+            && (
+              (isSignedIn() && request.auth.uid == submitterUid)
+              || (
+                isValidHex64(submitterUid)
+                && existing().classCode is string
+                && isValidClassCode(existing().classCode)
+                && exists(/databases/$(database)/documents/classrooms/$(existing().classCode)/members/$(submitterUid))
+              )
+            )
+          )
+        );
+
+      allow delete: if isVerifiedUser()
+        && isApprovedTeacher()
+        && isValidId(submitterUid)
+        && isValidId(noticeId)
         && (resource == null || existing().ownerId == request.auth.uid);
     }
   }
