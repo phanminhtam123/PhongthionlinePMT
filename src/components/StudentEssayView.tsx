@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { User } from 'firebase/auth';
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   Camera,
   CheckCircle2,
   Clock,
+  Copy,
   Download,
   FileCheck2,
   FileText,
@@ -40,10 +42,10 @@ import {
   submitEssayExamPhotos,
 } from '../lib/essayFirebase';
 import { formatVnScore, summarizeComponentScores } from '../lib/essayPaperExport';
-import { formatFirestoreErrorForUser } from '../lib/firebase';
+import { detectInAppBrowserName, formatFirestoreErrorForUser } from '../lib/firebase';
 import { splitClockParts } from './ExamCountdownTimer';
 import { MathContent } from './MathContent';
-import { PdfCanvasViewer } from './PdfCanvasViewer';
+import { PdfCanvasViewer, triggerSmartPdfDownload } from './PdfCanvasViewer';
 
 interface StudentEssayViewProps {
   examCode: string;
@@ -719,9 +721,38 @@ export function StudentEssayView({
     user?.uid !== exam.ownerId;
 
   const timerParts = splitClockParts(secondsLeft);
+  const inAppBrowserName = detectInAppBrowserName();
+
+  const handleCopyExamUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      onNotify('Đã sao chép link bài thi! Hãy dán vào Chrome hoặc Safari để mở.');
+    } catch {
+      onNotify('Hãy bấm nút ⋮ hoặc ••• ở góc trên → chọn "Mở bằng trình duyệt".');
+    }
+  };
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
+      {inAppBrowserName && (
+        <div className="bg-[#fffbeb] dark:bg-[#2a220e] border border-[#f59e0b]/40 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-2.5 text-xs text-[#92400e] dark:text-[#fde68a]">
+          <div className="flex items-start gap-2 min-w-0 flex-1">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#d97706]" />
+            <span>
+              Em đang mở trong trình duyệt <strong>{inAppBrowserName}</strong>. Nếu tải PDF chưa được, hãy bấm nút <strong>⋮</strong> / <strong>•••</strong> ở góc trên và chọn <strong>Mở bằng trình duyệt (Chrome / Safari)</strong>.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleCopyExamUrl()}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#d97706] text-white font-bold text-[11px] hover:brightness-95 shrink-0 cursor-pointer"
+          >
+            <Copy className="w-3.5 h-3.5" />
+            <span>Sao chép link</span>
+          </button>
+        </div>
+      )}
+
       {/* Header Banner */}
       <div className="bg-[var(--card-bg)] border border-[var(--card-border)] rounded-xl p-5 sm:p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
@@ -795,14 +826,20 @@ export function StudentEssayView({
                 <Maximize2 className="w-3.5 h-3.5" />
                 <span>Xem toàn màn hình</span>
               </button>
-              <a
-                href={promptPdfUrl}
-                download={exam.promptFileName || `${exam.code}.pdf`}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent)] hover:brightness-95 text-white text-xs font-bold"
+              <button
+                type="button"
+                onClick={() =>
+                  void triggerSmartPdfDownload({
+                    srcUrl: promptPdfUrl,
+                    fileName: exam.promptFileName || `${exam.code}.pdf`,
+                    onNotify,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent)] hover:brightness-95 text-white text-xs font-bold cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Tải đề PDF gốc</span>
-              </a>
+              </button>
             </div>
           )}
         </div>
@@ -825,6 +862,7 @@ export function StudentEssayView({
                 srcUrl={promptPdfUrl}
                 fileName={exam.promptFileName || `${exam.code}.pdf`}
                 title={exam.promptFileName || exam.title}
+                onNotify={onNotify}
                 className="w-full h-[70vh] min-h-[520px] rounded-lg border border-[var(--card-border)]"
               />
             ) : null}
@@ -1101,14 +1139,20 @@ export function StudentEssayView({
               {exam.promptFileName || exam.title}
             </div>
             <div className="flex items-center gap-2">
-              <a
-                href={promptPdfUrl}
-                download={exam.promptFileName || `${exam.code}.pdf`}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent)] text-white text-xs font-bold"
+              <button
+                type="button"
+                onClick={() =>
+                  void triggerSmartPdfDownload({
+                    srcUrl: promptPdfUrl,
+                    fileName: exam.promptFileName || `${exam.code}.pdf`,
+                    onNotify,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent)] text-white text-xs font-bold cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Tải PDF</span>
-              </a>
+              </button>
               <button
                 type="button"
                 onClick={() => setFullscreenPdf(false)}
@@ -1124,6 +1168,7 @@ export function StudentEssayView({
             srcUrl={promptPdfUrl}
             fileName={exam.promptFileName || `${exam.code}.pdf`}
             title={exam.promptFileName || 'Đề bài PDF toàn màn hình'}
+            onNotify={onNotify}
             className="flex-1 min-h-0 w-full rounded-xl"
           />
         </div>

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react
 import type {
   PDFDocumentLoadingTask,
   PDFDocumentProxy,
+  PDFPageProxy,
 } from 'pdfjs-dist/types/src/display/api';
 import {
   AlertCircle,
@@ -13,23 +14,237 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { isInAppBrowser } from '../lib/firebase';
 
-type PdfJsModule = typeof import('pdfjs-dist');
-let pdfJsPromise: Promise<PdfJsModule> | null = null;
+type PdfJsModule = typeof import('pdfjs-dist/legacy/build/pdf.mjs');
 
-async function getPdfJs(): Promise<PdfJsModule> {
+interface LegacyWindowPdfJs {
+  version?: string;
+  GlobalWorkerOptions?: { workerSrc: string };
+  getDocument: (src: { data: Uint8Array | ArrayBuffer }) => PDFDocumentLoadingTask;
+}
+
+function ensureCollectionPolyfills(): void {
+  if (typeof Map !== 'undefined') {
+    const mapProto = Map.prototype as unknown as Record<string, unknown>;
+    if (typeof mapProto.getOrInsert !== 'function') {
+      Object.defineProperty(Map.prototype, 'getOrInsert', {
+        configurable: true,
+        writable: true,
+        value: function <K, V>(this: Map<K, V>, key: K, defaultValue: V): V {
+          if (this.has(key)) return this.get(key) as V;
+          this.set(key, defaultValue);
+          return defaultValue;
+        },
+      });
+    }
+    if (typeof mapProto.getOrInsertComputed !== 'function') {
+      Object.defineProperty(Map.prototype, 'getOrInsertComputed', {
+        configurable: true,
+        writable: true,
+        value: function <K, V>(this: Map<K, V>, key: K, callbackFn: (key: K) => V): V {
+          if (this.has(key)) return this.get(key) as V;
+          const val = callbackFn(key);
+          this.set(key, val);
+          return val;
+        },
+      });
+    }
+  }
+  if (typeof WeakMap !== 'undefined') {
+    const weakMapProto = WeakMap.prototype as unknown as Record<string, unknown>;
+    if (typeof weakMapProto.getOrInsert !== 'function') {
+      Object.defineProperty(WeakMap.prototype, 'getOrInsert', {
+        configurable: true,
+        writable: true,
+        value: function <K extends object, V>(this: WeakMap<K, V>, key: K, defaultValue: V): V {
+          if (this.has(key)) return this.get(key) as V;
+          this.set(key, defaultValue);
+          return defaultValue;
+        },
+      });
+    }
+    if (typeof weakMapProto.getOrInsertComputed !== 'function') {
+      Object.defineProperty(WeakMap.prototype, 'getOrInsertComputed', {
+        configurable: true,
+        writable: true,
+        value: function <K extends object, V>(this: WeakMap<K, V>, key: K, callbackFn: (key: K) => V): V {
+          if (this.has(key)) return this.get(key) as V;
+          const val = callbackFn(key);
+          this.set(key, val);
+          return val;
+        },
+      });
+    }
+  }
+}
+
+let pdfJsPromise: Promise<PdfJsModule | LegacyWindowPdfJs> | null = null;
+
+async function waitForWindowPdfJs(timeoutMs = 3000): Promise<LegacyWindowPdfJs | null> {
+  if (typeof window === 'undefined') return null;
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const lib = (window as unknown as { pdfjsLib?: LegacyWindowPdfJs }).pdfjsLib;
+    if (lib && typeof lib.getDocument === 'function') {
+      if (lib.GlobalWorkerOptions && !lib.GlobalWorkerOptions.workerSrc) {
+        lib.GlobalWorkerOptions.workerSrc =
+          'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+      }
+      return lib;
+    }
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  return null;
+}
+
+async function getPdfJs(preferWindowLegacy = false): Promise<PdfJsModule | LegacyWindowPdfJs> {
+  ensureCollectionPolyfills();
+  if (preferWindowLegacy) {
+    const winLib = await waitForWindowPdfJs(3500);
+    if (winLib) return winLib;
+  }
   if (!pdfJsPromise) {
     pdfJsPromise = Promise.all([
-      import('pdfjs-dist'),
-      import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
-    ]).then(([pdfjsLib, workerMod]) => {
-      if (typeof window !== 'undefined' && pdfjsLib.GlobalWorkerOptions) {
-        pdfjsLib.GlobalWorkerOptions.workerSrc = workerMod.default;
-      }
-      return pdfjsLib;
-    });
+      import('pdfjs-dist/legacy/build/pdf.mjs'),
+      import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'),
+    ])
+      .then(([pdfjsLib, workerMod]) => {
+        if (typeof window !== 'undefined' && pdfjsLib.GlobalWorkerOptions) {
+          pdfjsLib.GlobalWorkerOptions.workerSrc = workerMod.default;
+        }
+        return pdfjsLib;
+      })
+      .catch(async (err) => {
+        const winLib = await waitForWindowPdfJs(3000);
+        if (winLib) return winLib;
+        throw err;
+      });
   }
   return pdfJsPromise;
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return window.btoa(binary);
+}
+
+let serverPdfEndpointAvailable: boolean | null = null;
+
+async function checkServerPdfDownloadEndpoint(): Promise<boolean> {
+  if (serverPdfEndpointAvailable !== null) return serverPdfEndpointAvailable;
+  try {
+    const res = await fetch('/api/download-pdf', { method: 'HEAD' });
+    serverPdfEndpointAvailable = res.ok;
+  } catch {
+    serverPdfEndpointAvailable = false;
+  }
+  return serverPdfEndpointAvailable;
+}
+
+function isMobileOrTouchDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /Android|iPhone|iPad|iPod|Mobile|Zalo|FBAN|FBAV|Messenger/i.test(navigator.userAgent || '');
+}
+
+export async function triggerSmartPdfDownload(options: {
+  srcUrl: string;
+  fileName?: string;
+  rawBytes?: Uint8Array | null;
+  onNotify?: (msg: string) => void;
+}): Promise<void> {
+  const safeName = (options.fileName || 'de-thi.pdf').trim() || 'de-thi.pdf';
+  const finalName = safeName.toLowerCase().endsWith('.pdf') ? safeName : `${safeName}.pdf`;
+
+  let bytes = options.rawBytes || null;
+  if (!bytes && options.srcUrl) {
+    try {
+      const res = await fetch(options.srcUrl);
+      if (res.ok) {
+        bytes = new Uint8Array(await res.arrayBuffer());
+      }
+    } catch {
+      bytes = null;
+    }
+  }
+
+  const inApp = isInAppBrowser();
+  const isMobile = isMobileOrTouchDevice();
+
+  // Inside Zalo/Facebook/Messenger Android WebViews or mobile WebViews, <a href="blob:..."> fails with "Không tìm thấy ứng dụng".
+  // Prefer a real HTTPS Content-Disposition attachment download via /api/download-pdf when available.
+  if ((inApp || /Android/i.test(navigator.userAgent || '')) && bytes && bytes.length > 0) {
+    const hasEndpoint = await checkServerPdfDownloadEndpoint();
+    if (hasEndpoint) {
+      try {
+        const b64 = uint8ToBase64(bytes);
+        const form = document.createElement('form');
+        form.method = 'POST';
+        form.action = '/api/download-pdf';
+        form.style.display = 'none';
+
+        const fnInput = document.createElement('input');
+        fnInput.type = 'hidden';
+        fnInput.name = 'filename';
+        fnInput.value = finalName;
+        form.appendChild(fnInput);
+
+        const dataInput = document.createElement('input');
+        dataInput.type = 'hidden';
+        dataInput.name = 'dataBase64';
+        dataInput.value = b64;
+        form.appendChild(dataInput);
+
+        document.body.appendChild(form);
+        form.submit();
+        window.setTimeout(() => {
+          form.remove();
+        }, 1000);
+        options.onNotify?.('Đang tải tệp PDF...');
+        return;
+      } catch {
+        // fall through to Web Share / anchor download
+      }
+    }
+  }
+
+  // On iOS / mobile browsers that support File Web Share, present native Save/Open sheet
+  if (isMobile && bytes && bytes.length > 0 && typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    try {
+      const file = new File([new Uint8Array(bytes)], finalName, { type: 'application/pdf' });
+      if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+        await navigator.share({
+          files: [file],
+          title: finalName,
+        });
+        return;
+      }
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') {
+        return;
+      }
+    }
+  }
+
+  if (options.srcUrl) {
+    const link = document.createElement('a');
+    link.href = options.srcUrl;
+    link.download = finalName;
+    link.rel = 'noopener noreferrer';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+
+    if (inApp) {
+      options.onNotify?.(
+        'Nếu ứng dụng Zalo/Messenger không tải được tệp, hãy bấm ⋮ hoặc ••• ở góc trên → chọn "Mở bằng trình duyệt (Chrome / Safari)".',
+      );
+    }
+  }
 }
 
 interface PdfCanvasViewerProps {
@@ -40,6 +255,7 @@ interface PdfCanvasViewerProps {
   compact?: boolean;
   showDownloadButton?: boolean;
   onClick?: (e: MouseEvent<HTMLDivElement>) => void;
+  onNotify?: (msg: string) => void;
 }
 
 interface PdfPageCanvasProps {
@@ -48,6 +264,36 @@ interface PdfPageCanvasProps {
   targetCssWidth: number;
   scrollRoot: HTMLDivElement | null;
   pageRefCallback: (pageNumber: number, el: HTMLDivElement | null) => void;
+  onRenderEngineError?: () => void;
+}
+
+async function renderPageCompat(
+  page: PDFPageProxy,
+  canvas: HTMLCanvasElement,
+  viewport: ReturnType<PDFPageProxy['getViewport']>,
+  onTask?: (task: { cancel: () => void; promise: Promise<void> }) => void,
+): Promise<void> {
+  try {
+    const task = page.render({
+      canvas,
+      viewport,
+    });
+    onTask?.(task);
+    await task.promise;
+    return;
+  } catch (err) {
+    const name = (err as { name?: string })?.name;
+    if (name === 'RenderingCancelledException') throw err;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw err;
+    const fallbackTask = page.render({
+      canvas: null,
+      canvasContext: ctx,
+      viewport,
+    });
+    onTask?.(fallbackTask);
+    await fallbackTask.promise;
+  }
 }
 
 function PdfPageCanvas({
@@ -56,12 +302,14 @@ function PdfPageCanvas({
   targetCssWidth,
   scrollRoot,
   pageRefCallback,
+  onRenderEngineError,
 }: PdfPageCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [shouldRender, setShouldRender] = useState(pageNumber <= 2);
   const [renderedOk, setRenderedOk] = useState(false);
   const [pageError, setPageError] = useState('');
+  const [retrySeed, setRetrySeed] = useState(0);
   const [aspectRatio, setAspectRatio] = useState(1.414);
 
   const setRefs = useCallback(
@@ -105,6 +353,7 @@ function PdfPageCanvas({
     const renderPage = async () => {
       try {
         setPageError('');
+        ensureCollectionPolyfills();
         const page = await pdfDoc.getPage(pageNumber);
         if (cancelled) return;
 
@@ -115,8 +364,16 @@ function PdfPageCanvas({
         const cssScale = targetCssWidth / safeBaseWidth;
         const cssViewport = page.getViewport({ scale: cssScale });
 
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        const renderViewport = page.getViewport({ scale: cssScale * dpr });
+        // Cap canvas dimensions & pixel count cleanly to stay well inside iOS/Android WebKit 16MP canvas limits
+        const rawDpr = Math.min(window.devicePixelRatio || 1, 2);
+        const areaAt1x = Math.max(1, cssViewport.width * cssViewport.height);
+        const maxAreaDpr = Math.sqrt(10_000_000 / areaAt1x);
+        const maxSideDpr = Math.min(
+          4096 / Math.max(1, cssViewport.width),
+          4096 / Math.max(1, cssViewport.height),
+        );
+        const effectiveDpr = Math.max(0.75, Math.min(rawDpr, maxAreaDpr, maxSideDpr));
+        const renderViewport = page.getViewport({ scale: cssScale * effectiveDpr });
 
         const canvas = canvasRef.current;
         if (!canvas || cancelled) return;
@@ -126,12 +383,9 @@ function PdfPageCanvas({
         canvas.style.width = `${Math.max(1, Math.floor(cssViewport.width))}px`;
         canvas.style.height = `${Math.max(1, Math.floor(cssViewport.height))}px`;
 
-        const task = page.render({
-          canvas,
-          viewport: renderViewport,
+        await renderPageCompat(page, canvas, renderViewport, (task) => {
+          activeRenderTask = task;
         });
-        activeRenderTask = task;
-        await task.promise;
         if (!cancelled) {
           setRenderedOk(true);
         }
@@ -139,7 +393,9 @@ function PdfPageCanvas({
         if (cancelled) return;
         const name = (err as { name?: string })?.name;
         if (name === 'RenderingCancelledException') return;
-        setPageError('Không hiển thị được trang này.');
+        console.error(`PdfPageCanvas page ${pageNumber} render failed:`, err);
+        setPageError('Không hiển thị được trang này trên trình duyệt hiện tại.');
+        onRenderEngineError?.();
       }
     };
 
@@ -155,7 +411,7 @@ function PdfPageCanvas({
         }
       }
     };
-  }, [pdfDoc, pageNumber, targetCssWidth, shouldRender]);
+  }, [pdfDoc, pageNumber, targetCssWidth, shouldRender, retrySeed, onRenderEngineError]);
 
   const estimatedHeightPx = Math.max(140, Math.round(targetCssWidth * aspectRatio));
 
@@ -181,13 +437,28 @@ function PdfPageCanvas({
           </div>
         )}
         {pageError ? (
-          <div className="px-4 py-8 text-center text-xs text-[#b42318] bg-[#fef2f2]">
-            {pageError}
+          <div className="px-4 py-8 text-center text-xs text-[#b42318] bg-[#fef2f2] space-y-2">
+            <p>{pageError}</p>
+            <button
+              type="button"
+              onClick={() => {
+                setRenderedOk(false);
+                setRetrySeed((s) => s + 1);
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#b42318]/30 bg-white text-[#b42318] font-semibold cursor-pointer"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>Thử tải lại trang</span>
+            </button>
           </div>
         ) : (
           <canvas
             ref={canvasRef}
-            className={renderedOk ? 'block bg-white' : 'hidden'}
+            className={
+              renderedOk
+                ? 'block bg-white'
+                : 'block opacity-0 absolute inset-0 pointer-events-none'
+            }
           />
         )}
       </div>
@@ -206,9 +477,12 @@ export function PdfCanvasViewer({
   compact = false,
   showDownloadButton = false,
   onClick,
+  onNotify,
 }: PdfCanvasViewerProps) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const pageRefs = useRef<Record<number, HTMLDivElement | null>>({});
+  const rawBytesRef = useRef<Uint8Array | null>(null);
+  const fallbackAttemptedRef = useRef(false);
 
   const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
   const [numPages, setNumPages] = useState(0);
@@ -217,6 +491,7 @@ export function PdfCanvasViewer({
   const [viewportWidth, setViewportWidth] = useState(640);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState('');
+  const [engineMode, setEngineMode] = useState<'primary' | 'fallback'>('primary');
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -233,10 +508,16 @@ export function PdfCanvasViewer({
   }, [compact]);
 
   useEffect(() => {
+    fallbackAttemptedRef.current = false;
+    setEngineMode('primary');
+  }, [srcUrl]);
+
+  useEffect(() => {
     if (!srcUrl) {
       setPdfDoc(null);
       setNumPages(0);
       setLoading(false);
+      rawBytesRef.current = null;
       return;
     }
 
@@ -252,15 +533,21 @@ export function PdfCanvasViewer({
       setCurrentPage(1);
 
       try {
-        const [pdfjsLib, res] = await Promise.all([getPdfJs(), fetch(srcUrl)]);
-        if (!res.ok) {
-          throw new Error(`HTTP ${res.status}`);
+        const useWindowFallback = engineMode === 'fallback';
+        let bytes = rawBytesRef.current;
+        if (!bytes) {
+          const res = await fetch(srcUrl);
+          if (!res.ok) {
+            throw new Error(`HTTP ${res.status}`);
+          }
+          bytes = new Uint8Array(await res.arrayBuffer());
+          rawBytesRef.current = bytes;
         }
-        const buf = await res.arrayBuffer();
+        const pdfjsLib = await getPdfJs(useWindowFallback);
         if (cancelled) return;
 
         const loadingTask = pdfjsLib.getDocument({
-          data: new Uint8Array(buf),
+          data: new Uint8Array(bytes),
         });
         activeLoadingTask = loadingTask;
         const doc = await loadingTask.promise;
@@ -276,8 +563,13 @@ export function PdfCanvasViewer({
       } catch (err) {
         if (cancelled) return;
         console.error('PdfCanvasViewer load failed:', err);
+        if (engineMode === 'primary' && !fallbackAttemptedRef.current) {
+          fallbackAttemptedRef.current = true;
+          setEngineMode('fallback');
+          return;
+        }
         setErrorMsg(
-          'Không thể hiển thị trực tiếp tệp PDF này trong trình duyệt. Bạn có thể bấm Tải về để mở bằng ứng dụng đọc PDF.',
+          'Không thể hiển thị trực tiếp tệp PDF này trong trình duyệt. Bạn có thể bấm Tải PDF hoặc mở bằng trình duyệt Chrome / Safari.',
         );
         setLoading(false);
       }
@@ -302,7 +594,14 @@ export function PdfCanvasViewer({
         }
       }
     };
-  }, [srcUrl]);
+  }, [srcUrl, engineMode]);
+
+  const handleRenderEngineError = useCallback(() => {
+    if (!fallbackAttemptedRef.current && engineMode === 'primary') {
+      fallbackAttemptedRef.current = true;
+      setEngineMode('fallback');
+    }
+  }, [engineMode]);
 
   const registerPageRef = useCallback((pageNum: number, el: HTMLDivElement | null) => {
     pageRefs.current[pageNum] = el;
@@ -334,6 +633,15 @@ export function PdfCanvasViewer({
       }
     }
     setCurrentPage(bestPage);
+  };
+
+  const handleDownload = () => {
+    void triggerSmartPdfDownload({
+      srcUrl,
+      fileName: fileName || 'tai-lieu.pdf',
+      rawBytes: rawBytesRef.current,
+      onNotify,
+    });
   };
 
   const baseFitWidth = compact
@@ -407,14 +715,14 @@ export function PdfCanvasViewer({
             </button>
           )}
           {showDownloadButton && srcUrl && (
-            <a
-              href={srcUrl}
-              download={fileName || 'tai-lieu.pdf'}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--card-border)] text-[11px] font-semibold text-[var(--accent)] hover:bg-black/5 whitespace-nowrap"
+            <button
+              type="button"
+              onClick={handleDownload}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[var(--card-border)] text-[11px] font-semibold text-[var(--accent)] hover:bg-black/5 whitespace-nowrap cursor-pointer"
             >
               <Download className="w-3 h-3" />
               <span>Tải PDF</span>
-            </a>
+            </button>
           )}
         </div>
       </div>
@@ -437,26 +745,27 @@ export function PdfCanvasViewer({
               <span>{errorMsg}</span>
             </div>
             {srcUrl && (
-              <a
-                href={srcUrl}
-                download={fileName || 'tai-lieu.pdf'}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent)] text-white text-xs font-bold"
+              <button
+                type="button"
+                onClick={handleDownload}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent)] text-white text-xs font-bold cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>Tải tệp PDF về máy</span>
-              </a>
+              </button>
             )}
           </div>
         ) : (
           pdfDoc &&
           Array.from({ length: numPages }, (_, idx) => (
             <PdfPageCanvas
-              key={`${srcUrl}-${idx + 1}`}
+              key={`${srcUrl}-${engineMode}-${idx + 1}`}
               pdfDoc={pdfDoc}
               pageNumber={idx + 1}
               targetCssWidth={targetCssWidth}
               scrollRoot={scrollRef.current}
               pageRefCallback={registerPageRef}
+              onRenderEngineError={handleRenderEngineError}
             />
           ))
         )}

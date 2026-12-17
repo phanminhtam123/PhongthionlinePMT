@@ -181,32 +181,39 @@ function formatGoogleAuthError(err: unknown): string | null {
   ) {
     return null;
   }
+  if (code === 'auth/webview-unsupported') {
+    return 'Trình duyệt trong Zalo / Messenger không hỗ trợ đăng nhập Google. Hãy bấm ⋮ / ••• chọn "Mở bằng trình duyệt" (Chrome / Safari), hoặc chọn tab "Vào lớp" bằng Mã lớp 6 ký tự (không cần Google).';
+  }
   if (code === 'auth/unauthorized-domain') {
     return 'Tên miền hiện tại chưa được cấp quyền đăng nhập Firebase Auth.';
   }
   if (code === 'auth/popup-blocked') {
-    return 'Trình duyệt đã chặn cửa sổ đăng nhập. Hãy cho phép popup hoặc mở lại bằng Chrome / Safari.';
+    return 'Trình duyệt trên điện thoại đang chặn cửa sổ đăng nhập Google. Hãy bật cho phép cửa sổ bật lên (Popup), mở bằng Chrome / Safari, hoặc đăng nhập bằng Mã lớp 6 ký tự.';
   }
   if (code === 'auth/network-request-failed') {
     return 'Lỗi kết nối mạng khi đăng nhập Google. Hãy kiểm tra Wi-Fi/4G và thử lại.';
   }
-  if (code === 'auth/missing-initial-state' || code === 'auth/web-storage-unsupported') {
+  if (
+    code === 'auth/missing-initial-state' ||
+    code === 'auth/web-storage-unsupported' ||
+    code === 'auth/operation-not-supported-in-this-environment'
+  ) {
     return isStandalonePWA()
-      ? 'Trình duyệt chặn cookie/bộ nhớ khi đăng nhập từ app. Hãy bật cookie cho Chrome/Safari hoặc mở trực tiếp trên trình duyệt Chrome.'
-      : 'Trình duyệt đang chặn bộ nhớ phiên (cookie/storage). Hãy mở bằng trình duyệt Chrome/Safari thường (không ẩn danh).';
+      ? 'Trình duyệt chặn cookie/cửa sổ đăng nhập trong app. Hãy mở trực tiếp bằng Chrome / Safari, hoặc dùng Mã lớp 6 ký tự.'
+      : 'Trình duyệt đang chặn đăng nhập Google (thường gặp trên Zalo/ẩn danh). Hãy mở bằng Chrome / Safari thường hoặc dùng Mã lớp 6 ký tự.';
   }
   if (code === 'auth/user-disabled') {
     return 'Tài khoản Google này đang bị vô hiệu hóa trên hệ thống.';
   }
   if (code === 'auth/internal-error') {
     return isStandalonePWA()
-      ? 'Không mở được cửa sổ đăng nhập Google trong ứng dụng. Hãy thử bấm đăng nhập lại hoặc mở link trực tiếp trên Chrome.'
-      : 'Lỗi nội bộ khi kết nối đăng nhập Google. Hãy tải lại trang và thử lại.';
+      ? 'Không mở được cửa sổ đăng nhập Google trong ứng dụng. Hãy thử bấm đăng nhập lại hoặc mở link trực tiếp trên Chrome / Safari.'
+      : 'Không mở được cửa sổ đăng nhập Google. Hãy tải lại trang hoặc mở bằng trình duyệt Chrome / Safari.';
   }
   if (code) {
-    return `Không đăng nhập được (${code}). Hãy thử lại hoặc mở bằng trình duyệt Chrome/Safari.`;
+    return `Không đăng nhập được (${code}). Hãy thử mở bằng trình duyệt Chrome / Safari hoặc dùng Mã lớp 6 ký tự.`;
   }
-  return 'Không đăng nhập được (nếu đang mở trong Zalo/Messenger, hãy chọn "Mở bằng trình duyệt Chrome/Safari").';
+  return 'Không đăng nhập được (nếu đang mở trong Zalo/Messenger, hãy chọn "Mở bằng trình duyệt Chrome/Safari" hoặc dùng Mã lớp 6 ký tự).';
 }
 
 export default function App() {

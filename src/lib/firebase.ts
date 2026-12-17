@@ -3,7 +3,6 @@ import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
-  signInWithRedirect,
   getRedirectResult,
   setPersistence,
   browserLocalPersistence,
@@ -269,13 +268,19 @@ export function isStandalonePWA(): boolean {
   );
 }
 
-function isIOSDevice(): boolean {
-  if (typeof navigator === 'undefined') return false;
+export function detectInAppBrowserName(): string {
+  if (typeof navigator === 'undefined') return '';
   const ua = navigator.userAgent || '';
-  return (
-    /iPad|iPhone|iPod/i.test(ua) ||
-    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
-  );
+  if (/Zalo/i.test(ua)) return 'Zalo';
+  if (/Messenger|FB_IAB|FBAN|FBAV/i.test(ua)) return 'Facebook / Messenger';
+  if (/Instagram/i.test(ua)) return 'Instagram';
+  if (/BytedanceWebview|musical_ly|TikTok/i.test(ua)) return 'TikTok';
+  if (/Line\//i.test(ua)) return 'LINE';
+  return '';
+}
+
+export function isInAppBrowser(): boolean {
+  return Boolean(detectInAppBrowserName());
 }
 
 export function savePendingAuthIntent(intent?: Omit<PendingAuthIntent, 'ts'>): void {
@@ -376,16 +381,14 @@ export function subscribeAuth(cb: (user: User | null) => void) {
 export async function loginWithGoogle(
   intent?: Omit<PendingAuthIntent, 'ts'>,
 ): Promise<User> {
-  const isTopLevel = typeof window !== 'undefined' && window.self === window.top;
-  const standalone = isStandalonePWA();
   const provider = intent?.role === 'student' ? studentGoogleProvider : googleProvider;
-
-  // iOS standalone PWAs (added to Home Screen) cannot communicate back via window.opener
-  // from signInWithPopup; redirect flow works natively inside the standalone window.
-  if (isTopLevel && standalone && isIOSDevice()) {
-    savePendingAuthIntent(intent);
-    await signInWithRedirect(auth, provider);
-    return new Promise<never>(() => {});
+  const inAppName = detectInAppBrowserName();
+  if (inAppName) {
+    const webviewErr = new Error(
+      `Trình duyệt trong ${inAppName} chặn đăng nhập Google.`,
+    ) as Error & { code?: string };
+    webviewErr.code = 'auth/webview-unsupported';
+    throw webviewErr;
   }
 
   try {
@@ -394,25 +397,6 @@ export async function loginWithGoogle(
     return result.user;
   } catch (err) {
     const code = (err as { code?: string })?.code || '';
-    const shouldFallbackToRedirect =
-      isTopLevel &&
-      (code === 'auth/popup-blocked' ||
-        code === 'auth/operation-not-supported-in-this-environment' ||
-        code === 'auth/internal-error' ||
-        code === 'auth/web-storage-unsupported' ||
-        (standalone &&
-          code !== 'auth/popup-closed-by-user' &&
-          code !== 'auth/cancelled-popup-request' &&
-          code !== 'auth/unauthorized-domain' &&
-          code !== 'auth/network-request-failed' &&
-          code !== 'auth/user-disabled'));
-
-    if (shouldFallbackToRedirect) {
-      savePendingAuthIntent(intent);
-      await signInWithRedirect(auth, provider);
-      return new Promise<never>(() => {});
-    }
-
     console.error('Google Sign-In error:', code || 'unknown', err);
     throw err;
   }

@@ -1,10 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   BookOpen,
   Building2,
   CheckCircle2,
   Clock,
+  Copy,
   Eye,
   EyeOff,
   GraduationCap,
@@ -35,6 +37,7 @@ import {
 } from '../types/exam';
 import {
   DEFAULT_STUDENT_REG_SETTINGS,
+  detectInAppBrowserName,
   fetchClassroomAssignedExams,
   fetchClassroomByCode,
   fetchMyStudentRegistration,
@@ -1058,6 +1061,16 @@ export function RolePortalView({
   }
 
   // State A: Signed out — Role Selection Screen (Giáo viên vs Học sinh: Vào lớp bằng Mã lớp 6 ký tự / Google / Đăng ký duyệt)
+  const inAppName = detectInAppBrowserName();
+  const handleCopyPortalLink = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      onNotify?.('Đã sao chép link! Em hãy mở Chrome hoặc Safari rồi dán link này để đăng nhập Google.');
+    } catch {
+      onNotify?.('Hãy bấm nút ⋮ hoặc ••• ở góc trên → chọn "Mở bằng trình duyệt".');
+    }
+  };
+
   return (
     <div className="max-w-4xl mx-auto py-4 sm:py-8 space-y-6">
       <div className="text-center max-w-2xl mx-auto">
@@ -1069,6 +1082,25 @@ export function RolePortalView({
           <strong className="text-[#17231e] dark:text-[#e6eee9]">Học sinh</strong> để tiếp tục.
         </p>
       </div>
+
+      {inAppName && (
+        <div className="max-w-2xl mx-auto p-3.5 rounded-xl bg-[#fffbeb] dark:bg-[#2a220e] border border-[#f59e0b]/40 text-xs text-[#92400e] dark:text-[#fde68a] flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex items-start gap-2 flex-1 min-w-0">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#d97706]" />
+            <span>
+              Đang mở trong <strong>{inAppName}</strong>: Học sinh nên dùng tab <strong>Vào lớp (Mã lớp 6 ký tự)</strong> không cần Google, hoặc bấm <strong>⋮ / •••</strong> chọn <strong>Mở bằng trình duyệt (Chrome / Safari)</strong> nếu cần đăng nhập Google.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleCopyPortalLink()}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#d97706] text-white font-bold text-[11px] hover:brightness-95 shrink-0 cursor-pointer"
+          >
+            <Copy className="w-3.5 h-3.5" />
+            <span>Sao chép link</span>
+          </button>
+        </div>
+      )}
 
       {verifyError && (
         <div className="max-w-2xl mx-auto p-3.5 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/50 text-xs text-red-700 dark:text-red-300 text-center">

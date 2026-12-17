@@ -520,6 +520,49 @@ async function startServer() {
     res.json({ ok: true, hasGeminiKey: Boolean(process.env.GEMINI_API_KEY) });
   });
 
+  app.head('/api/download-pdf', (_req, res) => {
+    res.status(200).end();
+  });
+
+  app.post(
+    '/api/download-pdf',
+    express.urlencoded({ extended: false, limit: '16mb' }),
+    (req, res) => {
+      try {
+        const rawBase64 = typeof req.body?.dataBase64 === 'string' ? req.body.dataBase64 : '';
+        const cleanBase64 = rawBase64.replace(/\s+/g, '');
+        if (!cleanBase64 || !/^[A-Za-z0-9+/=]+$/.test(cleanBase64)) {
+          res.status(400).send('Dữ liệu PDF không hợp lệ.');
+          return;
+        }
+        const pdfBuffer = Buffer.from(cleanBase64, 'base64');
+        if (pdfBuffer.length < 100 || pdfBuffer.length > 12 * 1024 * 1024) {
+          res.status(400).send('Kích thước tệp PDF không hợp lệ.');
+          return;
+        }
+        const rawName = typeof req.body?.filename === 'string' ? req.body.filename : 'de-thi.pdf';
+        const asciiName = rawName
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/[^A-Za-z0-9._-]+/g, '_')
+          .replace(/^_+|_+$/g, '')
+          .slice(0, 100);
+        const safeFileName = (asciiName || 'de-thi').toLowerCase().endsWith('.pdf')
+          ? asciiName || 'de-thi.pdf'
+          : `${asciiName || 'de-thi'}.pdf`;
+
+        res.setHeader('Content-Type', 'application/pdf');
+        res.setHeader('Content-Disposition', `attachment; filename="${safeFileName}"`);
+        res.setHeader('Content-Length', String(pdfBuffer.length));
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.send(pdfBuffer);
+      } catch {
+        res.status(500).send('Không tạo được tệp PDF tải về.');
+      }
+    },
+  );
+
   // Student Classroom Password Auth (server-side scrypt + HMAC Bearer session)
   app.post('/api/student-auth/account-hash', (req, res) => {
     const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').split(',')[0].trim();
