@@ -548,7 +548,7 @@ export function MyExamsTab({
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
           <button
             type="button"
             onClick={onCreateNewExam}
@@ -897,7 +897,7 @@ export function MyExamsTab({
                         </div>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
                         {item.status === 'saved' && item.savedRecord && (
                           <>
                             <button

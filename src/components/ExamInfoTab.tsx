@@ -552,7 +552,7 @@ export function ExamInfoTab({
                 Nhập đề thi (tex/PDF/docx)
               </p>
             </div>
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
               <button
                 type="button"
                 disabled={uploading || mergingKey}

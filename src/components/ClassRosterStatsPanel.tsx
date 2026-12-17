@@ -850,7 +850,7 @@ export function ClassRosterStatsPanel({
   }
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-[310px_minmax(0,1fr)] gap-6 items-start">
+    <div className="grid grid-cols-1 lg:grid-cols-[276px_minmax(0,1fr)] gap-5 items-start">
       {/* Left Sidebar: Teacher Classrooms */}
       <aside
         className={`${
@@ -996,7 +996,7 @@ export function ClassRosterStatsPanel({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
                 {/* Score Basis Switch */}
                 <div
                   className="inline-flex p-0.5 rounded-lg bg-[#f1f5f3] dark:bg-[#121a17] border border-[#dde6e1] dark:border-[#2a3a33]"
@@ -1031,7 +1031,7 @@ export function ClassRosterStatsPanel({
                   type="button"
                   disabled={loadingMembers || loadingExamSubs || loadingGradebook}
                   onClick={handleRefreshActive}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap cursor-pointer"
                 >
                   <RefreshCw
                     className={`w-3.5 h-3.5 ${
@@ -1052,7 +1052,7 @@ export function ClassRosterStatsPanel({
                       ? handleExportSingleExamClassCsv
                       : handleExportGradebookCsv
                   }
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#14503c] text-white text-xs font-semibold hover:bg-[#0f3f2f] disabled:opacity-45 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#14503c] text-white text-xs font-semibold hover:bg-[#0f3f2f] disabled:opacity-45 transition-colors whitespace-nowrap cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
                   <span>
@@ -1372,18 +1372,18 @@ export function ClassRosterStatsPanel({
                     </div>
                   </div>
 
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-sm text-left border-collapse">
+                  <div className="w-full overflow-x-auto">
+                    <table className="w-full text-[13px] text-left border-collapse">
                       <thead>
-                        <tr className="border-b border-[#dde6e1] dark:border-[#2a3a33] bg-[#f8faf9] dark:bg-[#131c18] text-xs font-semibold text-[#546960] dark:text-[#98aea3]">
-                          <th className="py-3 px-4 w-12">#</th>
-                          <th className="py-3 px-4">Học sinh</th>
-                          <th className="py-3 px-4">Trạng thái</th>
-                          <th className="py-3 px-4 text-right">Số lần</th>
-                          <th className="py-3 px-4 text-right">Cao nhất</th>
-                          <th className="py-3 px-4 text-right">Gần nhất</th>
-                          <th className="py-3 px-4">Nộp lúc</th>
-                          <th className="py-3 px-4 text-right">Chi tiết</th>
+                        <tr className="border-b border-[#dde6e1] dark:border-[#2a3a33] bg-[#f8faf9] dark:bg-[#131c18] text-xs font-semibold text-[#546960] dark:text-[#98aea3] whitespace-nowrap">
+                          <th className="py-2.5 px-3 w-10 text-center">#</th>
+                          <th className="py-2.5 px-3 min-w-[155px]">Học sinh</th>
+                          <th className="py-2.5 px-2.5">Trạng thái</th>
+                          <th className="py-2.5 px-2.5 text-center">Lần</th>
+                          <th className="py-2.5 px-2.5 text-right">Cao nhất</th>
+                          <th className="py-2.5 px-2.5 text-right">Gần nhất</th>
+                          <th className="py-2.5 px-2.5">Nộp lúc</th>
+                          <th className="py-2.5 px-3 text-right">Chi tiết</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#e5ede8] dark:divide-[#26352e]">
@@ -1424,12 +1424,12 @@ export function ClassRosterStatsPanel({
                                     : 'bg-[#fcfdfc] dark:bg-[#141c19]/50'
                                 }`}
                               >
-                                <td className="py-3 px-4 font-mono text-xs text-[#546960] dark:text-[#98aea3] tabular-nums">
+                                <td className="py-2.5 px-3 text-center font-mono text-xs text-[#546960] dark:text-[#98aea3] tabular-nums">
                                   {row.rosterIndex}
                                 </td>
-                                <td className="py-3 px-4">
+                                <td className="py-2.5 px-3 whitespace-nowrap">
                                   <div
-                                    className={`font-medium text-[#17231e] dark:text-[#e6eee9] ${
+                                    className={`font-semibold text-[#17231e] dark:text-[#e6eee9] ${
                                       hasSub
                                         ? 'group-hover:text-[#14503c] dark:group-hover:text-[#8fd3b6]'
                                         : ''
@@ -1441,7 +1441,7 @@ export function ClassRosterStatsPanel({
                                     {row.member.accountId}
                                   </div>
                                 </td>
-                                <td className="py-3 px-4 whitespace-nowrap">
+                                <td className="py-2.5 px-2.5 whitespace-nowrap">
                                   {hasSub ? (
                                     <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#0f6b4b] dark:text-[#7ee0b8]">
                                       <CheckCircle2 className="w-3.5 h-3.5" />
@@ -1454,13 +1454,13 @@ export function ClassRosterStatsPanel({
                                     </span>
                                   )}
                                 </td>
-                                <td className="py-3 px-4 text-right font-mono text-xs font-semibold tabular-nums text-[#17231e] dark:text-[#e6eee9]">
-                                  {row.summary ? `${row.summary.attemptCount} lần` : '–'}
+                                <td className="py-2.5 px-2.5 text-center font-mono text-xs font-semibold tabular-nums text-[#17231e] dark:text-[#e6eee9] whitespace-nowrap">
+                                  {row.summary ? row.summary.attemptCount : '–'}
                                 </td>
-                                <td className="py-3 px-4 text-right font-mono font-bold tabular-nums text-[#14503c] dark:text-[#8fd3b6]">
+                                <td className="py-2.5 px-2.5 text-right font-mono font-bold tabular-nums text-[#14503c] dark:text-[#8fd3b6] whitespace-nowrap">
                                   {row.summary ? row.summary.bestScore.toFixed(2) : '–'}
                                 </td>
-                                <td className="py-3 px-4 text-right font-mono text-xs tabular-nums">
+                                <td className="py-2.5 px-2.5 text-right font-mono text-xs tabular-nums whitespace-nowrap">
                                   {row.summary ? (
                                     <div className="inline-flex flex-col items-end">
                                       <span className="font-semibold text-[#17231e] dark:text-[#e6eee9]">
@@ -1487,17 +1487,30 @@ export function ClassRosterStatsPanel({
                                     <span className="text-[#546960] dark:text-[#98aea3]">–</span>
                                   )}
                                 </td>
-                                <td className="py-3 px-4 font-mono text-xs text-[#546960] dark:text-[#98aea3] tabular-nums whitespace-nowrap">
-                                  {row.summary?.latestSubmittedMs
-                                    ? new Date(row.summary.latestSubmittedMs).toLocaleString('vi-VN')
-                                    : '–'}
+                                <td className="py-2.5 px-2.5 font-mono text-xs text-[#546960] dark:text-[#98aea3] tabular-nums whitespace-nowrap">
+                                  {row.summary?.latestSubmittedMs ? (() => {
+                                    const dt = new Date(row.summary.latestSubmittedMs);
+                                    return (
+                                      <div className="leading-tight">
+                                        <div>{dt.toLocaleDateString('vi-VN')}</div>
+                                        <div className="text-[11px] text-[#788e84] dark:text-[#7c9489]">
+                                          {dt.toLocaleTimeString('vi-VN', {
+                                            hour: '2-digit',
+                                            minute: '2-digit',
+                                          })}
+                                        </div>
+                                      </div>
+                                    );
+                                  })() : (
+                                    '–'
+                                  )}
                                 </td>
                                 <td
-                                  className="py-3 px-4 text-right whitespace-nowrap"
+                                  className="py-2.5 px-3 text-right whitespace-nowrap"
                                   onClick={(e) => e.stopPropagation()}
                                 >
                                   {row.summary && activeExam ? (
-                                    <div className="inline-flex items-center justify-end gap-2">
+                                    <div className="inline-flex items-center justify-end gap-1.5">
                                       <button
                                         type="button"
                                         onClick={() =>
@@ -1524,7 +1537,7 @@ export function ClassRosterStatsPanel({
                                             }
                                             className="text-xs font-bold text-[#b42318] dark:text-[#fda29b] hover:underline cursor-pointer"
                                           >
-                                            Xác nhận xóa
+                                            Xác nhận
                                           </button>
                                           <button
                                             type="button"
@@ -1543,7 +1556,7 @@ export function ClassRosterStatsPanel({
                                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#f5c2c0] dark:border-[#5b2523] text-xs font-semibold text-[#b42318] dark:text-[#fda29b] hover:bg-[#fef2f2] dark:hover:bg-[#2b1414] transition-colors whitespace-nowrap cursor-pointer"
                                         >
                                           <RotateCcw className="w-3.5 h-3.5" />
-                                          <span>Cho làm lại</span>
+                                          <span>Làm lại</span>
                                         </button>
                                       )}
                                     </div>

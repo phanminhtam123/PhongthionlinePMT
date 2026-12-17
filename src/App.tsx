@@ -1105,7 +1105,7 @@ export default function App() {
   const showTeacherBackButton = isStudentRoute && openedFromTeacher && isVerifiedTeacher;
   const showAuthControl = route.view !== 'student_portable';
   const hideChromeForFocus = isStudentRoute && isStudentTaking && uiPrefs.focusMode;
-  const containerWidthClass = uiPrefs.widthMode === 'wide' ? 'max-w-7xl' : 'max-w-6xl';
+  const containerWidthClass = uiPrefs.widthMode === 'wide' ? 'max-w-[1440px]' : 'max-w-7xl';
 
   const roleLabel =
     userProfile?.role === 'admin'
@@ -1119,7 +1119,7 @@ export default function App() {
             : 'Chờ xác thực';
 
   return (
-    <div className="min-h-screen flex flex-col bg-[var(--canvas-bg)] text-[var(--ink)] transition-colors">
+    <div className="min-h-screen flex flex-col overflow-x-clip bg-[var(--canvas-bg)] text-[var(--ink)] transition-colors">
       {/* Strict 3-zone Top Bar Contract (auto-hidden when student enables Focus Mode during an active exam) */}
       {!hideChromeForFocus && (
         <header className="app-top-bar no-print bg-[var(--board)] text-white border-b-4 border-[var(--chalk)] transition-colors">
@@ -1142,7 +1142,7 @@ export default function App() {
             )}
 
             {/* Zone 2: Navigation (Verified Teacher studio only; completely hidden from students) */}
-            <nav className="hidden lg:flex items-center gap-3.5 xl:gap-5" aria-label="Điều hướng chính">
+            <nav className="hidden xl:flex items-center gap-3.5 2xl:gap-5 min-w-0" aria-label="Điều hướng chính">
               {showTeacherStudio ? (
                 teacherNavItems.map((item) => (
                   <button
@@ -1247,10 +1247,10 @@ export default function App() {
             </div>
           </div>
 
-          {/* Mobile & tablet navigation row (Verified Teacher studio or teacher preview only) */}
+          {/* Mobile & compact desktop navigation row (Verified Teacher studio or teacher preview only) */}
           {(showTeacherStudio || showTeacherBackButton) && (
             <nav
-              className="lg:hidden border-t border-white/15 px-4 py-2 flex items-center gap-4 overflow-x-auto"
+              className="xl:hidden border-t border-white/15 px-4 py-2 flex items-center gap-4 overflow-x-auto"
               aria-label="Điều hướng di động"
             >
               {showTeacherStudio ? (
@@ -1284,8 +1284,8 @@ export default function App() {
 
       {/* Main Content */}
       <main
-        className={`flex-1 ${containerWidthClass} w-full mx-auto px-5 ${
-          hideChromeForFocus ? 'py-4 sm:py-5' : 'py-6 sm:py-8'
+        className={`flex-1 min-w-0 ${containerWidthClass} w-full mx-auto px-4 sm:px-6 ${
+          hideChromeForFocus ? 'py-4 sm:py-5' : 'py-5 sm:py-7'
         }`}
       >
         {route.view === 'teacher' && !showTeacherStudio && (

@@ -586,7 +586,7 @@ export function StatsTab({
           Chưa có kỳ thi nào được lưu trực tuyến. Hãy tạo kỳ thi ở tab Thông tin đề hoặc Xuất link web.
         </div>
       ) : (
-    <div className="grid grid-cols-1 lg:grid-cols-[320px_minmax(0,1fr)] gap-6 items-start">
+    <div className="grid grid-cols-1 lg:grid-cols-[276px_minmax(0,1fr)] gap-5 items-start">
       {/* Left Sidebar: Exam List with Submission Counts */}
       <aside
         className={`${
@@ -842,49 +842,73 @@ export function StatsTab({
         </button>
 
         {/* Active Exam Header & Actions */}
-        <div className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
-          <div className="min-w-0 flex-1">
-            <h2 className="text-base sm:text-lg font-bold text-[#17231e] dark:text-[#e6eee9] break-words">
-              {activeExam.name}
-            </h2>
-            <div className="mt-1 flex items-center flex-wrap gap-x-2 gap-y-0.5 text-xs text-[#546960] dark:text-[#98aea3] tabular-nums">
-              <span>
-                Mã đề: <strong className="font-mono text-[#17231e] dark:text-[#e6eee9]">{activeExam.code}</strong>
-              </span>
-              <span aria-hidden="true">·</span>
-              <span>{parsedQs.length || activeExam.questionCount} câu hỏi</span>
-              <span aria-hidden="true">·</span>
-              <span>{formatExamMinutes(activeExam.minutes)}</span>
-              <span aria-hidden="true">·</span>
-              <span>{formatMaxAttempts(activeExam.maxAttempts)}</span>
-              {activeExam.school && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span>{activeExam.school}</span>
-                </>
-              )}
-              {activeExam.locked && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="inline-flex items-center gap-1 font-semibold text-[#b42318] dark:text-[#fda29b]">
-                    <Lock className="w-3 h-3" />
-                    <span>Link đang khóa</span>
-                  </span>
-                </>
-              )}
-              {getSafeSolutionVideoUrl(activeExam.solutionVideoUrl) && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="inline-flex items-center gap-1 font-semibold text-[#14503c] dark:text-[#8fd3b6]">
-                    <Video className="w-3 h-3" />
-                    <span>Có video giải</span>
-                  </span>
-                </>
-              )}
+        <div className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-4 sm:p-5 space-y-3.5 min-w-0">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <h2 className="text-base sm:text-lg font-bold text-[#17231e] dark:text-[#e6eee9] break-words">
+                {activeExam.name}
+              </h2>
+              <div className="mt-1 flex items-center flex-wrap gap-x-2 gap-y-0.5 text-xs text-[#546960] dark:text-[#98aea3] tabular-nums">
+                <span>
+                  Mã đề: <strong className="font-mono text-[#17231e] dark:text-[#e6eee9]">{activeExam.code}</strong>
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{parsedQs.length || activeExam.questionCount} câu hỏi</span>
+                <span aria-hidden="true">·</span>
+                <span>{formatExamMinutes(activeExam.minutes)}</span>
+                <span aria-hidden="true">·</span>
+                <span>{formatMaxAttempts(activeExam.maxAttempts)}</span>
+                {activeExam.school && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{activeExam.school}</span>
+                  </>
+                )}
+                {activeExam.locked && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-1 font-semibold text-[#b42318] dark:text-[#fda29b]">
+                      <Lock className="w-3 h-3" />
+                      <span>Link đang khóa</span>
+                    </span>
+                  </>
+                )}
+                {getSafeSolutionVideoUrl(activeExam.solutionVideoUrl) && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="inline-flex items-center gap-1 font-semibold text-[#14503c] dark:text-[#8fd3b6]">
+                      <Video className="w-3 h-3" />
+                      <span>Có video giải</span>
+                    </span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={loading}
+                onClick={handleRefreshAll}
+                title="Làm mới dữ liệu bài nộp"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                <span>Làm mới</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#14503c] text-white text-xs font-semibold hover:bg-[#0f3f2f] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Tải bảng điểm CSV</span>
+              </button>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <div className="pt-3 border-t border-[#e5ede8] dark:border-[#26352e] w-full min-w-0 flex flex-wrap items-center gap-2">
             {onUpdateMaxAttempts && (
               <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-[#fafcfb] dark:bg-[#121a17]">
                 <Repeat className="w-3.5 h-3.5 text-[#14503c] dark:text-[#8fd3b6] shrink-0" />
@@ -909,12 +933,13 @@ export function StatsTab({
                 </select>
               </div>
             )}
+
             <button
               type="button"
               onClick={() => setPreviewingExamCode(activeExam.code)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-sm font-semibold text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap cursor-pointer"
             >
-              <FileText className="w-4 h-4" />
+              <FileText className="w-3.5 h-3.5" />
               <span>Xem đề</span>
             </button>
 
@@ -923,9 +948,9 @@ export function StatsTab({
                 type="button"
                 onClick={() => onPreviewAsStudent(activeExam, parsedQs)}
                 title="Xem trước bài thi đúng như giao diện học sinh làm bài"
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#14503c]/40 dark:border-[#8fd3b6]/40 bg-[#edf6f1] dark:bg-[#163026] text-sm font-semibold text-[#14503c] dark:text-[#8fd3b6] hover:bg-[#e1efe7] dark:hover:bg-[#1b3a2e] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#14503c]/40 dark:border-[#8fd3b6]/40 bg-[#edf6f1] dark:bg-[#163026] text-xs font-semibold text-[#14503c] dark:text-[#8fd3b6] hover:bg-[#e1efe7] dark:hover:bg-[#1b3a2e] transition-colors whitespace-nowrap cursor-pointer"
               >
-                <GraduationCap className="w-4 h-4" />
+                <GraduationCap className="w-3.5 h-3.5" />
                 <span>Giao diện HS</span>
               </button>
             )}
@@ -934,9 +959,9 @@ export function StatsTab({
               <button
                 type="button"
                 onClick={() => onEditExam(activeExam)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-sm font-semibold text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap cursor-pointer"
               >
-                <Pencil className="w-4 h-4" />
+                <Pencil className="w-3.5 h-3.5" />
                 <span>Sửa đề</span>
               </button>
             )}
@@ -945,13 +970,13 @@ export function StatsTab({
               <button
                 type="button"
                 onClick={() => setVideoModalExamCode(activeExam.code)}
-                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
                   getSafeSolutionVideoUrl(activeExam.solutionVideoUrl)
                     ? 'border-[#14503c]/45 dark:border-[#8fd3b6]/45 bg-[#edf6f1] dark:bg-[#163026] text-[#14503c] dark:text-[#8fd3b6]'
                     : 'border-[#cdd9d2] dark:border-[#34463d] text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6]'
                 }`}
               >
-                <Video className="w-4 h-4" />
+                <Video className="w-3.5 h-3.5" />
                 <span>
                   {getSafeSolutionVideoUrl(activeExam.solutionVideoUrl)
                     ? 'Video giải'
@@ -965,40 +990,21 @@ export function StatsTab({
                 type="button"
                 disabled={lockingCode === activeExam.code}
                 onClick={() => handleToggleLock(activeExam)}
-                className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 ${
                   activeExam.locked
                     ? 'border-[#b42318]/45 dark:border-[#f04438]/50 bg-[#fef3f2] dark:bg-[#2b1414] text-[#b42318] dark:text-[#fda29b] hover:bg-[#fee4e2] dark:hover:bg-[#3a1a1a]'
                     : 'border-[#cdd9d2] dark:border-[#34463d] text-[#17231e] dark:text-[#e6eee9] hover:border-[#b42318] dark:hover:border-[#fda29b]'
                 }`}
               >
-                {activeExam.locked ? <Unlock className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
+                {activeExam.locked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
                 <span>{activeExam.locked ? 'Mở khóa link' : 'Khóa link'}</span>
               </button>
             )}
-
-            <button
-              type="button"
-              disabled={loading}
-              onClick={handleRefreshAll}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-sm font-semibold text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-              <span>Làm mới</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleExportCsv}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#14503c] text-white text-sm font-semibold hover:bg-[#0f3f2f] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Download className="w-4 h-4" />
-              <span>Tải bảng điểm CSV</span>
-            </button>
           </div>
         </div>
 
         {/* KPI Strip */}
-        <div className="grid grid-cols-2 xl:grid-cols-4 gap-4">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
           {[
             { label: 'Số bài đã nộp', value: String(totalCount) },
             { label: 'Điểm trung bình', value: avgScore },
@@ -1089,9 +1095,9 @@ export function StatsTab({
         </div>
 
         {/* Submissions Table */}
-        <div className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl overflow-hidden">
+        <div className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl overflow-hidden min-w-0">
           <div className="px-4 py-3.5 border-b border-[#dde6e1] dark:border-[#2a3a33] flex flex-wrap items-center justify-between gap-3">
-            <div>
+            <div className="min-w-0">
               <h3 className="text-sm font-bold text-[#17231e] dark:text-[#e6eee9]">
                 Danh sách bài nộp
               </h3>
@@ -1104,7 +1110,7 @@ export function StatsTab({
 
             {gradedRows.length > 0 && (
               <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto justify-end">
-                <div className="relative flex-1 sm:w-60 sm:flex-initial">
+                <div className="relative flex-1 sm:w-56 sm:flex-initial">
                   <Search className="w-3.5 h-3.5 text-[#546960] dark:text-[#98aea3] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
@@ -1151,47 +1157,47 @@ export function StatsTab({
             )}
           </div>
 
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm text-left border-collapse">
+          <div className="w-full overflow-x-auto">
+            <table className="w-full text-[13px] text-left border-collapse">
               <thead>
-                <tr className="border-b border-[#dde6e1] dark:border-[#2a3a33] bg-[#f8faf9] dark:bg-[#131c18] text-xs font-semibold text-[#546960] dark:text-[#98aea3]">
-                  <th className="py-3 px-4 w-12">#</th>
-                  <th className="py-3 px-4">Họ và tên</th>
-                  <th className="py-3 px-4">Lớp</th>
-                  <th className="py-3 px-4 text-right">Số lần</th>
-                  <th className="py-3 px-4 text-right">Giám sát</th>
-                  <th className="py-3 px-4 text-right">Điểm cao nhất</th>
-                  <th className="py-3 px-4">Nộp gần nhất</th>
-                  <th className="py-3 px-4 text-right">Thao tác</th>
+                <tr className="border-b border-[#dde6e1] dark:border-[#2a3a33] bg-[#f8faf9] dark:bg-[#131c18] text-xs font-semibold text-[#546960] dark:text-[#98aea3] whitespace-nowrap">
+                  <th className="py-2.5 px-3 w-10 text-center">#</th>
+                  <th className="py-2.5 px-3 min-w-[160px]">Họ và tên</th>
+                  <th className="py-2.5 px-2.5">Lớp</th>
+                  <th className="py-2.5 px-2.5 text-center">Lần</th>
+                  <th className="py-2.5 px-2.5 text-center">Giám sát</th>
+                  <th className="py-2.5 px-2.5 text-right">Điểm</th>
+                  <th className="py-2.5 px-2.5">Nộp gần nhất</th>
+                  <th className="py-2.5 px-3 text-right">Thao tác</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#e5ede8] dark:divide-[#26352e]">
                 {isSwitchingExam ? (
                   Array.from({ length: 4 }).map((_, idx) => (
                     <tr key={idx}>
-                      <td className="py-3 px-4">
-                        <div className="h-4 w-5 rounded bg-[#eaf0ec] dark:bg-[#223029] animate-pulse" />
+                      <td className="py-2.5 px-3">
+                        <div className="h-4 w-5 mx-auto rounded bg-[#eaf0ec] dark:bg-[#223029] animate-pulse" />
                       </td>
-                      <td className="py-3 px-4">
+                      <td className="py-2.5 px-3">
                         <div className="h-4 w-36 rounded bg-[#eaf0ec] dark:bg-[#223029] animate-pulse" />
                       </td>
-                      <td className="py-3 px-4">
-                        <div className="h-4 w-16 rounded bg-[#eaf0ec] dark:bg-[#223029] animate-pulse" />
+                      <td className="py-2.5 px-2.5">
+                        <div className="h-4 w-12 rounded bg-[#eaf0ec] dark:bg-[#223029] animate-pulse" />
                       </td>
-                      <td className="py-3 px-4">
-                        <div className="h-4 w-10 ml-auto rounded bg-[#eaf0ec] dark:bg-[#223029] animate-pulse" />
+                      <td className="py-2.5 px-2.5">
+                        <div className="h-4 w-8 mx-auto rounded bg-[#eaf0ec] dark:bg-[#223029] animate-pulse" />
                       </td>
-                      <td className="py-3 px-4">
+                      <td className="py-2.5 px-2.5">
+                        <div className="h-4 w-10 mx-auto rounded bg-[#eaf0ec] dark:bg-[#223029] animate-pulse" />
+                      </td>
+                      <td className="py-2.5 px-2.5">
                         <div className="h-4 w-12 ml-auto rounded bg-[#eaf0ec] dark:bg-[#223029] animate-pulse" />
                       </td>
-                      <td className="py-3 px-4">
-                        <div className="h-4 w-12 ml-auto rounded bg-[#eaf0ec] dark:bg-[#223029] animate-pulse" />
+                      <td className="py-2.5 px-2.5">
+                        <div className="h-4 w-20 rounded bg-[#eaf0ec] dark:bg-[#223029] animate-pulse" />
                       </td>
-                      <td className="py-3 px-4">
-                        <div className="h-4 w-28 rounded bg-[#eaf0ec] dark:bg-[#223029] animate-pulse" />
-                      </td>
-                      <td className="py-3 px-4">
-                        <div className="h-4 w-6 ml-auto rounded bg-[#eaf0ec] dark:bg-[#223029] animate-pulse" />
+                      <td className="py-2.5 px-3">
+                        <div className="h-4 w-24 ml-auto rounded bg-[#eaf0ec] dark:bg-[#223029] animate-pulse" />
                       </td>
                     </tr>
                   ))
@@ -1212,25 +1218,26 @@ export function StatsTab({
                     const hasFlag = Boolean(
                       rep && (rep.violationCount > 0 || rep.screenshotAttempts > 0 || rep.autoSubmitted),
                     );
+                    const dt = row.submittedAt?.toDate ? row.submittedAt.toDate() : null;
                     return (
                     <tr
                       key={row.studentUid}
                       onClick={() => setViewingStudentUid(row.studentUid)}
                       className="hover:bg-[#f1f7f3] dark:hover:bg-[#1c2b24] transition-colors cursor-pointer group"
                     >
-                      <td className="py-3 px-4 font-mono text-xs text-[#546960] dark:text-[#98aea3] tabular-nums">
+                      <td className="py-2.5 px-3 text-center font-mono text-xs text-[#546960] dark:text-[#98aea3] tabular-nums">
                         {idx + 1}
                       </td>
-                      <td className="py-3 px-4 font-medium text-[#17231e] dark:text-[#e6eee9] group-hover:text-[#14503c] dark:group-hover:text-[#8fd3b6] transition-colors">
+                      <td className="py-2.5 px-3 font-semibold text-[#17231e] dark:text-[#e6eee9] group-hover:text-[#14503c] dark:group-hover:text-[#8fd3b6] transition-colors whitespace-nowrap">
                         {row.studentName}
                       </td>
-                      <td className="py-3 px-4 text-[#546960] dark:text-[#98aea3]">
+                      <td className="py-2.5 px-2.5 text-[#546960] dark:text-[#98aea3] whitespace-nowrap">
                         {row.studentClass || '–'}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono text-xs font-semibold tabular-nums text-[#546960] dark:text-[#98aea3] whitespace-nowrap">
-                        {row.attemptCount} lần
+                      <td className="py-2.5 px-2.5 text-center font-mono text-xs font-semibold tabular-nums text-[#546960] dark:text-[#98aea3] whitespace-nowrap">
+                        {row.attemptCount}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono text-xs tabular-nums whitespace-nowrap">
+                      <td className="py-2.5 px-2.5 text-center font-mono text-xs tabular-nums whitespace-nowrap">
                         {hasFlag && rep ? (
                           <span
                             className="font-semibold text-[#b42318] dark:text-[#fda29b]"
@@ -1246,7 +1253,7 @@ export function StatsTab({
                           <span className="text-[#546960] dark:text-[#98aea3]">–</span>
                         )}
                       </td>
-                      <td className="py-3 px-4 text-right font-mono tabular-nums">
+                      <td className="py-2.5 px-2.5 text-right font-mono tabular-nums whitespace-nowrap">
                         <div className="font-bold text-[#14503c] dark:text-[#8fd3b6]">
                           {row.bestScore.toFixed(2)}
                         </div>
@@ -1256,16 +1263,26 @@ export function StatsTab({
                           </div>
                         )}
                       </td>
-                      <td className="py-3 px-4 font-mono text-xs text-[#546960] dark:text-[#98aea3] tabular-nums whitespace-nowrap">
-                        {row.submittedAt?.toDate
-                          ? row.submittedAt.toDate().toLocaleString('vi-VN')
-                          : 'Vừa nộp'}
+                      <td className="py-2.5 px-2.5 font-mono text-xs text-[#546960] dark:text-[#98aea3] tabular-nums whitespace-nowrap">
+                        {dt ? (
+                          <div className="leading-tight">
+                            <div>{dt.toLocaleDateString('vi-VN')}</div>
+                            <div className="text-[11px] text-[#788e84] dark:text-[#7c9489]">
+                              {dt.toLocaleTimeString('vi-VN', {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </div>
+                          </div>
+                        ) : (
+                          'Vừa nộp'
+                        )}
                       </td>
                       <td
-                        className="py-3 px-4 text-right whitespace-nowrap"
+                        className="py-2.5 px-3 text-right whitespace-nowrap"
                         onClick={(e) => e.stopPropagation()}
                       >
-                        <div className="inline-flex items-center justify-end gap-3">
+                        <div className="inline-flex items-center justify-end gap-1.5">
                           <button
                             type="button"
                             onClick={() => setViewingStudentUid(row.studentUid)}
@@ -1276,13 +1293,13 @@ export function StatsTab({
                           </button>
 
                           {confirmDeleteUid === row.studentUid ? (
-                            <span className="inline-flex items-center gap-2">
+                            <span className="inline-flex items-center gap-1.5">
                               <button
                                 type="button"
                                 onClick={() => void handleResetSingleStudent(row.studentUid, row.studentName)}
                                 className="text-xs font-bold text-[#b42318] dark:text-[#fda29b] hover:underline cursor-pointer"
                               >
-                                Xác nhận xóa
+                                Xác nhận
                               </button>
                               <button
                                 type="button"
@@ -1300,7 +1317,7 @@ export function StatsTab({
                               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#f5c2c0] dark:border-[#5b2523] text-xs font-semibold text-[#b42318] dark:text-[#fda29b] hover:bg-[#fef2f2] dark:hover:bg-[#2b1414] transition-colors whitespace-nowrap cursor-pointer"
                             >
                               <RotateCcw className="w-3.5 h-3.5" />
-                              <span>Cho làm lại</span>
+                              <span>Làm lại</span>
                             </button>
                           )}
                         </div>
