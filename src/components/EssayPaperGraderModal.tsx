@@ -223,6 +223,7 @@ export function EssayPaperGraderModal({
     Record<number, { dataUrl: string; width: number; height: number }>
   >({});
 
+  const deskFrameRef = useRef<HTMLDivElement | null>(null);
   const deskViewportRef = useRef<HTMLDivElement | null>(null);
   const pageContainerRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const stampDragRef = useRef<{
@@ -312,13 +313,34 @@ export function EssayPaperGraderModal({
     };
   }, [decryptedPages, pageRotations]);
 
-  // Keep palette inside ref position without JSX inline styles
+  // Keep palette inside ref position without JSX inline styles & clamp within desk frame on resize
   useEffect(() => {
     const el = paletteBoxRef.current;
     if (!el) return;
     el.style.left = `${palettePos.x}px`;
     el.style.top = `${palettePos.y}px`;
   }, [palettePos]);
+
+  useEffect(() => {
+    const frame = deskFrameRef.current;
+    if (!frame || typeof ResizeObserver === 'undefined') return;
+    const clampToFrame = () => {
+      const box = paletteBoxRef.current;
+      const boxW = box?.offsetWidth || 268;
+      const boxH = box?.offsetHeight || 120;
+      const maxX = Math.max(8, frame.clientWidth - boxW - 8);
+      const maxY = Math.max(8, frame.clientHeight - Math.min(boxH, 160) - 8);
+      setPalettePos((curr) => {
+        const clampedX = Math.max(8, Math.min(maxX, curr.x));
+        const clampedY = Math.max(8, Math.min(maxY, curr.y));
+        if (clampedX === curr.x && clampedY === curr.y) return curr;
+        return { x: Math.round(clampedX), y: Math.round(clampedY) };
+      });
+    };
+    const ro = new ResizeObserver(clampToFrame);
+    ro.observe(frame);
+    return () => ro.disconnect();
+  }, []);
 
   const buildCurrentGradingPayload = useCallback(
     (overrides?: Partial<EssayManualGrading>): EssayManualGrading => ({
@@ -522,9 +544,12 @@ export function EssayPaperGraderModal({
   const handlePaletteGripPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     const drag = paletteDragRef.current;
     if (!drag) return;
-    const desk = deskViewportRef.current;
-    const maxW = desk ? Math.max(260, desk.clientWidth - 280) : 800;
-    const maxH = desk ? Math.max(180, desk.clientHeight - 160) : 500;
+    const frame = deskFrameRef.current || deskViewportRef.current;
+    const box = paletteBoxRef.current;
+    const boxW = box?.offsetWidth || 268;
+    const boxH = box?.offsetHeight || 120;
+    const maxW = frame ? Math.max(8, frame.clientWidth - boxW - 8) : 800;
+    const maxH = frame ? Math.max(8, frame.clientHeight - Math.min(boxH, 160) - 8) : 500;
     const nextX = Math.max(8, Math.min(maxW, drag.originX + (e.clientX - drag.startClientX)));
     const nextY = Math.max(8, Math.min(maxH, drag.originY + (e.clientY - drag.startClientY)));
     setPalettePos({ x: Math.round(nextX), y: Math.round(nextY) });
@@ -938,16 +963,16 @@ export function EssayPaperGraderModal({
 
       {/* Main 2-Zone Body */}
       <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
-        {/* Left/Center Zone: Student Paper Desk + Floating Score Palette */}
+        {/* Left/Center Zone: Non-scrolling Desk Frame (keeps Floating Score Palette fixed while paper scrolls) */}
         <div
-          ref={deskViewportRef}
-          className="relative flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-6"
+          ref={deskFrameRef}
+          className="relative flex-1 min-h-0 flex flex-col overflow-hidden"
         >
           {/* Floating Score Palette ("Giao diện nổi chọn con điểm") */}
           <aside
             ref={paletteBoxRef}
             aria-label="Bảng chọn con điểm nổi"
-            className="fixed lg:absolute z-30 w-[268px] rounded-xl bg-white/95 dark:bg-[#1a2621]/95 backdrop-blur-md border border-[#cdd9d2] dark:border-[#34463d] shadow-xl select-none"
+            className="absolute z-30 w-[268px] max-h-[calc(100%-24px)] overflow-y-auto rounded-xl bg-white/95 dark:bg-[#1a2621]/95 backdrop-blur-md border border-[#cdd9d2] dark:border-[#34463d] shadow-xl select-none"
           >
             {/* Draggable Grip Bar */}
             <div
@@ -1110,8 +1135,12 @@ export function EssayPaperGraderModal({
             )}
           </aside>
 
-          {/* Student Paper Pages */}
-          {decrypting ? (
+          {/* Scrollable Student Paper Pages */}
+          <div
+            ref={deskViewportRef}
+            className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-6"
+          >
+            {decrypting ? (
             <div className="py-24 text-center space-y-3">
               <Loader2 className="w-8 h-8 animate-spin mx-auto text-[#14503c]" />
               <p className="text-sm text-[#546960] dark:text-[#98aea3]">
@@ -1278,6 +1307,7 @@ export function EssayPaperGraderModal({
               })}
             </div>
           )}
+          </div>
         </div>
 
         {/* Right Zone: Component Scores, Stamp Editor & Virtual Grade Slip ("Phiếu làm bài (ảo)") */}
