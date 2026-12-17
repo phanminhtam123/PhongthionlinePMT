@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ExternalLink,
   FolderLock,
+  GraduationCap,
   Link2,
   Loader2,
   Lock,
@@ -107,6 +108,7 @@ interface MyExamsTabProps {
   onUpdateSolutionVideoUrl?: (exam: ExamKeyRecord, videoUrl: string) => Promise<void>;
   onDeleteCloudExam: (code: string) => Promise<void>;
   onOpenExamInApp: (targetUrl: string) => void;
+  onPreviewAsStudent?: (exam: ExamKeyRecord) => void;
   onCreateNewExam: () => void;
   onNotify: (msg: string) => void;
 }
@@ -151,6 +153,7 @@ export function MyExamsTab({
   onUpdateSolutionVideoUrl,
   onDeleteCloudExam,
   onOpenExamInApp,
+  onPreviewAsStudent,
   onCreateNewExam,
   onNotify,
 }: MyExamsTabProps) {
@@ -1230,6 +1233,18 @@ export function MyExamsTab({
                           <Lock className="w-3.5 h-3.5" />
                         )}
                         <span>{item.locked ? 'Mở khóa link' : 'Khóa link'}</span>
+                      </button>
+                    )}
+
+                    {onPreviewAsStudent && (
+                      <button
+                        type="button"
+                        onClick={() => onPreviewAsStudent(item)}
+                        title="Xem đề với giao diện làm bài của học sinh"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#14503c]/45 dark:border-[#8fd3b6]/45 bg-[#edf6f1] dark:bg-[#163026] text-[#14503c] dark:text-[#8fd3b6] text-xs font-semibold hover:brightness-95 transition-all whitespace-nowrap cursor-pointer"
+                      >
+                        <GraduationCap className="w-3.5 h-3.5" />
+                        <span>Giao diện HS</span>
                       </button>
                     )}
 

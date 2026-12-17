@@ -26,6 +26,7 @@ import {
   QrCode,
   RefreshCw,
   Repeat,
+  RotateCcw,
   Rows2,
   Send,
   Shuffle,
@@ -37,6 +38,19 @@ import {
   XCircle,
 } from 'lucide-react';
 import type { User } from 'firebase/auth';
+import {
+  buildQuestionAttachmentId,
+  deleteQuestionSubmissionAttachment,
+  fetchMyStudentRegistration,
+  fetchMySubmission,
+  fetchPublishedExam,
+  formatFirestoreErrorForUser,
+  listSubmissionQuestionAttachments,
+  processQuestionImageFiles,
+  readAndValidateQuestionPdfFile,
+  saveQuestionSubmissionAttachment,
+  submitExamAnswers,
+} from '../lib/firebase';
 import {
   FIELD_LIMITS,
   describeExamResultOptions,
@@ -55,16 +69,11 @@ import {
   type ExamRoomStudentOverride,
   type PortableExamPayload,
   type PublishedExam,
+  type QuestionAttachmentImageItem,
+  type QuestionSubmissionAttachment,
   type SubmissionAttempt,
   type SubmissionRecord,
 } from '../types/exam';
-import {
-  fetchMyStudentRegistration,
-  fetchMySubmission,
-  fetchPublishedExam,
-  formatFirestoreErrorForUser,
-  submitExamAnswers,
-} from '../lib/firebase';
 import { slugifyFilename } from '../lib/webExport';
 import { calculateExamScore, gradeQuestionPart } from '../lib/mathParser';
 import { analyzeStudentPerformance } from '../lib/studentFeedback';
@@ -109,6 +118,7 @@ interface StudentExamViewProps {
   examCode?: string;
   portableExam?: PortableExamPayload | null;
   roomOverride?: ExamRoomStudentOverride | null;
+  previewSimulation?: boolean;
   user: User | null;
   classroomSession?: ClassroomStudentSession | null;
   uiPrefs?: UiPreferences;
@@ -160,6 +170,7 @@ export function StudentExamView({
   examCode = '',
   portableExam = null,
   roomOverride = null,
+  previewSimulation = false,
   user,
   classroomSession = null,
   uiPrefs,
@@ -188,6 +199,8 @@ export function StudentExamView({
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
   const [confirmSubmit, setConfirmSubmit] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [recheckingRetake, setRecheckingRetake] = useState(false);
+  const [confirmPortableReset, setConfirmPortableReset] = useState(false);
   const [submittedRecord, setSubmittedRecord] = useState<{
     studentName: string;
     studentClass: string;
@@ -221,6 +234,14 @@ export function StudentExamView({
   const webcamStreamRef = useRef<MediaStream | null>(null);
   webcamStreamRef.current = webcamStream;
   const antiCheatReportRef = useRef<AntiCheatReport>(createInitialAntiCheatReport(false));
+  const suspendFocusDetectionRef = useRef<number>(0);
+  const [attachmentsByKey, setAttachmentsByKey] = useState<
+    Record<string, QuestionSubmissionAttachment>
+  >({});
+  const [attachmentBusyByKey, setAttachmentBusyByKey] = useState<Record<string, boolean>>({});
+  const [attachmentErrByKey, setAttachmentErrByKey] = useState<Record<string, string>>({});
+  const attachmentsByKeyRef = useRef(attachmentsByKey);
+  attachmentsByKeyRef.current = attachmentsByKey;
   const fallbackShuffleSeedRef = useRef<string>(Math.random().toString(36).slice(2, 10));
   const reviewSectionRef = useRef<HTMLDivElement>(null);
   const takingQuestionRefs = useRef<Record<number, HTMLDivElement | null>>({});
@@ -566,8 +587,12 @@ export function StudentExamView({
   useEffect(() => {
     let cancelled = false;
     setConfirmSubmit(false);
+    setConfirmPortableReset(false);
     setSubmittedRecord(null);
     setFlaggedMap({});
+    setAttachmentsByKey({});
+    setAttachmentBusyByKey({});
+    setAttachmentErrByKey({});
     setActiveQuestionIndex(0);
     setCurrentAttemptNumber(1);
     setSelectedReviewAttemptNumber(null);
@@ -579,6 +604,13 @@ export function StudentExamView({
     if (mode === 'portable') {
       if (!portableExam) {
         setStage('not_found');
+        return;
+      }
+      if (previewSimulation) {
+        setStudentName((prev) => prev || 'Học sinh (Xem thử)');
+        setStudentClass((prev) => prev || portableExam.cls || '12A1');
+        setAnswers(portableExam.qs.map(() => ''));
+        setStage('entry');
         return;
       }
       setStudentClass(portableExam.cls || '');
@@ -632,14 +664,19 @@ export function StudentExamView({
     const cleanCode = examCode.trim().toLowerCase();
     const initialUid = activeStudentUid;
 
-    // Fetch exam (bypass cache so lock/unlock updates apply immediately) and prior submission in parallel!
+    // Fetch exam (bypass cache so lock/unlock updates apply immediately), prior submission & question attachments in parallel!
     const examPromise = fetchPublishedExam(cleanCode, { forceFresh: true });
     const subPromise = initialUid
       ? fetchMySubmission(cleanCode, initialUid, { forceFresh: true }).catch(() => null)
       : Promise.resolve<SubmissionRecord | null>(null);
+    const attPromise = initialUid
+      ? listSubmissionQuestionAttachments(cleanCode, initialUid, {
+          classCode: classroomSession?.classroom.code,
+        }).catch(() => [] as QuestionSubmissionAttachment[])
+      : Promise.resolve<QuestionSubmissionAttachment[]>([]);
 
-    Promise.all([examPromise, subPromise])
-      .then(([exam, prevSub]) => {
+    Promise.all([examPromise, subPromise, attPromise])
+      .then(([exam, prevSub, prevAtts]) => {
         if (cancelled) return;
         if (!exam) {
           setOnlineExam(null);
@@ -649,6 +686,14 @@ export function StudentExamView({
         setOnlineExam(exam);
         setStudentClass((prev) => prev || exam.cls || '');
         setAnswers(exam.qs.map(() => ''));
+
+        if (prevAtts.length > 0) {
+          const map: Record<string, QuestionSubmissionAttachment> = {};
+          for (const item of prevAtts) {
+            map[`${item.attemptNumber}:${item.questionIndex}`] = item;
+          }
+          setAttachmentsByKey(map);
+        }
 
         if (prevSub && exam.ownerId !== user?.uid) {
           const prevAttempts = getSubmissionAttempts(prevSub);
@@ -668,6 +713,13 @@ export function StudentExamView({
           setStage('submitted');
           return;
         }
+        if (!prevSub) {
+          try {
+            localStorage.removeItem(`math_exam_pending_sub_${cleanCode}`);
+          } catch {
+            // ignore storage errors
+          }
+        }
         setStage('entry');
       })
       .catch(() => {
@@ -680,13 +732,64 @@ export function StudentExamView({
     return () => {
       cancelled = true;
     };
-  }, [mode, examCode, portableExam]);
+  }, [mode, examCode, portableExam, previewSimulation]);
 
   // Effect 2: React smoothly when student logs in AFTER the exam is already loaded —
   // never flashes loading or loses answers; auto-syncs an un-synced submission if student just logged in on the result screen!
   useEffect(() => {
     if (mode !== 'online' || !onlineExam || !activeStudentUid) return;
     const ownerPreview = Boolean(user && onlineExam.ownerId === user.uid);
+
+    // Push any local-only per-question attachments once student signs in, and load any cloud attachments
+    const localPending = Object.entries(attachmentsByKeyRef.current).filter(
+      ([, item]) => item.studentUid === 'local',
+    );
+    if (localPending.length > 0) {
+      Promise.all(
+        localPending.map(async ([key, item]) => {
+          try {
+            const saved = await saveQuestionSubmissionAttachment({
+              examCode: onlineExam.code,
+              attemptNumber: item.attemptNumber,
+              questionIndex: item.questionIndex,
+              kind: item.kind,
+              fileName: item.fileName,
+              images: item.images,
+              pdfBase64: item.pdfBase64 || item.pdfChunk0,
+              totalBytes: item.totalBytes,
+              classroomSession,
+            });
+            return [key, saved] as const;
+          } catch {
+            return null;
+          }
+        }),
+      ).then((results) => {
+        const updates: Record<string, QuestionSubmissionAttachment> = {};
+        for (const pair of results) {
+          if (pair) updates[pair[0]] = pair[1];
+        }
+        if (Object.keys(updates).length > 0) {
+          setAttachmentsByKey((prev) => ({ ...prev, ...updates }));
+        }
+      });
+    } else {
+      listSubmissionQuestionAttachments(onlineExam.code, activeStudentUid, {
+        classCode: classroomSession?.classroom.code,
+      })
+        .then((atts) => {
+          if (atts.length === 0) return;
+          setAttachmentsByKey((prev) => {
+            const next = { ...prev };
+            for (const item of atts) {
+              const k = `${item.attemptNumber}:${item.questionIndex}`;
+              if (!next[k]) next[k] = item;
+            }
+            return next;
+          });
+        })
+        .catch(() => {});
+    }
 
     if (
       stageRef.current === 'submitted' &&
@@ -758,11 +861,12 @@ export function StudentExamView({
     [roomOverride?.antiCheat, activeExam],
   );
 
-  const storageKey = activeExam
-    ? roomOverride
-      ? `math_exam_end_${mode}_room_${roomOverride.roomCode}_${activeExam.code}`
-      : `math_exam_end_${mode}_${activeExam.code}`
-    : '';
+  const storageKey =
+    activeExam && !previewSimulation
+      ? roomOverride
+        ? `math_exam_end_${mode}_room_${roomOverride.roomCode}_${activeExam.code}`
+        : `math_exam_end_${mode}_${activeExam.code}`
+      : '';
 
   const finishExam = async (autoTimeUp = false, autoViolationSubmit = false) => {
     if (!activeExam || submitting) return;
@@ -858,7 +962,7 @@ export function StudentExamView({
       } catch {
         // ignore storage restrictions
       }
-    } else if (mode === 'portable') {
+    } else if (mode === 'portable' && !previewSimulation) {
       try {
         const key = `math_exam_portable_done_${window.location.hash.slice(0, 64)}`;
         sessionStorage.setItem(key, JSON.stringify(record));
@@ -898,27 +1002,324 @@ export function StudentExamView({
     }
   };
 
+  const handleResetPortableExam = () => {
+    if (mode !== 'portable' || !activeExam) return;
+    if (!previewSimulation) {
+      try {
+        const doneKey = `math_exam_portable_done_${window.location.hash.slice(0, 64)}`;
+        sessionStorage.removeItem(doneKey);
+        if (storageKey) localStorage.removeItem(storageKey);
+      } catch {
+        // ignore storage restrictions
+      }
+    }
+    setSubmittedRecord(null);
+    setCurrentAttemptNumber(1);
+    setSelectedReviewAttemptNumber(null);
+    setAnswers(activeExam.qs.map(() => ''));
+    setFlaggedMap({});
+    setAttachmentsByKey({});
+    setAttachmentBusyByKey({});
+    setAttachmentErrByKey({});
+    setActiveQuestionIndex(0);
+    setConfirmSubmit(false);
+    setConfirmPortableReset(false);
+    setReviewFilter('all');
+    setStudentViewMode('details');
+    setCelebrationKey(0);
+    setCelebrationScore(null);
+    stopCelebrationSound();
+    setStage('entry');
+    onNotify('Đã xóa kết quả cũ. Em có thể làm lại bài thi từ đầu.');
+  };
+
+  const handlePrepareFilePicker = useCallback(() => {
+    suspendFocusDetectionRef.current = Date.now() + 30_000;
+  }, []);
+
+  const handleSubmitQuestionAttachment = useCallback(
+    async (
+      canonIdx: number,
+      displayNum: number,
+      attemptNum: number,
+      payload: { kind: 'images' | 'pdf'; files: File[] },
+    ): Promise<boolean> => {
+      if (!activeExam) return false;
+      const key = `${attemptNum}:${canonIdx}`;
+      setAttachmentBusyByKey((prev) => ({ ...prev, [key]: true }));
+      setAttachmentErrByKey((prev) => {
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      });
+      try {
+        let imagesPayload: QuestionAttachmentImageItem[] | undefined;
+        let pdfPayload: { fileName: string; base64: string; totalBytes: number } | undefined;
+        let fileName = '';
+
+        if (payload.kind === 'images') {
+          imagesPayload = await processQuestionImageFiles(payload.files, 0);
+          fileName = imagesPayload[0]?.fileName || `cau-${displayNum}.jpg`;
+        } else {
+          const firstPdf = payload.files[0];
+          if (!firstPdf) {
+            throw new Error('Chưa chọn tệp PDF.');
+          }
+          pdfPayload = await readAndValidateQuestionPdfFile(firstPdf);
+          fileName = pdfPayload.fileName;
+        }
+
+        const canSyncNow = mode === 'online' && Boolean(user || classroomSession);
+        if (canSyncNow) {
+          const saved = await saveQuestionSubmissionAttachment({
+            examCode: activeExam.code,
+            attemptNumber: attemptNum,
+            questionIndex: canonIdx,
+            kind: payload.kind,
+            fileName,
+            images: imagesPayload,
+            pdfBase64: pdfPayload?.base64,
+            totalBytes: pdfPayload?.totalBytes,
+            classroomSession,
+          });
+          setAttachmentsByKey((prev) => ({ ...prev, [key]: saved }));
+          onNotify(`Đã gửi bài làm câu ${displayNum} thành công!`);
+          return true;
+        }
+
+        const totalBytes =
+          payload.kind === 'images'
+            ? (imagesPayload || []).reduce((sum, img) => sum + img.bytes, 0)
+            : pdfPayload?.totalBytes || 0;
+        const localRecord: QuestionSubmissionAttachment = {
+          id: buildQuestionAttachmentId(attemptNum, canonIdx),
+          examCode: activeExam.code,
+          studentUid: 'local',
+          classCode: '',
+          attemptNumber: attemptNum,
+          questionIndex: canonIdx,
+          kind: payload.kind,
+          fileName,
+          mimeType: payload.kind === 'pdf' ? 'application/pdf' : 'image/jpeg',
+          totalBytes: Math.max(1, totalBytes),
+          chunkCount: payload.kind === 'pdf' ? 1 : 0,
+          ...(payload.kind === 'images' ? { images: imagesPayload } : {}),
+          ...(payload.kind === 'pdf' ? { pdfBase64: pdfPayload?.base64 || '' } : {}),
+          submittedAtMs: Date.now(),
+        };
+        setAttachmentsByKey((prev) => ({ ...prev, [key]: localRecord }));
+        onNotify(
+          mode === 'online'
+            ? `Đã lưu tạm bài làm câu ${displayNum} trên máy (hãy đăng nhập để đồng bộ về giáo viên).`
+            : `Đã đính kèm bài làm câu ${displayNum} thành công!`,
+        );
+        return true;
+      } catch (err) {
+        const msg = formatFirestoreErrorForUser(
+          err,
+          `Chưa gửi được bài làm câu ${displayNum}. Em hãy thử lại.`,
+        );
+        setAttachmentErrByKey((prev) => ({ ...prev, [key]: msg }));
+        onNotify(msg);
+        return false;
+      } finally {
+        setAttachmentBusyByKey((prev) => {
+          const next = { ...prev };
+          delete next[key];
+          return next;
+        });
+      }
+    },
+    [activeExam, mode, user, classroomSession, onNotify],
+  );
+
+  const handleRemoveQuestionAttachment = useCallback(
+    async (canonIdx: number, displayNum: number, attemptNum: number) => {
+      if (!activeExam) return;
+      const key = `${attemptNum}:${canonIdx}`;
+      const existing = attachmentsByKeyRef.current[key];
+      setAttachmentBusyByKey((prev) => ({ ...prev, [key]: true }));
+      try {
+        if (mode === 'online' && activeStudentUid && existing && existing.studentUid !== 'local') {
+          await deleteQuestionSubmissionAttachment(
+            activeExam.code,
+            activeStudentUid,
+            attemptNum,
+            canonIdx,
+          );
+        }
+        setAttachmentsByKey((prev) => {
+          const next = { ...prev };
+          delete next[key];
+          return next;
+        });
+        onNotify(`Đã xóa bài gửi của câu ${displayNum}.`);
+      } catch (err) {
+        const msg = formatFirestoreErrorForUser(err, `Không xóa được bài gửi câu ${displayNum}.`);
+        setAttachmentErrByKey((prev) => ({ ...prev, [key]: msg }));
+        onNotify(msg);
+      } finally {
+        setAttachmentBusyByKey((prev) => {
+          const next = { ...prev };
+          delete next[key];
+          return next;
+        });
+      }
+    },
+    [activeExam, activeStudentUid, mode, onNotify],
+  );
+
+  const handleRecheckRetakeEligibility = async () => {
+    if (mode !== 'online' || !activeExam || recheckingRetake) return;
+    setRecheckingRetake(true);
+    try {
+      let targetCode = activeExam.code.trim().toLowerCase();
+      let roomMaxOverride: number | null = null;
+      if (roomOverride?.onRecheckEligibility) {
+        const roomRes = await roomOverride.onRecheckEligibility();
+        if (roomRes && typeof roomRes === 'object') {
+          if (typeof roomRes.maxAttempts === 'number') {
+            roomMaxOverride = normalizeMaxAttempts(roomRes.maxAttempts);
+          }
+          if (roomRes.examCode && roomRes.examCode.trim().toLowerCase() !== targetCode) {
+            try {
+              if (storageKey) localStorage.removeItem(storageKey);
+              if (pendingBackupKey) localStorage.removeItem(pendingBackupKey);
+            } catch {
+              // ignore storage errors
+            }
+            onNotify(`Giáo viên đã đặt lại bài thi và phát mã đề mới (${roomRes.examCode}).`);
+            return;
+          }
+        }
+      }
+
+      const [freshExam, freshSub] = await Promise.all([
+        fetchPublishedExam(targetCode, { forceFresh: true }),
+        activeStudentUid
+          ? fetchMySubmission(targetCode, activeStudentUid, { forceFresh: true }).catch(() => null)
+          : Promise.resolve<SubmissionRecord | null>(null),
+      ]);
+
+      if (!freshExam) {
+        onNotify('Đề thi hiện không còn khả dụng trên hệ thống.');
+        return;
+      }
+      setOnlineExam(freshExam);
+
+      if (!freshSub) {
+        try {
+          if (storageKey) localStorage.removeItem(storageKey);
+          if (pendingBackupKey) localStorage.removeItem(pendingBackupKey);
+        } catch {
+          // ignore storage errors
+        }
+        setSubmittedRecord(null);
+        setCurrentAttemptNumber(1);
+        setSelectedReviewAttemptNumber(null);
+        setAnswers(freshExam.qs.map(() => ''));
+        setFlaggedMap({});
+        setAttachmentsByKey({});
+        setActiveQuestionIndex(0);
+        setConfirmSubmit(false);
+        setReviewFilter('all');
+        setStudentViewMode('details');
+        setCelebrationKey(0);
+        setCelebrationScore(null);
+        stopCelebrationSound();
+        setStage('entry');
+        onNotify('Bài nộp trước đó đã được giáo viên đặt lại. Em có thể bắt đầu làm lại bài!');
+        return;
+      }
+
+      const freshAttempts = getSubmissionAttempts(freshSub);
+      const freshCount = getSubmissionAttemptCount(freshSub);
+      setSubmittedRecord({
+        studentName: freshSub.studentName,
+        studentClass: freshSub.studentClass,
+        answers: freshSub.answers,
+        attempts: freshAttempts,
+        attemptCount: freshCount,
+        ...(freshSub.antiCheatReport ? { antiCheatReport: freshSub.antiCheatReport } : {}),
+        syncedToTeacher: true,
+        syncStatus: 'synced',
+      });
+      setCurrentAttemptNumber(freshCount);
+      setSelectedReviewAttemptNumber(freshCount);
+
+      const resolvedMax =
+        roomMaxOverride !== null
+          ? roomMaxOverride
+          : roomOverride
+            ? normalizeMaxAttempts(roomOverride.maxAttempts)
+            : normalizeMaxAttempts(freshExam.maxAttempts);
+      const stillLocked = Boolean(freshExam.locked);
+      const canNow =
+        !stillLocked &&
+        (resolvedMax === 0 || freshCount < resolvedMax) &&
+        freshCount < FIELD_LIMITS.MAX_ATTEMPTS_MAX;
+
+      if (canNow) {
+        onNotify('Đã cập nhật trạng thái từ giáo viên! Em đã có thể làm lại bài thi.');
+      } else if (stillLocked) {
+        onNotify('Đề thi vẫn đang khóa. Hãy liên hệ giáo viên nếu cần mở lại.');
+      } else {
+        onNotify('Chưa có lượt làm lại mới. Hãy liên hệ giáo viên nếu cần đặt lại bài thi.');
+      }
+    } catch (err) {
+      onNotify(formatFirestoreErrorForUser(err, 'Không kiểm tra được trạng thái làm lại lúc này.'));
+    } finally {
+      setRecheckingRetake(false);
+    }
+  };
+
   const handleStartRetake = async () => {
     if (!activeExam) return;
-    const prevCount = submittedRecord?.attemptCount || submittedRecord?.attempts.length || 0;
-    const allowedMax = effectiveMaxAttempts;
+    let prevCount = submittedRecord?.attemptCount || submittedRecord?.attempts.length || 0;
+    let allowedMax = effectiveMaxAttempts;
 
     if (mode === 'online' && onlineExam && !isOwnerPreview) {
       try {
-        const fresh = await fetchPublishedExam(onlineExam.code, { forceFresh: true });
+        const [fresh, freshSub] = await Promise.all([
+          fetchPublishedExam(onlineExam.code, { forceFresh: true }),
+          activeStudentUid
+            ? fetchMySubmission(onlineExam.code, activeStudentUid, { forceFresh: true }).catch(() => undefined)
+            : Promise.resolve(undefined),
+        ]);
         if (fresh) {
           setOnlineExam(fresh);
           if (fresh.locked) {
             onNotify('Link làm bài đã bị giáo viên khóa, không thể làm lại.');
             return;
           }
-          const freshMax = roomOverride
+          allowedMax = roomOverride
             ? normalizeMaxAttempts(roomOverride.maxAttempts)
             : normalizeMaxAttempts(fresh.maxAttempts);
-          if (freshMax > 0 && prevCount >= freshMax) {
-            onNotify(`Em đã sử dụng hết ${freshMax} lượt làm bài cho đề thi này.`);
-            return;
+        }
+        if (freshSub === null) {
+          // Teacher deleted the previous submission completely; restart fresh at attempt #1
+          try {
+            if (storageKey) localStorage.removeItem(storageKey);
+            if (pendingBackupKey) localStorage.removeItem(pendingBackupKey);
+          } catch {
+            // ignore storage errors
           }
+          setSubmittedRecord(null);
+          prevCount = 0;
+        } else if (freshSub) {
+          const syncedAttempts = getSubmissionAttempts(freshSub);
+          const syncedCount = getSubmissionAttemptCount(freshSub);
+          prevCount = syncedCount;
+          setSubmittedRecord({
+            studentName: freshSub.studentName,
+            studentClass: freshSub.studentClass,
+            answers: freshSub.answers,
+            attempts: syncedAttempts,
+            attemptCount: syncedCount,
+            ...(freshSub.antiCheatReport ? { antiCheatReport: freshSub.antiCheatReport } : {}),
+            syncedToTeacher: true,
+            syncStatus: 'synced',
+          });
         }
       } catch {
         // fallback to cached state
@@ -950,6 +1351,7 @@ export function StudentExamView({
     setFlaggedMap({});
     setActiveQuestionIndex(0);
     setConfirmSubmit(false);
+    setConfirmPortableReset(false);
     setReviewFilter('all');
     setStudentViewMode('details');
     setCelebrationKey(0);
@@ -957,7 +1359,7 @@ export function StudentExamView({
     unlockCelebrationAudio();
 
     let camReady = webcamStreamRef.current;
-    if (effectiveAntiCheat.enabled && effectiveAntiCheat.requireWebcam && !camReady) {
+    if (!previewSimulation && effectiveAntiCheat.enabled && effectiveAntiCheat.requireWebcam && !camReady) {
       camReady = await handleRequestEntryWebcam();
       if (!camReady) return;
     }
@@ -971,6 +1373,7 @@ export function StudentExamView({
         setStudentClass(submittedRecord.studentClass);
       }
       if (
+        !previewSimulation &&
         effectiveAntiCheat.enabled &&
         effectiveAntiCheat.requireFullscreen &&
         document.documentElement.requestFullscreen &&
@@ -1007,15 +1410,17 @@ export function StudentExamView({
     }
 
     let endAt = Date.now() + durationMins * 60000;
-    try {
-      const saved = Number(localStorage.getItem(storageKey));
-      if (saved && saved > Date.now() - 60000) {
-        endAt = saved;
-      } else {
-        localStorage.setItem(storageKey, String(endAt));
+    if (storageKey) {
+      try {
+        const saved = Number(localStorage.getItem(storageKey));
+        if (saved && saved > Date.now() - 60000) {
+          endAt = saved;
+        } else {
+          localStorage.setItem(storageKey, String(endAt));
+        }
+      } catch {
+        // ignore
       }
-    } catch {
-      // ignore
     }
     if (roomOverride?.endAtMs && roomOverride.endAtMs > Date.now()) {
       endAt = Math.min(endAt, roomOverride.endAtMs);
@@ -1084,11 +1489,15 @@ export function StudentExamView({
 
   const answeredCount = useMemo(
     () =>
-      answers.filter((a) => {
-        const clean = String(a || '').replace(/-/g, '').trim();
-        return clean.length > 0;
+      shuffledView.qs.filter((q, idx) => {
+        if (isAnswerFilled(answers[idx])) return true;
+        if (q.type === 'tl') {
+          const canonIdx = shuffledView.plan.questionOrder[idx] ?? idx;
+          return Boolean(attachmentsByKey[`${currentAttemptNumber}:${canonIdx}`]);
+        }
+        return false;
       }).length,
-    [answers],
+    [shuffledView, answers, attachmentsByKey, currentAttemptNumber],
   );
 
   if (stage === 'loading') {
@@ -1367,12 +1776,13 @@ export function StudentExamView({
                 return;
               }
               let camReady = webcamStreamRef.current;
-              if (effectiveAntiCheat.enabled && effectiveAntiCheat.requireWebcam && !camReady) {
+              if (!previewSimulation && effectiveAntiCheat.enabled && effectiveAntiCheat.requireWebcam && !camReady) {
                 camReady = await handleRequestEntryWebcam();
                 if (!camReady) return;
               }
               antiCheatReportRef.current = createInitialAntiCheatReport(Boolean(camReady));
               if (
+                !previewSimulation &&
                 effectiveAntiCheat.enabled &&
                 effectiveAntiCheat.requireFullscreen &&
                 document.documentElement.requestFullscreen &&
@@ -1411,7 +1821,14 @@ export function StudentExamView({
   if (stage === 'taking') {
     const durationMins = effectiveExamMinutes;
     const totalQs = shuffledView.qs.length;
-    const answeredFlags = shuffledView.qs.map((_, idx) => isAnswerFilled(answers[idx]));
+    const answeredFlags = shuffledView.qs.map((q, idx) => {
+      if (isAnswerFilled(answers[idx])) return true;
+      if (q.type === 'tl') {
+        const canonIdx = shuffledView.plan.questionOrder[idx] ?? idx;
+        return Boolean(attachmentsByKey[`${currentAttemptNumber}:${canonIdx}`]);
+      }
+      return false;
+    });
     const flaggedFlags = shuffledView.qs.map((_, idx) => Boolean(flaggedMap[idx]));
     const flaggedCount = flaggedFlags.filter(Boolean).length;
     const safeActiveIdx = Math.min(Math.max(0, activeQuestionIndex), Math.max(0, totalQs - 1));
@@ -1504,7 +1921,7 @@ export function StudentExamView({
     return (
       <div className="space-y-5">
         <ExamAntiCheatRuntime
-          active={stage === 'taking'}
+          active={stage === 'taking' && !previewSimulation}
           config={effectiveAntiCheat}
           studentName={studentName.trim() || classroomSession?.member.fullName || user?.displayName || 'Học sinh'}
           studentIdentifier={
@@ -1517,6 +1934,7 @@ export function StudentExamView({
           webcamStream={webcamStream}
           onUpdateWebcamStream={setWebcamStream}
           reportRef={antiCheatReportRef}
+          suspendFocusDetectionRef={suspendFocusDetectionRef}
           onAutoSubmitViolation={() => {
             void finishExam(false, true);
           }}
@@ -1723,24 +2141,52 @@ export function StudentExamView({
                   </div>
                 )}
 
-                <QuestionCard
-                  key={safeActiveIdx}
-                  question={activeQuestion}
-                  index={safeActiveIdx}
-                  mode="take"
-                  studentAnswer={answers[safeActiveIdx] || ''}
-                  examFontSize={effectivePrefs.examFontSize}
-                  mcColumns={effectivePrefs.mcColumns}
-                  flagged={Boolean(flaggedMap[safeActiveIdx])}
-                  onToggleFlag={() => toggleFlagQuestion(safeActiveIdx)}
-                  onChange={(val) => {
-                    setAnswers((prev) => {
-                      const next = [...prev];
-                      next[safeActiveIdx] = val;
-                      return next;
-                    });
-                  }}
-                />
+                {(() => {
+                  const activeCanonIdx = shuffledView.plan.questionOrder[safeActiveIdx] ?? safeActiveIdx;
+                  const activeAttKey = `${currentAttemptNumber}:${activeCanonIdx}`;
+                  const activeAtt = attachmentsByKey[activeAttKey] || null;
+                  return (
+                    <QuestionCard
+                      key={safeActiveIdx}
+                      question={activeQuestion}
+                      index={safeActiveIdx}
+                      mode="take"
+                      studentAnswer={answers[safeActiveIdx] || ''}
+                      examFontSize={effectivePrefs.examFontSize}
+                      mcColumns={effectivePrefs.mcColumns}
+                      flagged={Boolean(flaggedMap[safeActiveIdx])}
+                      onToggleFlag={() => toggleFlagQuestion(safeActiveIdx)}
+                      onChange={(val) => {
+                        setAnswers((prev) => {
+                          const next = [...prev];
+                          next[safeActiveIdx] = val;
+                          return next;
+                        });
+                      }}
+                      attachment={activeAtt}
+                      attachmentBusy={Boolean(attachmentBusyByKey[activeAttKey])}
+                      attachmentError={attachmentErrByKey[activeAttKey] || ''}
+                      attachmentLocalOnly={activeAtt?.studentUid === 'local'}
+                      onPrepareFilePicker={handlePrepareFilePicker}
+                      onSubmitAttachment={(payload) =>
+                        handleSubmitQuestionAttachment(
+                          activeCanonIdx,
+                          safeActiveIdx + 1,
+                          currentAttemptNumber,
+                          payload,
+                        )
+                      }
+                      onRemoveAttachment={() =>
+                        handleRemoveQuestionAttachment(
+                          activeCanonIdx,
+                          safeActiveIdx + 1,
+                          currentAttemptNumber,
+                        )
+                      }
+                      onNotify={onNotify}
+                    />
+                  );
+                })()}
 
                 {/* Single-question navigation footer */}
                 <div className="bg-[var(--card-bg)] border border-[var(--card-border)] rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-2.5">
@@ -1818,7 +2264,7 @@ export function StudentExamView({
               <div className="space-y-6">
                 {sections.map((sec) => {
                   const meta = SECTION_META[sec.type];
-                  const doneInSec = sec.items.filter((it) => isAnswerFilled(answers[it.idx])).length;
+                  const doneInSec = sec.items.filter((it) => Boolean(answeredFlags[it.idx])).length;
                   const firstNum = sec.items[0].idx + 1;
                   const lastNum = sec.items[sec.items.length - 1].idx + 1;
                   const rangeLabel =
@@ -1839,33 +2285,59 @@ export function StudentExamView({
                       </div>
 
                       <div className="space-y-4">
-                        {sec.items.map(({ q, idx }) => (
-                          <div
-                            key={idx}
-                            ref={(el) => {
-                              takingQuestionRefs.current[idx] = el;
-                            }}
-                            className="scroll-mt-24 lg:scroll-mt-6"
-                          >
-                            <QuestionCard
-                              question={q}
-                              index={idx}
-                              mode="take"
-                              studentAnswer={answers[idx] || ''}
-                              examFontSize={effectivePrefs.examFontSize}
-                              mcColumns={effectivePrefs.mcColumns}
-                              flagged={Boolean(flaggedMap[idx])}
-                              onToggleFlag={() => toggleFlagQuestion(idx)}
-                              onChange={(val) => {
-                                setAnswers((prev) => {
-                                  const next = [...prev];
-                                  next[idx] = val;
-                                  return next;
-                                });
+                        {sec.items.map(({ q, idx }) => {
+                          const canonIdx = shuffledView.plan.questionOrder[idx] ?? idx;
+                          const attKey = `${currentAttemptNumber}:${canonIdx}`;
+                          const att = attachmentsByKey[attKey] || null;
+                          return (
+                            <div
+                              key={idx}
+                              ref={(el) => {
+                                takingQuestionRefs.current[idx] = el;
                               }}
-                            />
-                          </div>
-                        ))}
+                              className="scroll-mt-24 lg:scroll-mt-6"
+                            >
+                              <QuestionCard
+                                question={q}
+                                index={idx}
+                                mode="take"
+                                studentAnswer={answers[idx] || ''}
+                                examFontSize={effectivePrefs.examFontSize}
+                                mcColumns={effectivePrefs.mcColumns}
+                                flagged={Boolean(flaggedMap[idx])}
+                                onToggleFlag={() => toggleFlagQuestion(idx)}
+                                onChange={(val) => {
+                                  setAnswers((prev) => {
+                                    const next = [...prev];
+                                    next[idx] = val;
+                                    return next;
+                                  });
+                                }}
+                                attachment={att}
+                                attachmentBusy={Boolean(attachmentBusyByKey[attKey])}
+                                attachmentError={attachmentErrByKey[attKey] || ''}
+                                attachmentLocalOnly={att?.studentUid === 'local'}
+                                onPrepareFilePicker={handlePrepareFilePicker}
+                                onSubmitAttachment={(payload) =>
+                                  handleSubmitQuestionAttachment(
+                                    canonIdx,
+                                    idx + 1,
+                                    currentAttemptNumber,
+                                    payload,
+                                  )
+                                }
+                                onRemoveAttachment={() =>
+                                  handleRemoveQuestionAttachment(
+                                    canonIdx,
+                                    idx + 1,
+                                    currentAttemptNumber,
+                                  )
+                                }
+                                onNotify={onNotify}
+                              />
+                            </div>
+                          );
+                        })}
                       </div>
                     </section>
                   );
@@ -2245,6 +2717,50 @@ export function StudentExamView({
               </span>
             </button>
           )}
+          {mode === 'online' && !isOwnerPreview && !canRetakeNow && (
+            <button
+              type="button"
+              disabled={recheckingRetake}
+              onClick={() => void handleRecheckRetakeEligibility()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border border-[#14503c] dark:border-[#8fd3b6] bg-[#edf6f1] dark:bg-[#163026] text-[#14503c] dark:text-[#8fd3b6] hover:bg-[#dfeee6] dark:hover:bg-[#1c3d30] disabled:opacity-60 text-sm font-semibold transition-colors cursor-pointer"
+            >
+              <RefreshCw className={`w-4 h-4 ${recheckingRetake ? 'animate-spin' : ''}`} />
+              <span>
+                {recheckingRetake ? 'Đang kiểm tra...' : 'Kiểm tra lại quyền làm bài'}
+              </span>
+            </button>
+          )}
+          {mode === 'portable' && (
+            <div className="inline-flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  if (!confirmPortableReset) {
+                    setConfirmPortableReset(true);
+                    return;
+                  }
+                  handleResetPortableExam();
+                }}
+                className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg border text-sm font-semibold transition-colors cursor-pointer ${
+                  confirmPortableReset
+                    ? 'border-[#b42318] bg-[#b42318] text-white'
+                    : 'border-[#cdd9d2] dark:border-[#34463d] text-[#17231e] dark:text-[#e6eee9] hover:border-[#b42318] hover:text-[#b42318]'
+                }`}
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>{confirmPortableReset ? 'Bấm xác nhận xóa & làm lại' : 'Xóa kết quả & Làm lại từ đầu'}</span>
+              </button>
+              {confirmPortableReset && (
+                <button
+                  type="button"
+                  onClick={() => setConfirmPortableReset(false)}
+                  className="px-2.5 py-2 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold text-[#546960] dark:text-[#98aea3] cursor-pointer"
+                >
+                  Hủy
+                </button>
+              )}
+            </div>
+          )}
           {classroomSession && onBackToClassroom && (
             <button
               type="button"
@@ -2557,22 +3073,29 @@ export function StudentExamView({
                           </span>
                         </div>
                         <div className="space-y-4">
-                          {sec.items.map(({ q, idx, sol }) => (
-                            <QuestionCard
-                              key={idx}
-                              question={q}
-                              index={idx}
-                              mode="review"
-                              answerKey={shuffledView.ans[idx] || ''}
-                              studentAnswer={displayedSubmittedAnswers[idx] || ''}
-                              showCorrectWrong={resultOpts.showCorrectWrong}
-                              showAnswerKey={resultOpts.showAnswerKey && studentShowAnswerKey}
-                              solution={sol}
-                              showSolution={resultOpts.showSolutions && studentShowSolutions}
-                              examFontSize={effectivePrefs.examFontSize}
-                              mcColumns={effectivePrefs.mcColumns}
-                            />
-                          ))}
+                          {sec.items.map(({ q, idx, sol }) => {
+                            const canonIdx = shuffledView.plan.questionOrder[idx] ?? idx;
+                            const att =
+                              attachmentsByKey[`${effectiveSelectedAttemptNumber}:${canonIdx}`] || null;
+                            return (
+                              <QuestionCard
+                                key={idx}
+                                question={q}
+                                index={idx}
+                                mode="review"
+                                answerKey={shuffledView.ans[idx] || ''}
+                                studentAnswer={displayedSubmittedAnswers[idx] || ''}
+                                showCorrectWrong={resultOpts.showCorrectWrong}
+                                showAnswerKey={resultOpts.showAnswerKey && studentShowAnswerKey}
+                                solution={sol}
+                                showSolution={resultOpts.showSolutions && studentShowSolutions}
+                                examFontSize={effectivePrefs.examFontSize}
+                                mcColumns={effectivePrefs.mcColumns}
+                                attachment={att}
+                                onNotify={onNotify}
+                              />
+                            );
+                          })}
                         </div>
                       </section>
                     ))}

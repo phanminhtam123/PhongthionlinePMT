@@ -137,6 +137,12 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/examRooms/$(roomCode)).data.ownerId == request.auth.uid;
     }
 
+    function isEssayExamOwner(examCode) {
+      return isApprovedTeacher()
+        && exists(/databases/$(database)/documents/essayExams/$(examCode))
+        && get(/databases/$(database)/documents/essayExams/$(examCode)).data.ownerId == request.auth.uid;
+    }
+
     // --- Validation Blueprints (UTF-8 byte limits synchronized with firebase-blueprint.json) ---
     function isValidUserProfile(data) {
       return data.keys().hasAll([
@@ -454,6 +460,67 @@ service cloud.firestore {
         && data.submittedAt is timestamp;
     }
 
+    function isValidQuestionAttachment(data) {
+      return data.keys().hasAll([
+          'examCode', 'studentUid', 'classCode', 'attemptNumber', 'questionIndex',
+          'kind', 'fileName', 'mimeType', 'totalBytes', 'chunkCount',
+          'images', 'pdfChunk0', 'submittedAtMs', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'examCode', 'studentUid', 'classCode', 'attemptNumber', 'questionIndex',
+          'kind', 'fileName', 'mimeType', 'totalBytes', 'chunkCount',
+          'images', 'pdfChunk0', 'submittedAtMs', 'updatedAt'
+        ])
+        && isValidExamCode(data.examCode)
+        && isValidId(data.studentUid)
+        && data.classCode is string && (data.classCode == '' || isValidClassCode(data.classCode))
+        && data.attemptNumber is number && data.attemptNumber >= 1 && data.attemptNumber <= 50
+        && data.questionIndex is number && data.questionIndex >= 0 && data.questionIndex <= 119
+        && data.kind is string && data.kind in ['images', 'pdf']
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 240
+        && data.mimeType is string && data.mimeType in ['image/jpeg', 'application/pdf']
+        && data.totalBytes is number && data.totalBytes >= 1 && data.totalBytes <= 2097152
+        && data.chunkCount is number && data.chunkCount >= 0 && data.chunkCount <= 6
+        && data.images is list && data.images.size() <= 4
+        && (data.images.size() == 0 || data.images[0] is map)
+        && data.pdfChunk0 is string && data.pdfChunk0.size() <= 500000
+        && (
+          (
+            data.kind == 'images'
+            && data.mimeType == 'image/jpeg'
+            && data.images.size() >= 1
+            && data.pdfChunk0 == ''
+            && data.chunkCount == 0
+          )
+          || (
+            data.kind == 'pdf'
+            && data.mimeType == 'application/pdf'
+            && data.images.size() == 0
+            && data.pdfChunk0.size() >= 1
+            && data.chunkCount >= 1
+            && data.chunkCount <= 6
+          )
+        )
+        && data.submittedAtMs is number && data.submittedAtMs >= 0
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidQuestionAttachmentChunk(data) {
+      return data.keys().hasAll([
+          'examCode', 'studentUid', 'classCode', 'attId', 'chunkIndex', 'dataBase64', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'examCode', 'studentUid', 'classCode', 'attId', 'chunkIndex', 'dataBase64', 'updatedAt'
+        ])
+        && isValidExamCode(data.examCode)
+        && isValidId(data.studentUid)
+        && data.classCode is string && (data.classCode == '' || isValidClassCode(data.classCode))
+        && data.attId is string && data.attId.matches('^a[0-9]{1,2}_q[0-9]{1,3}$')
+        && data.chunkIndex is number && data.chunkIndex >= 1 && data.chunkIndex <= 5
+        && data.dataBase64 is string && data.dataBase64.size() >= 1 && data.dataBase64.size() <= 500000
+        && data.updatedAt is timestamp;
+    }
+
     function isValidExamRoom(data) {
       return data.keys().hasAll([
           'roomCode', 'ownerId', 'teacherName', 'title', 'school', 'subject', 'description',
@@ -519,6 +586,148 @@ service cloud.firestore {
         && data.submittedAtMs is number && data.submittedAtMs >= 0
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidEssayExam(data) {
+      return data.keys().hasAll([
+          'code', 'ownerId', 'teacherName', 'title', 'school', 'cls', 'subject',
+          'durationMinutes', 'maxPages', 'classCodes', 'promptFileName', 'promptText',
+          'promptPages', 'hasAnswerKey', 'status', 'publicKeySpkiB64', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'code', 'ownerId', 'teacherName', 'title', 'school', 'cls', 'subject',
+          'durationMinutes', 'maxPages', 'classCodes', 'promptFileName', 'promptText',
+          'promptPages', 'promptPdfBytes', 'promptPdfChunkCount', 'hasAnswerKey', 'status', 'publicKeySpkiB64', 'createdAt', 'updatedAt'
+        ])
+        && isValidExamCode(data.code)
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.teacherName is string && data.teacherName.size() <= 200
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
+        && data.school is string && data.school.size() <= 240
+        && data.cls is string && data.cls.size() <= 120
+        && data.subject is string && data.subject.size() <= 120
+        && data.durationMinutes is number && data.durationMinutes >= 0 && data.durationMinutes <= 300
+        && data.maxPages is number && data.maxPages >= 1 && data.maxPages <= 6
+        && data.classCodes is list && data.classCodes.size() <= 30
+        && (data.classCodes.size() == 0 || isValidClassCode(data.classCodes[0]))
+        && data.promptFileName is string && data.promptFileName.size() <= 240
+        && data.promptText is string && data.promptText.size() <= 120000
+        && data.promptPages is list && data.promptPages.size() <= 4
+        && (data.promptPages.size() == 0 || data.promptPages[0] is map)
+        && (!('promptPdfBytes' in data) || (data.promptPdfBytes is number && data.promptPdfBytes >= 0 && data.promptPdfBytes <= 8388608))
+        && (!('promptPdfChunkCount' in data) || (data.promptPdfChunkCount is number && data.promptPdfChunkCount >= 0 && data.promptPdfChunkCount <= 24))
+        && data.hasAnswerKey is bool
+        && data.status is string && data.status in ['open', 'locked']
+        && data.publicKeySpkiB64 is string && data.publicKeySpkiB64.size() >= 64 && data.publicKeySpkiB64.size() <= 4096
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEssayPromptChunk(data) {
+      return data.keys().hasAll([
+          'examCode', 'ownerId', 'chunkIndex', 'totalChunks', 'dataBase64', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'examCode', 'ownerId', 'chunkIndex', 'totalChunks', 'dataBase64', 'updatedAt'
+        ])
+        && isValidExamCode(data.examCode)
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.chunkIndex is number && data.chunkIndex >= 0 && data.chunkIndex <= 23
+        && data.totalChunks is number && data.totalChunks >= 1 && data.totalChunks <= 24
+        && data.dataBase64 is string && data.dataBase64.size() >= 1 && data.dataBase64.size() <= 500000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEssayAnswerKey(data) {
+      return data.keys().hasAll([
+          'code', 'ownerId', 'answerFileName', 'answerText',
+          'answerPages', 'privateKeyPkcs8B64', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'code', 'ownerId', 'answerFileName', 'answerText',
+          'answerPages', 'privateKeyPkcs8B64', 'updatedAt'
+        ])
+        && isValidExamCode(data.code)
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.answerFileName is string && data.answerFileName.size() <= 240
+        && data.answerText is string && data.answerText.size() <= 120000
+        && data.answerPages is list && data.answerPages.size() <= 4
+        && (data.answerPages.size() == 0 || data.answerPages[0] is map)
+        && data.privateKeyPkcs8B64 is string && data.privateKeyPkcs8B64.size() >= 128 && data.privateKeyPkcs8B64.size() <= 8192
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEssayOcrReport(rep) {
+      return rep == null
+        || (
+          rep is map
+          && rep.keys().hasAll([
+            'standardizedLatex', 'matchedSummary', 'suggestedTotalScore', 'questionChecks', 'gradedAtMs'
+          ])
+          && rep.keys().hasOnly([
+            'standardizedLatex', 'matchedSummary', 'suggestedTotalScore',
+            'teacherScore', 'teacherNote', 'questionChecks', 'gradedAtMs', 'modelUsed'
+          ])
+          && rep.standardizedLatex is string && rep.standardizedLatex.size() <= 80000
+          && rep.matchedSummary is string && rep.matchedSummary.size() <= 4000
+          && rep.suggestedTotalScore is number && rep.suggestedTotalScore >= 0 && rep.suggestedTotalScore <= 10
+          && (!('teacherScore' in rep) || rep.teacherScore == null || (rep.teacherScore is number && rep.teacherScore >= 0 && rep.teacherScore <= 10))
+          && (!('teacherNote' in rep) || (rep.teacherNote is string && rep.teacherNote.size() <= 4000))
+          && rep.questionChecks is list && rep.questionChecks.size() <= 30
+          && (rep.questionChecks.size() == 0 || rep.questionChecks[0] is map)
+          && rep.gradedAtMs is number && rep.gradedAtMs >= 0
+          && (!('modelUsed' in rep) || (rep.modelUsed is string && rep.modelUsed.size() <= 120))
+        );
+    }
+
+    function isValidEssayManualGrading(mg) {
+      return mg == null
+        || (
+          mg is map
+          && mg.keys().hasAll([
+            'stamps', 'totalScore', 'maxScore', 'teacherNote', 'gradedAtMs'
+          ])
+          && mg.keys().hasOnly([
+            'stamps', 'totalScore', 'maxScore', 'teacherNote', 'pageRotations',
+            'gradedAtMs', 'returnedToStudent', 'returnedAtMs'
+          ])
+          && mg.stamps is list && mg.stamps.size() <= 80
+          && (mg.stamps.size() == 0 || mg.stamps[0] is map)
+          && mg.totalScore is number && mg.totalScore >= 0 && mg.totalScore <= 100
+          && mg.maxScore is number && mg.maxScore >= 1 && mg.maxScore <= 100
+          && mg.teacherNote is string && mg.teacherNote.size() <= 4000
+          && (!('pageRotations' in mg) || mg.pageRotations is map)
+          && mg.gradedAtMs is number && mg.gradedAtMs >= 0
+          && (!('returnedToStudent' in mg) || mg.returnedToStudent is bool)
+          && (!('returnedAtMs' in mg) || (mg.returnedAtMs is number && mg.returnedAtMs >= 0))
+        );
+    }
+
+    function isValidEssaySubmission(data) {
+      return data.keys().hasAll([
+          'examCode', 'submitterUid', 'studentName', 'studentClass', 'classCode',
+          'wrappedAesKeyB64', 'encryptionAlgo', 'pages', 'submittedAtMs', 'submittedAt'
+        ])
+        && data.keys().hasOnly([
+          'examCode', 'submitterUid', 'studentName', 'studentClass', 'classCode',
+          'wrappedAesKeyB64', 'encryptionAlgo', 'pages', 'ocrReport', 'manualGrading', 'submittedAtMs', 'submittedAt'
+        ])
+        && isValidExamCode(data.examCode)
+        && isValidId(data.submitterUid)
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 200
+        && data.studentClass is string && data.studentClass.size() >= 1 && data.studentClass.size() <= 120
+        && data.classCode is string && (data.classCode == '' || isValidClassCode(data.classCode))
+        && data.wrappedAesKeyB64 is string && data.wrappedAesKeyB64.size() >= 64 && data.wrappedAesKeyB64.size() <= 2048
+        && data.encryptionAlgo is string && data.encryptionAlgo == 'RSA-OAEP-AES-256-GCM'
+        && data.pages is list && data.pages.size() >= 1 && data.pages.size() <= 6
+        && data.pages[0] is map
+        && (!('ocrReport' in data) || isValidEssayOcrReport(data.ocrReport))
+        && (!('manualGrading' in data) || isValidEssayManualGrading(data.manualGrading))
+        && data.submittedAtMs is number && data.submittedAtMs >= 0
+        && data.submittedAt is timestamp;
     }
 
     // --- Collection: /users/{uid} (User Profiles & Role Assignments) ---
@@ -985,12 +1194,202 @@ service cloud.firestore {
                 )
               )
             )
+            || (
+              // Action 3: Owning teacher may delete/prune an individual attempt while keeping at least 1 attempt valid
+              isVerifiedUser()
+              && isExamOwner(examCode)
+            )
           );
 
         allow delete: if isVerifiedUser()
           && isValidExamCode(examCode)
           && isValidId(studentUid)
           && isExamOwner(examCode);
+
+        // --- Subcollection: /exams/{examCode}/submissions/{studentUid}/questionAttachments/{attId} ---
+        match /questionAttachments/{attId} {
+          allow get: if isValidExamCode(examCode)
+            && isValidId(studentUid)
+            && isValidId(attId)
+            && attId.matches('^a[0-9]{1,2}_q[0-9]{1,3}$')
+            && (
+              (isSignedIn() && request.auth.uid == studentUid)
+              || isExamOwner(examCode)
+              || (
+                isValidHex64(studentUid)
+                && (
+                  resource == null
+                  || (
+                    existing().classCode is string
+                    && isValidClassCode(existing().classCode)
+                    && exists(/databases/$(database)/documents/classrooms/$(existing().classCode)/members/$(studentUid))
+                  )
+                )
+              )
+            );
+
+          allow list: if isValidExamCode(examCode)
+            && isValidId(studentUid)
+            && (
+              isExamOwner(examCode)
+              || (isSignedIn() && request.auth.uid == studentUid)
+              || (
+                isValidHex64(studentUid)
+                && existing().studentUid == studentUid
+                && existing().classCode is string
+                && isValidClassCode(existing().classCode)
+                && exists(/databases/$(database)/documents/classrooms/$(existing().classCode)/members/$(studentUid))
+              )
+            );
+
+          allow create, update: if isValidExamCode(examCode)
+            && isValidId(studentUid)
+            && isValidId(attId)
+            && attId.matches('^a[0-9]{1,2}_q[0-9]{1,3}$')
+            && isValidQuestionAttachment(incoming())
+            && incoming().examCode == examCode
+            && incoming().studentUid == studentUid
+            && incoming().updatedAt == request.time
+            && exists(/databases/$(database)/documents/exams/$(examCode))
+            && (
+              isExamOwner(examCode)
+              || (
+                (
+                  !('locked' in get(/databases/$(database)/documents/exams/$(examCode)).data)
+                  || get(/databases/$(database)/documents/exams/$(examCode)).data.locked != true
+                )
+                && (
+                  (
+                    isSignedIn()
+                    && studentUid == request.auth.uid
+                    && incoming().classCode == ''
+                  )
+                  || (
+                    isValidHex64(studentUid)
+                    && isValidClassCode(incoming().classCode)
+                    && exists(/databases/$(database)/documents/classrooms/$(incoming().classCode)/members/$(studentUid))
+                    && get(/databases/$(database)/documents/classrooms/$(incoming().classCode)).data.active == true
+                  )
+                )
+              )
+            );
+
+          allow delete: if isValidExamCode(examCode)
+            && isValidId(studentUid)
+            && isValidId(attId)
+            && attId.matches('^a[0-9]{1,2}_q[0-9]{1,3}$')
+            && (
+              isExamOwner(examCode)
+              || (
+                exists(/databases/$(database)/documents/exams/$(examCode))
+                && (
+                  !('locked' in get(/databases/$(database)/documents/exams/$(examCode)).data)
+                  || get(/databases/$(database)/documents/exams/$(examCode)).data.locked != true
+                )
+                && (
+                  (
+                    isSignedIn()
+                    && studentUid == request.auth.uid
+                  )
+                  || (
+                    isValidHex64(studentUid)
+                    && resource != null
+                    && existing().classCode is string
+                    && isValidClassCode(existing().classCode)
+                    && exists(/databases/$(database)/documents/classrooms/$(existing().classCode)/members/$(studentUid))
+                    && get(/databases/$(database)/documents/classrooms/$(existing().classCode)).data.active == true
+                  )
+                )
+              )
+            );
+        }
+
+        // --- Subcollection: /exams/{examCode}/submissions/{studentUid}/questionAttachmentChunks/{chunkId} ---
+        match /questionAttachmentChunks/{chunkId} {
+          allow get: if isValidExamCode(examCode)
+            && isValidId(studentUid)
+            && isValidId(chunkId)
+            && chunkId.matches('^a[0-9]{1,2}_q[0-9]{1,3}_c[1-5]$')
+            && (
+              (isSignedIn() && request.auth.uid == studentUid)
+              || isExamOwner(examCode)
+              || (
+                isValidHex64(studentUid)
+                && (
+                  resource == null
+                  || (
+                    existing().classCode is string
+                    && isValidClassCode(existing().classCode)
+                    && exists(/databases/$(database)/documents/classrooms/$(existing().classCode)/members/$(studentUid))
+                  )
+                )
+              )
+            );
+
+          allow list: if false;
+
+          allow create, update: if isValidExamCode(examCode)
+            && isValidId(studentUid)
+            && isValidId(chunkId)
+            && chunkId.matches('^a[0-9]{1,2}_q[0-9]{1,3}_c[1-5]$')
+            && isValidQuestionAttachmentChunk(incoming())
+            && incoming().examCode == examCode
+            && incoming().studentUid == studentUid
+            && incoming().updatedAt == request.time
+            && exists(/databases/$(database)/documents/exams/$(examCode))
+            && existsAfter(/databases/$(database)/documents/exams/$(examCode)/submissions/$(studentUid)/questionAttachments/$(incoming().attId))
+            && (
+              isExamOwner(examCode)
+              || (
+                (
+                  !('locked' in get(/databases/$(database)/documents/exams/$(examCode)).data)
+                  || get(/databases/$(database)/documents/exams/$(examCode)).data.locked != true
+                )
+                && (
+                  (
+                    isSignedIn()
+                    && studentUid == request.auth.uid
+                    && incoming().classCode == ''
+                  )
+                  || (
+                    isValidHex64(studentUid)
+                    && isValidClassCode(incoming().classCode)
+                    && exists(/databases/$(database)/documents/classrooms/$(incoming().classCode)/members/$(studentUid))
+                    && get(/databases/$(database)/documents/classrooms/$(incoming().classCode)).data.active == true
+                  )
+                )
+              )
+            );
+
+          allow delete: if isValidExamCode(examCode)
+            && isValidId(studentUid)
+            && isValidId(chunkId)
+            && chunkId.matches('^a[0-9]{1,2}_q[0-9]{1,3}_c[1-5]$')
+            && (
+              isExamOwner(examCode)
+              || (
+                exists(/databases/$(database)/documents/exams/$(examCode))
+                && (
+                  !('locked' in get(/databases/$(database)/documents/exams/$(examCode)).data)
+                  || get(/databases/$(database)/documents/exams/$(examCode)).data.locked != true
+                )
+                && (
+                  (
+                    isSignedIn()
+                    && studentUid == request.auth.uid
+                  )
+                  || (
+                    isValidHex64(studentUid)
+                    && resource != null
+                    && existing().classCode is string
+                    && isValidClassCode(existing().classCode)
+                    && exists(/databases/$(database)/documents/classrooms/$(existing().classCode)/members/$(studentUid))
+                    && get(/databases/$(database)/documents/classrooms/$(existing().classCode)).data.active == true
+                  )
+                )
+              )
+            );
+        }
       }
     }
 
@@ -1142,6 +1541,211 @@ service cloud.firestore {
           && isValidId(participantKey)
           && isExamRoomOwner(roomCode);
       }
+    }
+
+    // --- Collection: /essayExams/{examCode} (Thi Tự Luận - Đề bài & Khóa công khai mã hóa ảnh) ---
+    match /essayExams/{examCode} {
+      allow get: if isValidExamCode(examCode);
+
+      allow list: if isApprovedTeacher()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidExamCode(examCode)
+        && isValidEssayExam(incoming())
+        && incoming().code == examCode
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isApprovedTeacher();
+
+      allow update: if isVerifiedUser()
+        && isValidExamCode(examCode)
+        && isValidEssayExam(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().code == existing().code
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'teacherName', 'title', 'school', 'cls', 'subject',
+          'durationMinutes', 'maxPages', 'classCodes', 'promptFileName', 'promptText',
+          'promptPages', 'promptPdfBytes', 'promptPdfChunkCount', 'hasAnswerKey', 'status', 'publicKeySpkiB64', 'updatedAt'
+        ])
+        && isApprovedTeacher();
+
+      allow delete: if isVerifiedUser()
+        && isValidExamCode(examCode)
+        && isApprovedTeacher()
+        && (resource == null || existing().ownerId == request.auth.uid);
+
+      // --- Subcollection: /essayExams/{examCode}/promptChunks/{chunkId} ---
+      match /promptChunks/{chunkId} {
+        allow get: if isValidExamCode(examCode)
+          && isValidId(chunkId);
+
+        allow list: if false;
+
+        allow create: if isVerifiedUser()
+          && isValidExamCode(examCode)
+          && isValidId(chunkId)
+          && chunkId.matches('^chunk_[0-9]{1,2}$')
+          && isValidEssayPromptChunk(incoming())
+          && incoming().examCode == examCode
+          && incoming().updatedAt == request.time
+          && isApprovedTeacher()
+          && (
+            isEssayExamOwner(examCode)
+            || (
+              existsAfter(/databases/$(database)/documents/essayExams/$(examCode))
+              && getAfter(/databases/$(database)/documents/essayExams/$(examCode)).data.ownerId == request.auth.uid
+            )
+          );
+
+        allow update: if isVerifiedUser()
+          && isValidExamCode(examCode)
+          && isValidId(chunkId)
+          && chunkId.matches('^chunk_[0-9]{1,2}$')
+          && isValidEssayPromptChunk(incoming())
+          && isEssayExamOwner(examCode)
+          && incoming().ownerId == existing().ownerId
+          && incoming().examCode == existing().examCode
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'chunkIndex', 'totalChunks', 'dataBase64', 'updatedAt'
+          ])
+          && isApprovedTeacher();
+
+        allow delete: if isVerifiedUser()
+          && isValidExamCode(examCode)
+          && isValidId(chunkId)
+          && isApprovedTeacher()
+          && isEssayExamOwner(examCode);
+      }
+
+      // --- Subcollection: /essayExams/{examCode}/submissions/{submissionId} ---
+      match /submissions/{submissionId} {
+        allow get: if isValidExamCode(examCode)
+          && isValidId(submissionId)
+          && (
+            isEssayExamOwner(examCode)
+            || (isSignedIn() && resource != null && existing().submitterUid == request.auth.uid)
+            || (
+              resource != null
+              && isValidHex64(existing().submitterUid)
+              && isValidClassCode(existing().classCode)
+              && exists(/databases/$(database)/documents/classrooms/$(existing().classCode)/members/$(existing().submitterUid))
+            )
+            || (
+              resource != null
+              && ('manualGrading' in existing())
+              && existing().manualGrading is map
+              && ('returnedToStudent' in existing().manualGrading)
+              && existing().manualGrading.returnedToStudent == true
+            )
+          );
+
+        allow list: if isVerifiedUser()
+          && isValidExamCode(examCode)
+          && isEssayExamOwner(examCode);
+
+        allow create: if isValidExamCode(examCode)
+          && isValidId(submissionId)
+          && isValidEssaySubmission(incoming())
+          && incoming().examCode == examCode
+          && incoming().submittedAt == request.time
+          && (!('ocrReport' in incoming()) || incoming().ocrReport == null)
+          && (!('manualGrading' in incoming()) || incoming().manualGrading == null)
+          && exists(/databases/$(database)/documents/essayExams/$(examCode))
+          && get(/databases/$(database)/documents/essayExams/$(examCode)).data.status == 'open'
+          && incoming().pages.size() <= get(/databases/$(database)/documents/essayExams/$(examCode)).data.maxPages
+          && (
+            // Class-scoped essay exam: require verified classroom member (or owning teacher test)
+            (
+              get(/databases/$(database)/documents/essayExams/$(examCode)).data.classCodes.size() > 0
+              && (
+                isEssayExamOwner(examCode)
+                || (
+                  isValidHex64(incoming().submitterUid)
+                  && isValidClassCode(incoming().classCode)
+                  && incoming().classCode in get(/databases/$(database)/documents/essayExams/$(examCode)).data.classCodes
+                  && exists(/databases/$(database)/documents/classrooms/$(incoming().classCode)/members/$(incoming().submitterUid))
+                )
+              )
+            )
+            // Open essay exam link: any student (signed-in, classroom, or guest entering Họ tên + Lớp)
+            || (
+              get(/databases/$(database)/documents/essayExams/$(examCode)).data.classCodes.size() == 0
+              && (
+                (isSignedIn() && incoming().submitterUid == request.auth.uid)
+                || (
+                  isValidHex64(incoming().submitterUid)
+                  && isValidClassCode(incoming().classCode)
+                  && exists(/databases/$(database)/documents/classrooms/$(incoming().classCode)/members/$(incoming().submitterUid))
+                )
+                || (
+                  incoming().classCode == ''
+                  && incoming().submitterUid.matches('^guest_[a-f0-9]{16,40}$')
+                )
+              )
+            )
+          );
+
+        allow update: if isVerifiedUser()
+          && isValidExamCode(examCode)
+          && isValidId(submissionId)
+          && isEssayExamOwner(examCode)
+          && isValidEssaySubmission(incoming())
+          && incoming().examCode == existing().examCode
+          && incoming().submitterUid == existing().submitterUid
+          && incoming().studentName == existing().studentName
+          && incoming().studentClass == existing().studentClass
+          && incoming().classCode == existing().classCode
+          && incoming().wrappedAesKeyB64 == existing().wrappedAesKeyB64
+          && incoming().encryptionAlgo == existing().encryptionAlgo
+          && incoming().pages == existing().pages
+          && incoming().submittedAtMs == existing().submittedAtMs
+          && incoming().submittedAt == existing().submittedAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['ocrReport', 'manualGrading']);
+
+        allow delete: if isVerifiedUser()
+          && isValidExamCode(examCode)
+          && isValidId(submissionId)
+          && isEssayExamOwner(examCode);
+      }
+    }
+
+    // --- Collection: /essayAnswerKeys/{examCode} (Private Teacher Answer Key & RSA Decryption Key) ---
+    match /essayAnswerKeys/{examCode} {
+      allow get: if isApprovedTeacher()
+        && isValidExamCode(examCode)
+        && (resource == null || existing().ownerId == request.auth.uid);
+
+      allow list: if isApprovedTeacher()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidExamCode(examCode)
+        && isValidEssayAnswerKey(incoming())
+        && incoming().code == examCode
+        && incoming().updatedAt == request.time
+        && isApprovedTeacher();
+
+      allow update: if isVerifiedUser()
+        && isValidExamCode(examCode)
+        && isValidEssayAnswerKey(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().code == existing().code
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'answerFileName', 'answerText', 'answerPages', 'privateKeyPkcs8B64', 'updatedAt'
+        ])
+        && isApprovedTeacher();
+
+      allow delete: if isVerifiedUser()
+        && isValidExamCode(examCode)
+        && isApprovedTeacher()
+        && (resource == null || existing().ownerId == request.auth.uid);
     }
   }
 }

@@ -19,6 +19,7 @@ import {
   Plus,
   QrCode,
   RefreshCw,
+  RotateCcw,
   Search,
   Shuffle,
   Sparkles,
@@ -54,6 +55,7 @@ import {
 import {
   countClassroomsMembersBatch,
   deleteExamRoom,
+  deleteSubmissionAttempt,
   distributeExamsToRoomClasses,
   fetchExamRoomSubmissionsMap,
   formatFirestoreErrorForUser,
@@ -61,6 +63,8 @@ import {
   listExamRoomAssignments,
   listTeacherClassrooms,
   listTeacherExamRooms,
+  resetAllExamRoomParticipants,
+  resetExamRoomParticipant,
   saveExamRoom,
   updateExamRoomStatus,
 } from '../lib/firebase';
@@ -190,6 +194,10 @@ export function ExamRoomsTab({
     examCode: string;
     studentUid: string;
   } | null>(null);
+  const [confirmResetParticipantKey, setConfirmResetParticipantKey] = useState<string | null>(null);
+  const [resettingParticipantKey, setResettingParticipantKey] = useState<string | null>(null);
+  const [confirmResetAllRoom, setConfirmResetAllRoom] = useState(false);
+  const [resettingAllRoom, setResettingAllRoom] = useState(false);
 
   const selectedRoom = useMemo(
     () =>
@@ -615,6 +623,99 @@ export function ExamRoomsTab({
       onNotify(`Đã xóa phòng thi ${roomCode}.`);
     } catch (err) {
       onNotify(formatFirestoreErrorForUser(err, 'Không xóa được phòng thi.'));
+    }
+  };
+
+  const handleResetRoomParticipant = async (
+    item: ExamRoomAssignmentRecord,
+    reassignRandomExam: boolean,
+  ) => {
+    if (!selectedRoom || resettingParticipantKey) return;
+    setResettingParticipantKey(item.participantKey);
+    try {
+      const updated = await resetExamRoomParticipant(selectedRoom, item, {
+        reassignRandomExam,
+        examNamesByCode: buildExamNamesMap(selectedRoom.examCodes),
+      });
+      setAssignments((prev) =>
+        prev.map((a) => (a.participantKey === item.participantKey ? updated : a)),
+      );
+      setSubmissionsByExam((prev) => {
+        const oldList = prev[item.assignedExamCode];
+        if (!oldList) return prev;
+        return {
+          ...prev,
+          [item.assignedExamCode]: oldList.filter((s) => s.studentUid !== item.participantKey),
+        };
+      });
+      if (detailModalContext?.studentUid === item.participantKey) {
+        setDetailModalContext(null);
+      }
+      setConfirmResetParticipantKey(null);
+      onNotify(
+        reassignRandomExam && updated.assignedExamCode !== item.assignedExamCode
+          ? `Đã xóa điểm của ${item.studentName} và đổi sang mã đề ${updated.assignedExamCode}.`
+          : `Đã xóa điểm & đặt lại bài thi cho ${item.studentName} làm lại từ đầu.`,
+      );
+    } catch (err) {
+      onNotify(formatFirestoreErrorForUser(err, 'Không đặt lại được bài thi của thí sinh này.'));
+    } finally {
+      setResettingParticipantKey(null);
+    }
+  };
+
+  const handleResetAllRoom = async (reassignRandomExams: boolean) => {
+    if (!selectedRoom || resettingAllRoom || assignments.length === 0) return;
+    setResettingAllRoom(true);
+    try {
+      const updatedList = await resetAllExamRoomParticipants(selectedRoom, assignments, {
+        reassignRandomExams,
+        examNamesByCode: buildExamNamesMap(selectedRoom.examCodes),
+      });
+      setAssignments(updatedList);
+      setSubmissionsByExam({});
+      setDetailModalContext(null);
+      setConfirmResetParticipantKey(null);
+      setConfirmResetAllRoom(false);
+      onNotify(
+        reassignRandomExams && selectedRoom.examCodes.length > 1
+          ? `Đã xóa toàn bộ bài nộp và phát ngẫu nhiên mã đề mới cho ${updatedList.length} thí sinh.`
+          : `Đã xóa toàn bộ điểm & bài nộp của ${updatedList.length} thí sinh trong phòng ${selectedRoom.roomCode}.`,
+      );
+    } catch (err) {
+      onNotify(formatFirestoreErrorForUser(err, 'Không đặt lại được toàn bộ phòng thi.'));
+    } finally {
+      setResettingAllRoom(false);
+    }
+  };
+
+  const handleDeleteRoomAttempt = async (
+    row: SubmissionRowWithScore,
+    attemptNumber: number,
+  ) => {
+    if (!selectedRoom || !detailModalContext) return;
+    const targetAssignment = assignments.find((a) => a.participantKey === row.studentUid);
+    try {
+      const updatedSub = await deleteSubmissionAttempt(
+        detailModalContext.examCode,
+        row.studentUid,
+        attemptNumber,
+      );
+      if (!updatedSub) {
+        if (targetAssignment) {
+          await handleResetRoomParticipant(targetAssignment, false);
+        } else {
+          setDetailModalContext(null);
+          const subMap = await fetchExamRoomSubmissionsMap(selectedRoom.examCodes);
+          setSubmissionsByExam(subMap);
+        }
+        return;
+      }
+      const subMap = await fetchExamRoomSubmissionsMap(selectedRoom.examCodes);
+      setSubmissionsByExam(subMap);
+      onNotify(`Đã xóa lần làm thứ ${attemptNumber} của ${row.studentName}.`);
+    } catch (err) {
+      onNotify(formatFirestoreErrorForUser(err, 'Không xóa được lần làm bài này.'));
     }
   };
 
@@ -1803,6 +1904,47 @@ export function ExamRoomsTab({
                       <RefreshCw className={`w-3.5 h-3.5 ${loadingAssignments ? 'animate-spin' : ''}`} />
                       <span>Cập nhật điểm</span>
                     </button>
+                    {assignments.length > 0 && (
+                      confirmResetAllRoom ? (
+                        <div className="inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#b42318]/40 bg-[#fef2f2] dark:bg-[#2b1414]">
+                          <button
+                            type="button"
+                            disabled={resettingAllRoom}
+                            onClick={() => void handleResetAllRoom(false)}
+                            className="px-2 py-1 rounded bg-[#b42318] text-white text-xs font-bold disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                          >
+                            {resettingAllRoom ? 'Đang đặt lại...' : 'Xóa điểm (Giữ mã đề)'}
+                          </button>
+                          {selectedRoom.examCodes.length > 1 && (
+                            <button
+                              type="button"
+                              disabled={resettingAllRoom}
+                              onClick={() => void handleResetAllRoom(true)}
+                              className="px-2 py-1 rounded border border-[#b42318] text-[#b42318] dark:text-[#fda29b] text-xs font-bold disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                            >
+                              Xóa &amp; Phát đề mới
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={resettingAllRoom}
+                            onClick={() => setConfirmResetAllRoom(false)}
+                            className="px-1.5 py-1 text-xs font-semibold text-[#546960] dark:text-[#98aea3] hover:underline cursor-pointer"
+                          >
+                            Hủy
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmResetAllRoom(true)}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#f5c2c0] dark:border-[#5b2523] text-xs font-semibold text-[#b42318] dark:text-[#fda29b] hover:bg-[#fef2f2] dark:hover:bg-[#2b1414] transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>Cho cả phòng làm lại</span>
+                        </button>
+                      )
+                    )}
                     <button
                       type="button"
                       onClick={handleExportExcel}
@@ -2154,26 +2296,69 @@ export function ExamRoomsTab({
                                   ? item.score.toFixed(2)
                                   : '—'}
                               </td>
-                              <td className="py-2.5 pl-2 text-right">
-                                {hasSub ? (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setDetailModalContext({
-                                        examCode: item.assignedExamCode,
-                                        studentUid: item.participantKey,
-                                      })
-                                    }
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#cdd9d2] dark:border-[#34463d] text-[11px] font-semibold hover:border-[#14503c] text-[#14503c] dark:text-[#8fd3b6] cursor-pointer"
-                                  >
-                                    <Eye className="w-3 h-3" />
-                                    <span>Xem bài</span>
-                                  </button>
-                                ) : (
-                                  <span className="text-[11px] text-[#546960] dark:text-[#98aea3]">
-                                    —
-                                  </span>
-                                )}
+                              <td className="py-2.5 pl-2 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  {hasSub && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setDetailModalContext({
+                                          examCode: item.assignedExamCode,
+                                          studentUid: item.participantKey,
+                                        })
+                                      }
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-[#cdd9d2] dark:border-[#34463d] text-[11px] font-semibold hover:border-[#14503c] text-[#14503c] dark:text-[#8fd3b6] cursor-pointer"
+                                    >
+                                      <Eye className="w-3 h-3" />
+                                      <span>Xem bài</span>
+                                    </button>
+                                  )}
+                                  {(item.status !== 'assigned' || hasSub || (item.attemptCount || 0) > 0) && (
+                                    confirmResetParticipantKey === item.participantKey ? (
+                                      <span className="inline-flex items-center gap-1">
+                                        <button
+                                          type="button"
+                                          disabled={resettingParticipantKey === item.participantKey}
+                                          onClick={() => void handleResetRoomParticipant(item, false)}
+                                          className="px-2 py-1 rounded bg-[#b42318] text-white text-[11px] font-bold disabled:opacity-50 cursor-pointer"
+                                        >
+                                          {selectedRoom.examCodes.length > 1 ? 'Giữ mã đề' : 'Xác nhận xóa'}
+                                        </button>
+                                        {selectedRoom.examCodes.length > 1 && (
+                                          <button
+                                            type="button"
+                                            disabled={resettingParticipantKey === item.participantKey}
+                                            onClick={() => void handleResetRoomParticipant(item, true)}
+                                            className="px-2 py-1 rounded border border-[#b42318] text-[#b42318] dark:text-[#fda29b] text-[11px] font-bold disabled:opacity-50 cursor-pointer"
+                                          >
+                                            Đổi đề khác
+                                          </button>
+                                        )}
+                                        <button
+                                          type="button"
+                                          onClick={() => setConfirmResetParticipantKey(null)}
+                                          className="px-1.5 py-1 text-[11px] text-[#546960] dark:text-[#98aea3] hover:underline cursor-pointer"
+                                        >
+                                          Hủy
+                                        </button>
+                                      </span>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        onClick={() => setConfirmResetParticipantKey(item.participantKey)}
+                                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-[#f5c2c0] dark:border-[#5b2523] text-[11px] font-semibold text-[#b42318] dark:text-[#fda29b] hover:bg-[#fef2f2] dark:hover:bg-[#2b1414] cursor-pointer"
+                                      >
+                                        <RotateCcw className="w-3 h-3" />
+                                        <span>Cho làm lại</span>
+                                      </button>
+                                    )
+                                  )}
+                                  {!hasSub && item.status === 'assigned' && (item.attemptCount || 0) === 0 && (
+                                    <span className="text-[11px] text-[#546960] dark:text-[#98aea3]">
+                                      —
+                                    </span>
+                                  )}
+                                </div>
                               </td>
                             </tr>
                           );
@@ -2272,6 +2457,13 @@ export function ExamRoomsTab({
           onSelectStudentUid={(uid) =>
             setDetailModalContext((prev) => (prev ? { ...prev, studentUid: uid } : null))
           }
+          onDeleteSubmission={(row) => {
+            const target = assignments.find((a) => a.participantKey === row.studentUid);
+            if (target) {
+              return handleResetRoomParticipant(target, false);
+            }
+          }}
+          onDeleteAttempt={(row, attemptNumber) => handleDeleteRoomAttempt(row, attemptNumber)}
           onClose={() => setDetailModalContext(null)}
         />
       )}

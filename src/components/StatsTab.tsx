@@ -13,6 +13,7 @@ import {
   Pencil,
   RefreshCw,
   Repeat,
+  RotateCcw,
   Search,
   Shuffle,
   Trash2,
@@ -28,11 +29,14 @@ import {
   getSubmissionAttempts,
   normalizeMaxAttempts,
   type ExamKeyRecord,
+  type ParsedQuestion,
   type SubmissionRecord,
 } from '../types/exam';
 import {
   countExamsSubmissionsBatch,
+  deleteAllExamSubmissions,
   deleteSubmission,
+  deleteSubmissionAttempt,
   formatFirestoreErrorForUser,
   listExamSubmissions,
 } from '../lib/firebase';
@@ -54,6 +58,7 @@ interface StatsTabProps {
   onShuffleExam?: (exam: ExamKeyRecord) => void;
   onAuditExam?: (exam: ExamKeyRecord) => void;
   onOpenExamInApp?: (url: string) => void;
+  onPreviewAsStudent?: (exam: ExamKeyRecord, questions?: ParsedQuestion[]) => void;
   onToggleLockExam?: (exam: ExamKeyRecord) => Promise<void>;
   onUpdateSolutionVideoUrl?: (exam: ExamKeyRecord, videoUrl: string) => Promise<void>;
   onUpdateMaxAttempts?: (exam: ExamKeyRecord, maxAttempts: number) => Promise<void>;
@@ -78,6 +83,7 @@ export function StatsTab({
   onShuffleExam,
   onAuditExam,
   onOpenExamInApp,
+  onPreviewAsStudent,
   onToggleLockExam,
   onUpdateSolutionVideoUrl,
   onUpdateMaxAttempts,
@@ -118,6 +124,8 @@ export function StatsTab({
   const [loadedCode, setLoadedCode] = useState<string>('');
   const [loading, setLoading] = useState(false);
   const [confirmDeleteUid, setConfirmDeleteUid] = useState<string | null>(null);
+  const [confirmResetAll, setConfirmResetAll] = useState(false);
+  const [resettingAll, setResettingAll] = useState(false);
   const [viewingStudentUid, setViewingStudentUid] = useState<string | null>(null);
   const [previewingExamCode, setPreviewingExamCode] = useState<string | null>(null);
   const [videoModalExamCode, setVideoModalExamCode] = useState<string | null>(null);
@@ -307,6 +315,7 @@ export function StatsTab({
     setSelectedCode(code);
     setStudentSearch('');
     setConfirmDeleteUid(null);
+    setConfirmResetAll(false);
     setViewingStudentUid(null);
     setMobileDetailOpen(true);
     if (typeof window !== 'undefined' && window.innerWidth < 1024) {
@@ -319,6 +328,62 @@ export function StatsTab({
   const handleRefreshAll = async () => {
     if (!activeExam) return;
     await Promise.all([loadSubs(activeExam.code), loadAllCounts()]);
+  };
+
+  const handleResetSingleStudent = async (studentUid: string, studentName: string) => {
+    if (!activeExam) return;
+    try {
+      await deleteSubmission(activeExam.code, studentUid);
+      setConfirmDeleteUid(null);
+      if (viewingStudentUid === studentUid) {
+        setViewingStudentUid(null);
+      }
+      onNotify(`Đã xóa điểm & bài nộp của ${studentName} để học sinh làm lại.`);
+      await loadSubs(activeExam.code);
+    } catch (err) {
+      onNotify(formatFirestoreErrorForUser(err, 'Không xóa được bài nộp.'));
+    }
+  };
+
+  const handleDeleteStudentAttempt = async (
+    row: { studentUid: string; studentName: string },
+    attemptNumber: number,
+  ) => {
+    if (!activeExam) return;
+    try {
+      const updated = await deleteSubmissionAttempt(activeExam.code, row.studentUid, attemptNumber);
+      if (!updated && viewingStudentUid === row.studentUid) {
+        setViewingStudentUid(null);
+      }
+      onNotify(
+        updated
+          ? `Đã xóa lần làm thứ ${attemptNumber} của ${row.studentName}.`
+          : `Đã xóa toàn bộ bài nộp của ${row.studentName}.`,
+      );
+      await loadSubs(activeExam.code);
+    } catch (err) {
+      onNotify(formatFirestoreErrorForUser(err, 'Không xóa được lần làm bài này.'));
+    }
+  };
+
+  const handleResetAllExamSubmissions = async () => {
+    if (!activeExam || resettingAll) return;
+    setResettingAll(true);
+    try {
+      const count = await deleteAllExamSubmissions(activeExam.code);
+      setConfirmResetAll(false);
+      setConfirmDeleteUid(null);
+      setViewingStudentUid(null);
+      setSubmissions([]);
+      setSubmissionCounts((prev) => ({ ...prev, [activeExam.code]: 0 }));
+      onNotify(
+        `Đã xóa ${count} bài nộp của đề "${activeExam.name}" để học sinh làm lại từ đầu.`,
+      );
+    } catch (err) {
+      onNotify(formatFirestoreErrorForUser(err, 'Không xóa được danh sách bài nộp.'));
+    } finally {
+      setResettingAll(false);
+    }
   };
 
   const filteredExams = useMemo(() => {
@@ -853,6 +918,18 @@ export function StatsTab({
               <span>Xem đề</span>
             </button>
 
+            {onPreviewAsStudent && (
+              <button
+                type="button"
+                onClick={() => onPreviewAsStudent(activeExam, parsedQs)}
+                title="Xem trước bài thi đúng như giao diện học sinh làm bài"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#14503c]/40 dark:border-[#8fd3b6]/40 bg-[#edf6f1] dark:bg-[#163026] text-sm font-semibold text-[#14503c] dark:text-[#8fd3b6] hover:bg-[#e1efe7] dark:hover:bg-[#1b3a2e] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <GraduationCap className="w-4 h-4" />
+                <span>Giao diện HS</span>
+              </button>
+            )}
+
             {onEditExam && (
               <button
                 type="button"
@@ -1026,16 +1103,50 @@ export function StatsTab({
             </div>
 
             {gradedRows.length > 0 && (
-              <div className="relative w-full sm:w-64">
-                <Search className="w-3.5 h-3.5 text-[#546960] dark:text-[#98aea3] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={studentSearch}
-                  onChange={(e) => setStudentSearch(e.target.value)}
-                  placeholder="Tìm học sinh hoặc lớp..."
-                  aria-label="Tìm học sinh hoặc lớp"
-                  className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-[#fafcfb] dark:bg-[#121a17] text-xs text-[#17231e] dark:text-[#e6eee9] placeholder:text-[#788e84] focus:outline-none focus:ring-2 focus:ring-[#14503c] dark:focus:ring-[#8fd3b6]"
-                />
+              <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto justify-end">
+                <div className="relative flex-1 sm:w-60 sm:flex-initial">
+                  <Search className="w-3.5 h-3.5 text-[#546960] dark:text-[#98aea3] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={studentSearch}
+                    onChange={(e) => setStudentSearch(e.target.value)}
+                    placeholder="Tìm học sinh hoặc lớp..."
+                    aria-label="Tìm học sinh hoặc lớp"
+                    className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-[#fafcfb] dark:bg-[#121a17] text-xs text-[#17231e] dark:text-[#e6eee9] placeholder:text-[#788e84] focus:outline-none focus:ring-2 focus:ring-[#14503c] dark:focus:ring-[#8fd3b6]"
+                  />
+                </div>
+
+                {confirmResetAll ? (
+                  <div className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-[#b42318]/40 bg-[#fef2f2] dark:bg-[#2b1414]">
+                    <button
+                      type="button"
+                      disabled={resettingAll}
+                      onClick={() => void handleResetAllExamSubmissions()}
+                      className="text-xs font-bold text-[#b42318] dark:text-[#fda29b] hover:underline disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                    >
+                      {resettingAll
+                        ? 'Đang xóa...'
+                        : `Xác nhận xóa tất cả (${gradedRows.length})`}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={resettingAll}
+                      onClick={() => setConfirmResetAll(false)}
+                      className="text-xs font-semibold text-[#546960] dark:text-[#98aea3] hover:underline cursor-pointer"
+                    >
+                      Hủy
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmResetAll(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#f5c2c0] dark:border-[#5b2523] text-xs font-semibold text-[#b42318] dark:text-[#fda29b] hover:bg-[#fef2f2] dark:hover:bg-[#2b1414] transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Cho cả đề làm lại</span>
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -1168,22 +1279,8 @@ export function StatsTab({
                             <span className="inline-flex items-center gap-2">
                               <button
                                 type="button"
-                                onClick={async () => {
-                                  try {
-                                    await deleteSubmission(activeExam.code, row.studentUid);
-                                    setConfirmDeleteUid(null);
-                                    if (viewingStudentUid === row.studentUid) {
-                                      setViewingStudentUid(null);
-                                    }
-                                    onNotify(`Đã xóa bài nộp của ${row.studentName}.`);
-                                    loadSubs(activeExam.code);
-                                  } catch (err) {
-                                    onNotify(
-                                      formatFirestoreErrorForUser(err, 'Không xóa được bài nộp.'),
-                                    );
-                                  }
-                                }}
-                                className="text-xs font-semibold text-[#b42318] dark:text-[#fda29b] hover:underline cursor-pointer"
+                                onClick={() => void handleResetSingleStudent(row.studentUid, row.studentName)}
+                                className="text-xs font-bold text-[#b42318] dark:text-[#fda29b] hover:underline cursor-pointer"
                               >
                                 Xác nhận xóa
                               </button>
@@ -1199,10 +1296,11 @@ export function StatsTab({
                             <button
                               type="button"
                               onClick={() => setConfirmDeleteUid(row.studentUid)}
-                              className="inline-flex items-center text-[#7a312c] dark:text-[#f09b95] hover:opacity-80 cursor-pointer"
-                              aria-label={`Xóa bài nộp của ${row.studentName}`}
+                              title={`Xóa điểm & bài nộp của ${row.studentName} để cho làm lại`}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#f5c2c0] dark:border-[#5b2523] text-xs font-semibold text-[#b42318] dark:text-[#fda29b] hover:bg-[#fef2f2] dark:hover:bg-[#2b1414] transition-colors whitespace-nowrap cursor-pointer"
                             >
-                              <Trash2 className="w-4 h-4" />
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              <span>Cho làm lại</span>
                             </button>
                           )}
                         </div>
@@ -1225,6 +1323,8 @@ export function StatsTab({
           rows={filteredRows.some((r) => r.studentUid === viewingStudentUid) ? filteredRows : gradedRows}
           selectedStudentUid={viewingStudentUid}
           onSelectStudentUid={setViewingStudentUid}
+          onDeleteSubmission={(row) => handleResetSingleStudent(row.studentUid, row.studentName)}
+          onDeleteAttempt={(row, attemptNumber) => handleDeleteStudentAttempt(row, attemptNumber)}
           onClose={() => setViewingStudentUid(null)}
         />
       )}
@@ -1240,6 +1340,12 @@ export function StatsTab({
           onCopyLink={handleCopyExamLink}
           onOpenExamInApp={
             onOpenExamInApp ? (ex) => onOpenExamInApp(buildExamLink(ex.code)) : undefined
+          }
+          onPreviewAsStudent={
+            onPreviewAsStudent
+              ? (ex) =>
+                  onPreviewAsStudent(ex, ex.code === activeExam?.code ? parsedQs : undefined)
+              : undefined
           }
           onToggleLockExam={onToggleLockExam ? handleToggleLock : undefined}
           onEditSolutionVideo={
@@ -1403,6 +1509,25 @@ export function StatsTab({
               <Link2 className="w-4 h-4 text-[#546960] dark:text-[#98aea3] shrink-0" />
               <span>Sao chép link thi</span>
             </button>
+
+            {onPreviewAsStudent && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const target = contextMenu.exam;
+                  setContextMenu(null);
+                  onPreviewAsStudent(
+                    target,
+                    target.code === activeExam?.code ? parsedQs : undefined,
+                  );
+                }}
+                className="w-full px-3 py-2 text-left text-xs font-semibold text-[#14503c] dark:text-[#8fd3b6] hover:bg-[#edf5f0] dark:hover:bg-[#1e2f27] flex items-center gap-2.5 whitespace-nowrap cursor-pointer"
+              >
+                <GraduationCap className="w-4 h-4 shrink-0" />
+                <span>Xem với giao diện học sinh</span>
+              </button>
+            )}
 
             {onOpenExamInApp && (
               <button

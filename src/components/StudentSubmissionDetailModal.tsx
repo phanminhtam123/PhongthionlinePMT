@@ -6,16 +6,21 @@ import {
   ChevronRight,
   History,
   MinusCircle,
+  Paperclip,
   Printer,
+  RotateCcw,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
   getSubmissionAttempts,
   type ExamKeyRecord,
   type ParsedQuestion,
+  type QuestionSubmissionAttachment,
   type QuestionType,
   type SubmissionRecord,
 } from '../types/exam';
+import { listSubmissionQuestionAttachments } from '../lib/firebase';
 import { calculateExamScore, gradeQuestionPart } from '../lib/mathParser';
 import { QuestionCard } from './QuestionCard';
 import { PrintableExamModal } from './PrintableExamModal';
@@ -48,6 +53,8 @@ interface StudentSubmissionDetailModalProps {
   rows: SubmissionRowWithScore[];
   selectedStudentUid: string;
   onSelectStudentUid: (uid: string) => void;
+  onDeleteSubmission?: (row: SubmissionRowWithScore) => Promise<void> | void;
+  onDeleteAttempt?: (row: SubmissionRowWithScore, attemptNumber: number) => Promise<void> | void;
   onClose: () => void;
 }
 
@@ -67,6 +74,8 @@ export function StudentSubmissionDetailModal({
   rows,
   selectedStudentUid,
   onSelectStudentUid,
+  onDeleteSubmission,
+  onDeleteAttempt,
   onClose,
 }: StudentSubmissionDetailModalProps) {
   const [resultFilter, setResultFilter] = useState<ResultFilter>('all');
@@ -75,6 +84,10 @@ export function StudentSubmissionDetailModal({
   const [selectedAttemptNumber, setSelectedAttemptNumber] = useState<number | null>(null);
   const [showViolationEvents, setShowViolationEvents] = useState(false);
   const [printOpen, setPrintOpen] = useState(false);
+  const [confirmResetStudent, setConfirmResetStudent] = useState(false);
+  const [confirmDeleteAttemptNum, setConfirmDeleteAttemptNum] = useState<number | null>(null);
+  const [busyResetAction, setBusyResetAction] = useState(false);
+  const [attachments, setAttachments] = useState<QuestionSubmissionAttachment[]>([]);
 
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
   const questionRefs = useRef<Record<number, HTMLDivElement | null>>({});
@@ -103,8 +116,29 @@ export function StudentSubmissionDetailModal({
   useEffect(() => {
     setSelectedAttemptNumber(latestAttemptNumber);
     setShowViolationEvents(false);
+    setConfirmResetStudent(false);
+    setConfirmDeleteAttemptNum(null);
     scrollBodyRef.current?.scrollTo({ top: 0, behavior: 'auto' });
   }, [selectedStudentUid, latestAttemptNumber]);
+
+  // Fetch per-question image/PDF attachments for the selected student
+  useEffect(() => {
+    let cancelled = false;
+    if (!exam.code || !selectedStudentUid) {
+      setAttachments([]);
+      return;
+    }
+    listSubmissionQuestionAttachments(exam.code, selectedStudentUid, { isTeacher: true })
+      .then((items) => {
+        if (!cancelled) setAttachments(items);
+      })
+      .catch(() => {
+        if (!cancelled) setAttachments([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [exam.code, selectedStudentUid]);
 
   const activeAttempt = useMemo(() => {
     if (attemptItems.length === 0) return null;
@@ -114,6 +148,19 @@ export function StudentSubmissionDetailModal({
     }
     return attemptItems[attemptItems.length - 1];
   }, [attemptItems, selectedAttemptNumber]);
+
+  const attachmentsByQuestionIdx = useMemo(() => {
+    const targetAttempt = activeAttempt?.attemptNumber ?? 1;
+    const map: Record<number, QuestionSubmissionAttachment> = {};
+    for (const att of attachments) {
+      if (att.attemptNumber === targetAttempt) {
+        map[att.questionIndex] = att;
+      }
+    }
+    return map;
+  }, [attachments, activeAttempt?.attemptNumber]);
+
+  const activeAttachmentCount = Object.keys(attachmentsByQuestionIdx).length;
 
   const bestAttemptScore = useMemo(
     () =>
@@ -286,6 +333,15 @@ export function StudentSubmissionDetailModal({
               <span>Nộp lúc {submittedTimeLabel}</span>
               <span aria-hidden="true">·</span>
               <span className="truncate max-w-[260px] sm:max-w-md">{exam.name}</span>
+              {activeAttachmentCount > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1 font-semibold text-[#14503c] dark:text-[#8fd3b6]">
+                    <Paperclip className="w-3 h-3" />
+                    <span>{activeAttachmentCount} câu nộp Ảnh/PDF</span>
+                  </span>
+                </>
+              )}
             </div>
           </div>
 
@@ -316,6 +372,47 @@ export function StudentSubmissionDetailModal({
                   <ChevronRight className="w-4 h-4" />
                 </button>
               </div>
+            )}
+
+            {onDeleteSubmission && (
+              confirmResetStudent ? (
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#b42318]/40 bg-[#fef2f2] dark:bg-[#2b1414]">
+                  <button
+                    type="button"
+                    disabled={busyResetAction}
+                    onClick={async () => {
+                      setBusyResetAction(true);
+                      try {
+                        await onDeleteSubmission(currentRow);
+                        setConfirmResetStudent(false);
+                      } finally {
+                        setBusyResetAction(false);
+                      }
+                    }}
+                    className="text-xs font-bold text-[#b42318] dark:text-[#fda29b] hover:underline disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                  >
+                    {busyResetAction ? 'Đang xóa...' : 'Xác nhận xóa & cho làm lại'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyResetAction}
+                    onClick={() => setConfirmResetStudent(false)}
+                    className="text-xs font-semibold text-[#546960] dark:text-[#98aea3] hover:underline cursor-pointer"
+                  >
+                    Hủy
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmResetStudent(true)}
+                  title="Xóa điểm và bài nộp để học sinh làm lại từ đầu"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#f5c2c0] dark:border-[#5b2523] text-xs font-semibold text-[#b42318] dark:text-[#fda29b] hover:bg-[#fef2f2] dark:hover:bg-[#2b1414] transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Cho làm lại</span>
+                </button>
+              )
             )}
 
             <button
@@ -355,6 +452,7 @@ export function StudentSubmissionDetailModal({
                   type="button"
                   onClick={() => {
                     setSelectedAttemptNumber(att.attemptNumber);
+                    setConfirmDeleteAttemptNum(null);
                     scrollBodyRef.current?.scrollTo({ top: 0, behavior: 'auto' });
                   }}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border text-xs font-semibold tabular-nums whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
@@ -379,6 +477,48 @@ export function StudentSubmissionDetailModal({
                 </button>
               );
             })}
+
+            {onDeleteAttempt && activeAttempt && (
+              <div className="ml-auto shrink-0 pl-2">
+                {confirmDeleteAttemptNum === activeAttempt.attemptNumber ? (
+                  <span className="inline-flex items-center gap-1.5 text-xs">
+                    <button
+                      type="button"
+                      disabled={busyResetAction}
+                      onClick={async () => {
+                        setBusyResetAction(true);
+                        try {
+                          await onDeleteAttempt(currentRow, activeAttempt.attemptNumber);
+                          setConfirmDeleteAttemptNum(null);
+                        } finally {
+                          setBusyResetAction(false);
+                        }
+                      }}
+                      className="font-bold text-[#b42318] dark:text-[#fda29b] hover:underline disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                    >
+                      {busyResetAction ? 'Đang xóa...' : `Xác nhận xóa lần ${activeAttempt.attemptNumber}`}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busyResetAction}
+                      onClick={() => setConfirmDeleteAttemptNum(null)}
+                      className="font-semibold text-[#546960] dark:text-[#98aea3] hover:underline cursor-pointer"
+                    >
+                      Hủy
+                    </button>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteAttemptNum(activeAttempt.attemptNumber)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#f5c2c0] dark:border-[#5b2523] text-xs font-semibold text-[#b42318] dark:text-[#fda29b] hover:bg-[#fef2f2] dark:hover:bg-[#2b1414] transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                    <span>Xóa lần {activeAttempt.attemptNumber}</span>
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -617,6 +757,7 @@ export function StudentSubmissionDetailModal({
                   showAnswerKey={true}
                   solution={item.question.sol || ''}
                   showSolution={showSolutions}
+                  attachment={attachmentsByQuestionIdx[item.index] || null}
                 />
               </div>
             ))

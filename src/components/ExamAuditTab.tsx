@@ -5,6 +5,7 @@ import {
   Check,
   CheckCheck,
   FileWarning,
+  GraduationCap,
   ImagePlus,
   Pencil,
   RefreshCw,
@@ -30,6 +31,7 @@ interface ExamAuditTabProps {
   onVerifyAllClean: () => void;
   onJumpToLine: (line: number) => void;
   onProceedToExport: () => void;
+  onPreviewAsStudent?: () => void;
   onRescanQuestion?: (questionIndex: number) => Promise<void>;
   onRescanAllIncomplete?: (indices: number[]) => Promise<void>;
   onRecreateQuestionFromImage?: (
@@ -56,6 +58,7 @@ export function ExamAuditTab({
   onVerifyAllClean,
   onJumpToLine,
   onProceedToExport,
+  onPreviewAsStudent,
   onRescanQuestion,
   onRescanAllIncomplete,
   onRecreateQuestionFromImage,
@@ -149,6 +152,19 @@ export function ExamAuditTab({
               <CheckCheck className="w-4 h-4 text-[#14503c] dark:text-[#8fd3b6]" />
               <span>Xác nhận tất cả câu không lỗi</span>
             </button>
+
+            {onPreviewAsStudent && (
+              <button
+                type="button"
+                disabled={audit.questions.length === 0 || rescanningAll}
+                onClick={onPreviewAsStudent}
+                title="Xem trước bài thi với giao diện học sinh làm bài"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#14503c]/40 dark:border-[#8fd3b6]/40 bg-[#edf6f1] dark:bg-[#163026] text-xs font-semibold text-[#14503c] dark:text-[#8fd3b6] hover:bg-[#e1efe7] dark:hover:bg-[#1b3a2e] disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <GraduationCap className="w-4 h-4" />
+                <span>Xem giao diện HS</span>
+              </button>
+            )}
 
             <button
               type="button"

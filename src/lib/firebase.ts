@@ -22,6 +22,7 @@ import {
   setDoc,
   updateDoc,
   deleteDoc,
+  deleteField,
   collection,
   query,
   where,
@@ -39,6 +40,7 @@ import {
   isValidSaltHex,
   normalizeStudentAccountId,
 } from './studentAuthCrypto';
+import { optimizeEssayImageFile } from './essayCrypto';
 import {
   FIELD_LIMITS,
   generateRoomCode,
@@ -65,6 +67,8 @@ import {
   type ExamRoomStatus,
   type ParsedQuestion,
   type PublishedExam,
+  type QuestionAttachmentImageItem,
+  type QuestionSubmissionAttachment,
   type StudentRegistrationRecord,
   type StudentRegistrationSettings,
   type StudentRegistrationStatus,
@@ -2311,11 +2315,682 @@ export async function countExamsSubmissionsBatch(
 }
 
 export async function deleteSubmission(examCode: string, studentUid: string): Promise<void> {
-  const path = `exams/${examCode}/submissions/${studentUid}`;
+  const cleanCode = String(examCode || '').trim().toLowerCase();
+  if (!cleanCode || !studentUid) return;
+  const path = `exams/${cleanCode}/submissions/${studentUid}`;
   try {
-    await deleteDoc(doc(db, 'exams', examCode, 'submissions', studentUid));
+    await deleteAllQuestionAttachmentsForStudent(cleanCode, studentUid);
+    await deleteDoc(doc(db, 'exams', cleanCode, 'submissions', studentUid));
+    submissionCache.delete(`${cleanCode}:${studentUid}`);
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function deleteAllExamSubmissions(examCode: string): Promise<number> {
+  const cleanCode = String(examCode || '').trim().toLowerCase();
+  if (!cleanCode) return 0;
+  const path = `exams/${cleanCode}/submissions`;
+  let deleted = 0;
+  try {
+    while (true) {
+      const snap = await getDocs(query(collection(db, 'exams', cleanCode, 'submissions'), limit(400)));
+      if (snap.empty) break;
+      await Promise.all(
+        snap.docs.map((d) => deleteAllQuestionAttachmentsForStudent(cleanCode, d.id).catch(() => {})),
+      );
+      const batch = writeBatch(db);
+      for (const d of snap.docs) {
+        batch.delete(d.ref);
+        submissionCache.delete(`${cleanCode}:${d.id}`);
+      }
+      await batch.commit();
+      deleted += snap.size;
+      if (snap.size < 400) break;
+    }
+    return deleted;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function deleteSubmissionAttempt(
+  examCode: string,
+  studentUid: string,
+  attemptNumber: number,
+): Promise<SubmissionRecord | null> {
+  const cleanCode = String(examCode || '').trim().toLowerCase();
+  if (!cleanCode || !studentUid) return null;
+  const path = `exams/${cleanCode}/submissions/${studentUid}`;
+  const subRef = doc(db, 'exams', cleanCode, 'submissions', studentUid);
+
+  try {
+    const snap = await getDoc(subRef);
+    if (!snap.exists()) {
+      submissionCache.delete(`${cleanCode}:${studentUid}`);
+      return null;
+    }
+    const existing = { id: snap.id, ...(snap.data() as SubmissionRecord) };
+    const attempts = getSubmissionAttempts(existing);
+    const remainingRaw = attempts.filter((a) => a.attemptNumber !== attemptNumber);
+
+    if (remainingRaw.length === 0) {
+      await deleteAllQuestionAttachmentsForStudent(cleanCode, studentUid);
+      await deleteDoc(subRef);
+      submissionCache.delete(`${cleanCode}:${studentUid}`);
+      return null;
+    }
+
+    await deleteOrShiftAttemptAttachments(cleanCode, studentUid, attemptNumber).catch(() => {});
+
+    const renumbered: SubmissionAttempt[] = remainingRaw.map((att, idx) => ({
+      ...att,
+      attemptNumber: idx + 1,
+    }));
+    const latest = renumbered[renumbered.length - 1];
+    const cleanAnswers = Array.isArray(latest.answers) ? latest.answers : [];
+    const nextReport = latest.antiCheatReport
+      ? sanitizeAntiCheatReport(latest.antiCheatReport)
+      : undefined;
+
+    await updateDoc(subRef, {
+      answers: cleanAnswers,
+      attemptCount: renumbered.length,
+      attempts: renumbered,
+      antiCheatReport: nextReport ? nextReport : deleteField(),
+      submittedAt: serverTimestamp(),
+    });
+
+    const updatedRec: SubmissionRecord = {
+      ...existing,
+      answers: cleanAnswers,
+      attemptCount: renumbered.length,
+      attempts: renumbered,
+      ...(nextReport ? { antiCheatReport: nextReport } : { antiCheatReport: undefined }),
+    };
+    writeTimedCache(submissionCache, `${cleanCode}:${studentUid}`, updatedRec);
+    return updatedRec;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// =========================================================================
+// Per-Question Student Work Submissions (Images / PDF inside each Câu lớn)
+// =========================================================================
+
+export function buildQuestionAttachmentId(attemptNumber: number, questionIndex: number): string {
+  const safeAtt = Math.max(1, Math.min(FIELD_LIMITS.MAX_ATTEMPTS_MAX, Math.round(attemptNumber) || 1));
+  const safeQ = Math.max(0, Math.min(FIELD_LIMITS.MAX_QUESTIONS - 1, Math.round(questionIndex) || 0));
+  return `a${safeAtt}_q${safeQ}`;
+}
+
+export function splitQuestionPdfBase64Chunks(base64: string): string[] {
+  const clean = String(base64 || '').replace(/\s+/g, '');
+  if (!clean) return [];
+  const chunks: string[] = [];
+  for (let i = 0; i < clean.length; i += FIELD_LIMITS.Q_ATT_PDF_CHUNK_CHARS) {
+    chunks.push(clean.slice(i, i + FIELD_LIMITS.Q_ATT_PDF_CHUNK_CHARS));
+  }
+  return chunks;
+}
+
+export function questionPdfBase64ToBlobUrl(base64: string): string {
+  const clean = String(base64 || '').replace(/\s+/g, '');
+  const binary = window.atob(clean);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const blob = new Blob([bytes], { type: 'application/pdf' });
+  return URL.createObjectURL(blob);
+}
+
+export async function processQuestionImageFiles(
+  files: File[],
+  existingCount = 0,
+): Promise<QuestionAttachmentImageItem[]> {
+  const validFiles = files.filter((file) => {
+    const type = String(file.type || '').toLowerCase();
+    const name = String(file.name || '').toLowerCase();
+    return type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp|heic|heif)$/.test(name);
+  });
+  if (validFiles.length === 0) {
+    throw new Error('Vui lòng chọn tệp ảnh hợp lệ (JPG, PNG, WEBP...).');
+  }
+  const remainingSlots = Math.max(0, FIELD_LIMITS.Q_ATT_MAX_IMAGES - existingCount);
+  if (remainingSlots <= 0) {
+    throw new Error(`Mỗi câu chỉ đính kèm tối đa ${FIELD_LIMITS.Q_ATT_MAX_IMAGES} ảnh.`);
+  }
+  const selected = validFiles.slice(0, remainingSlots);
+  const projectedTotal = existingCount + selected.length;
+  const targetMaxBytes = Math.min(130 * 1024, Math.floor((460 * 1024) / Math.max(1, projectedTotal)));
+
+  const out: QuestionAttachmentImageItem[] = [];
+  for (let i = 0; i < selected.length; i++) {
+    const opt = await optimizeEssayImageFile(selected[i], existingCount + i, { targetMaxBytes });
+    out.push({
+      fileName: clampUtf8Bytes(opt.fileName || `trang-${existingCount + i + 1}.jpg`, 120),
+      mimeType: 'image/jpeg',
+      dataUrl: opt.dataUrl,
+      width: opt.optimizedWidth,
+      height: opt.optimizedHeight,
+      bytes: opt.optimizedBytes,
+    });
+  }
+  return out;
+}
+
+export async function readAndValidateQuestionPdfFile(file: File): Promise<{
+  fileName: string;
+  base64: string;
+  totalBytes: number;
+}> {
+  const lower = String(file.name || '').toLowerCase();
+  const isPdfType =
+    file.type === 'application/pdf' ||
+    lower.endsWith('.pdf') ||
+    file.type === 'application/x-pdf';
+  if (!isPdfType) {
+    throw new Error('Tệp chọn không phải định dạng PDF (.pdf).');
+  }
+  if (file.size <= 0) {
+    throw new Error('Tệp PDF rỗng.');
+  }
+  if (file.size > FIELD_LIMITS.Q_ATT_MAX_PDF_BYTES) {
+    throw new Error('Tệp PDF vượt quá giới hạn tối đa 2 MB cho mỗi câu. Em hãy nén nhỏ lại hoặc chụp ảnh nộp từng trang.');
+  }
+  const buffer = await file.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  if (
+    bytes.length < 5 ||
+    bytes[0] !== 0x25 ||
+    bytes[1] !== 0x50 ||
+    bytes[2] !== 0x44 ||
+    bytes[3] !== 0x46 ||
+    bytes[4] !== 0x2d
+  ) {
+    throw new Error('Tệp không đúng chuẩn định dạng PDF (%PDF-).');
+  }
+  let binary = '';
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    const slice = bytes.subarray(i, i + step);
+    binary += String.fromCharCode(...slice);
+  }
+  const base64 = window.btoa(binary);
+  const chunks = splitQuestionPdfBase64Chunks(base64);
+  if (chunks.length > FIELD_LIMITS.Q_ATT_MAX_PDF_CHUNKS) {
+    throw new Error('Dung lượng mã hóa PDF vượt quá giới hạn cho phép (tối đa 2 MB).');
+  }
+  return {
+    fileName: clampUtf8Bytes(file.name || 'bai-lam.pdf', 240) || 'bai-lam.pdf',
+    base64,
+    totalBytes: bytes.length,
+  };
+}
+
+function resolveAttachmentActorIdentity(
+  classroomSession?: ClassroomStudentSession | null,
+): { studentUid: string; classCode: string } {
+  if (classroomSession) {
+    return {
+      studentUid: classroomSession.member.authKey,
+      classCode: normalizeClassCode(classroomSession.classroom.code),
+    };
+  }
+  const currentUser = auth.currentUser;
+  if (currentUser) {
+    return {
+      studentUid: currentUser.uid,
+      classCode: '',
+    };
+  }
+  throw new Error('Vui lòng đăng nhập (Mã lớp hoặc Google) để gửi bài làm lên hệ thống.');
+}
+
+export async function saveQuestionSubmissionAttachment(input: {
+  examCode: string;
+  attemptNumber: number;
+  questionIndex: number;
+  kind: 'images' | 'pdf';
+  fileName: string;
+  images?: QuestionAttachmentImageItem[];
+  pdfBase64?: string;
+  totalBytes?: number;
+  classroomSession?: ClassroomStudentSession | null;
+}): Promise<QuestionSubmissionAttachment> {
+  const cleanCode = String(input.examCode || '').trim().toLowerCase();
+  if (!cleanCode) {
+    throw new Error('Mã đề thi không hợp lệ.');
+  }
+  const { studentUid, classCode } = resolveAttachmentActorIdentity(input.classroomSession);
+  const attemptNumber = Math.max(1, Math.min(FIELD_LIMITS.MAX_ATTEMPTS_MAX, Math.round(input.attemptNumber) || 1));
+  const questionIndex = Math.max(0, Math.min(FIELD_LIMITS.MAX_QUESTIONS - 1, Math.round(input.questionIndex) || 0));
+  const attId = buildQuestionAttachmentId(attemptNumber, questionIndex);
+  const cleanFileName =
+    clampUtf8Bytes(
+      String(input.fileName || (input.kind === 'pdf' ? 'bai-lam.pdf' : 'bai-lam.jpg')).trim(),
+      240,
+    ) || (input.kind === 'pdf' ? 'bai-lam.pdf' : 'bai-lam.jpg');
+
+  let normalizedImages: QuestionAttachmentImageItem[] = [];
+  let chunks: string[] = [];
+  let pdfChunk0 = '';
+  let pdfBase64 = '';
+  let chunkCount = 0;
+  let totalBytes = 0;
+  let mimeType: 'image/jpeg' | 'application/pdf' = 'image/jpeg';
+
+  if (input.kind === 'images') {
+    const rawImages = Array.isArray(input.images) ? input.images.slice(0, FIELD_LIMITS.Q_ATT_MAX_IMAGES) : [];
+    if (rawImages.length === 0) {
+      throw new Error('Chưa có ảnh bài làm nào được chọn.');
+    }
+    normalizedImages = rawImages.map((img, i) => ({
+      fileName: clampUtf8Bytes(String(img.fileName || `trang-${i + 1}.jpg`), 120) || `trang-${i + 1}.jpg`,
+      mimeType: 'image/jpeg',
+      dataUrl: String(img.dataUrl || ''),
+      width: Math.max(1, Math.round(Number(img.width) || 1)),
+      height: Math.max(1, Math.round(Number(img.height) || 1)),
+      bytes: Math.max(1, Math.round(Number(img.bytes) || 1)),
+    }));
+    totalBytes = Math.max(
+      1,
+      Math.min(
+        FIELD_LIMITS.Q_ATT_MAX_PDF_BYTES,
+        normalizedImages.reduce((sum, img) => sum + img.bytes, 0),
+      ),
+    );
+    mimeType = 'image/jpeg';
+  } else {
+    pdfBase64 = String(input.pdfBase64 || '').replace(/\s+/g, '');
+    if (!pdfBase64) {
+      throw new Error('Dữ liệu PDF bài làm đang trống.');
+    }
+    chunks = splitQuestionPdfBase64Chunks(pdfBase64);
+    if (chunks.length === 0 || chunks.length > FIELD_LIMITS.Q_ATT_MAX_PDF_CHUNKS) {
+      throw new Error('Tệp PDF vượt quá giới hạn dung lượng (tối đa 2 MB).');
+    }
+    pdfChunk0 = chunks[0];
+    chunkCount = chunks.length;
+    totalBytes = Math.max(
+      1,
+      Math.min(
+        FIELD_LIMITS.Q_ATT_MAX_PDF_BYTES,
+        Math.round(Number(input.totalBytes) || Math.ceil((pdfBase64.length * 3) / 4)),
+      ),
+    );
+    mimeType = 'application/pdf';
+  }
+
+  const submittedAtMs = Date.now();
+  const attPath = `exams/${cleanCode}/submissions/${studentUid}/questionAttachments/${attId}`;
+  const attRef = doc(db, 'exams', cleanCode, 'submissions', studentUid, 'questionAttachments', attId);
+
+  try {
+    const prevSnap = await getDoc(attRef).catch(() => null);
+    const prevChunks =
+      prevSnap && prevSnap.exists()
+        ? Math.max(0, Math.round(Number((prevSnap.data() as { chunkCount?: number }).chunkCount || 0)))
+        : 0;
+
+    const batch = writeBatch(db);
+    batch.set(attRef, {
+      examCode: cleanCode,
+      studentUid,
+      classCode,
+      attemptNumber,
+      questionIndex,
+      kind: input.kind,
+      fileName: cleanFileName,
+      mimeType,
+      totalBytes,
+      chunkCount,
+      images: normalizedImages,
+      pdfChunk0,
+      submittedAtMs,
+      updatedAt: serverTimestamp(),
+    });
+
+    for (let c = 1; c < chunks.length; c++) {
+      const chunkId = `${attId}_c${c}`;
+      const chunkRef = doc(
+        db,
+        'exams',
+        cleanCode,
+        'submissions',
+        studentUid,
+        'questionAttachmentChunks',
+        chunkId,
+      );
+      batch.set(chunkRef, {
+        examCode: cleanCode,
+        studentUid,
+        classCode,
+        attId,
+        chunkIndex: c,
+        dataBase64: chunks[c],
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const firstOldToDelete = Math.max(1, chunks.length);
+    for (let c = firstOldToDelete; c < prevChunks; c++) {
+      const oldChunkId = `${attId}_c${c}`;
+      batch.delete(
+        doc(
+          db,
+          'exams',
+          cleanCode,
+          'submissions',
+          studentUid,
+          'questionAttachmentChunks',
+          oldChunkId,
+        ),
+      );
+    }
+
+    await batch.commit();
+
+    return {
+      id: attId,
+      examCode: cleanCode,
+      studentUid,
+      classCode,
+      attemptNumber,
+      questionIndex,
+      kind: input.kind,
+      fileName: cleanFileName,
+      mimeType,
+      totalBytes,
+      chunkCount,
+      ...(input.kind === 'images' ? { images: normalizedImages } : {}),
+      ...(input.kind === 'pdf' ? { pdfChunk0, pdfBase64 } : {}),
+      submittedAtMs,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, attPath);
+  }
+}
+
+export async function fetchQuestionAttachmentFullPdf(
+  examCode: string,
+  studentUid: string,
+  attId: string,
+  pdfChunk0: string,
+  chunkCount: number,
+): Promise<string> {
+  const cleanCode = String(examCode || '').trim().toLowerCase();
+  if (!cleanCode || !studentUid || !attId) return '';
+  if (chunkCount <= 1) {
+    return String(pdfChunk0 || '');
+  }
+  const path = `exams/${cleanCode}/submissions/${studentUid}/questionAttachmentChunks/${attId}`;
+  try {
+    const overflowIndices = Array.from(
+      { length: Math.min(FIELD_LIMITS.Q_ATT_MAX_PDF_CHUNKS - 1, chunkCount - 1) },
+      (_, i) => i + 1,
+    );
+    const snaps = await Promise.all(
+      overflowIndices.map((idx) =>
+        getDoc(
+          doc(
+            db,
+            'exams',
+            cleanCode,
+            'submissions',
+            studentUid,
+            'questionAttachmentChunks',
+            `${attId}_c${idx}`,
+          ),
+        ),
+      ),
+    );
+    const parts: string[] = [String(pdfChunk0 || '')];
+    for (let i = 0; i < snaps.length; i++) {
+      const snap = snaps[i];
+      if (!snap.exists()) {
+        throw new Error(`Thiếu phần dữ liệu PDF bài làm (${i + 2}/${chunkCount}).`);
+      }
+      const data = snap.data() as { dataBase64?: string };
+      parts.push(String(data.dataBase64 || ''));
+    }
+    return parts.join('');
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith('Thiếu phần dữ liệu PDF')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function listSubmissionQuestionAttachments(
+  examCode: string,
+  studentUid: string,
+  options?: { classCode?: string; isTeacher?: boolean },
+): Promise<QuestionSubmissionAttachment[]> {
+  const cleanCode = String(examCode || '').trim().toLowerCase();
+  if (!cleanCode || !studentUid) return [];
+  const path = `exams/${cleanCode}/submissions/${studentUid}/questionAttachments`;
+  const colRef = collection(db, 'exams', cleanCode, 'submissions', studentUid, 'questionAttachments');
+
+  try {
+    const cleanClassCode = options?.classCode ? normalizeClassCode(options.classCode) : '';
+    const q = options?.isTeacher
+      ? query(colRef, limit(200))
+      : cleanClassCode
+        ? query(
+            colRef,
+            where('studentUid', '==', studentUid),
+            where('classCode', '==', cleanClassCode),
+            limit(200),
+          )
+        : query(colRef, limit(200));
+
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => {
+        const raw = d.data() as {
+          examCode: string;
+          studentUid: string;
+          classCode: string;
+          attemptNumber: number;
+          questionIndex: number;
+          kind: 'images' | 'pdf';
+          fileName: string;
+          mimeType: 'image/jpeg' | 'application/pdf';
+          totalBytes: number;
+          chunkCount: number;
+          images?: QuestionAttachmentImageItem[];
+          pdfChunk0?: string;
+          submittedAtMs: number;
+        };
+        const chunkCount = Number(raw.chunkCount || 0);
+        const pdfChunk0 = String(raw.pdfChunk0 || '');
+        return {
+          id: d.id,
+          examCode: raw.examCode,
+          studentUid: raw.studentUid,
+          classCode: raw.classCode || '',
+          attemptNumber: Number(raw.attemptNumber || 1),
+          questionIndex: Number(raw.questionIndex || 0),
+          kind: raw.kind,
+          fileName: raw.fileName,
+          mimeType: raw.mimeType,
+          totalBytes: Number(raw.totalBytes || 0),
+          chunkCount,
+          ...(raw.kind === 'images' ? { images: Array.isArray(raw.images) ? raw.images : [] } : {}),
+          ...(raw.kind === 'pdf'
+            ? {
+                pdfChunk0,
+                ...(chunkCount <= 1 ? { pdfBase64: pdfChunk0 } : {}),
+              }
+            : {}),
+          submittedAtMs: Number(raw.submittedAtMs || 0),
+        } satisfies QuestionSubmissionAttachment;
+      })
+      .sort((a, b) => a.questionIndex - b.questionIndex || a.attemptNumber - b.attemptNumber);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function deleteQuestionSubmissionAttachment(
+  examCode: string,
+  studentUid: string,
+  attemptNumber: number,
+  questionIndex: number,
+): Promise<void> {
+  const cleanCode = String(examCode || '').trim().toLowerCase();
+  if (!cleanCode || !studentUid) return;
+  const attId = buildQuestionAttachmentId(attemptNumber, questionIndex);
+  const path = `exams/${cleanCode}/submissions/${studentUid}/questionAttachments/${attId}`;
+  const attRef = doc(db, 'exams', cleanCode, 'submissions', studentUid, 'questionAttachments', attId);
+  try {
+    const snap = await getDoc(attRef).catch(() => null);
+    const chunkCount =
+      snap && snap.exists()
+        ? Math.max(0, Math.round(Number((snap.data() as { chunkCount?: number }).chunkCount || 0)))
+        : 0;
+    const batch = writeBatch(db);
+    batch.delete(attRef);
+    for (let c = 1; c < chunkCount; c++) {
+      batch.delete(
+        doc(
+          db,
+          'exams',
+          cleanCode,
+          'submissions',
+          studentUid,
+          'questionAttachmentChunks',
+          `${attId}_c${c}`,
+        ),
+      );
+    }
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+async function deleteAllQuestionAttachmentsForStudent(
+  cleanCode: string,
+  studentUid: string,
+): Promise<void> {
+  if (!cleanCode || !studentUid) return;
+  const colRef = collection(db, 'exams', cleanCode, 'submissions', studentUid, 'questionAttachments');
+  const snap = await getDocs(query(colRef, limit(200)));
+  if (snap.empty) return;
+  const refsToDelete = [];
+  for (const d of snap.docs) {
+    refsToDelete.push(d.ref);
+    const chunkCount = Math.max(0, Math.round(Number((d.data() as { chunkCount?: number }).chunkCount || 0)));
+    for (let c = 1; c < chunkCount; c++) {
+      refsToDelete.push(
+        doc(
+          db,
+          'exams',
+          cleanCode,
+          'submissions',
+          studentUid,
+          'questionAttachmentChunks',
+          `${d.id}_c${c}`,
+        ),
+      );
+    }
+  }
+  for (let i = 0; i < refsToDelete.length; i += 400) {
+    const batch = writeBatch(db);
+    for (const r of refsToDelete.slice(i, i + 400)) {
+      batch.delete(r);
+    }
+    await batch.commit();
+  }
+}
+
+async function deleteOrShiftAttemptAttachments(
+  cleanCode: string,
+  studentUid: string,
+  deletedAttemptNumber: number,
+): Promise<void> {
+  if (!cleanCode || !studentUid) return;
+  const items = await listSubmissionQuestionAttachments(cleanCode, studentUid, { isTeacher: true });
+  if (items.length === 0) return;
+
+  const targetDeletes = items.filter((it) => it.attemptNumber === deletedAttemptNumber);
+  for (const item of targetDeletes) {
+    await deleteQuestionSubmissionAttachment(cleanCode, studentUid, item.attemptNumber, item.questionIndex);
+  }
+
+  const toShift = items
+    .filter((it) => it.attemptNumber > deletedAttemptNumber)
+    .sort((a, b) => a.attemptNumber - b.attemptNumber);
+
+  for (const item of toShift) {
+    const fullPdf =
+      item.kind === 'pdf'
+        ? await fetchQuestionAttachmentFullPdf(
+            cleanCode,
+            studentUid,
+            item.id,
+            item.pdfChunk0 || '',
+            item.chunkCount,
+          )
+        : '';
+    const nextAttempt = item.attemptNumber - 1;
+    const nextAttId = buildQuestionAttachmentId(nextAttempt, item.questionIndex);
+    const nextAttRef = doc(
+      db,
+      'exams',
+      cleanCode,
+      'submissions',
+      studentUid,
+      'questionAttachments',
+      nextAttId,
+    );
+    const chunks = item.kind === 'pdf' ? splitQuestionPdfBase64Chunks(fullPdf) : [];
+    const batch = writeBatch(db);
+    batch.set(nextAttRef, {
+      examCode: item.examCode,
+      studentUid: item.studentUid,
+      classCode: item.classCode,
+      attemptNumber: nextAttempt,
+      questionIndex: item.questionIndex,
+      kind: item.kind,
+      fileName: item.fileName,
+      mimeType: item.mimeType,
+      totalBytes: item.totalBytes,
+      chunkCount: chunks.length,
+      images: item.kind === 'images' ? item.images || [] : [],
+      pdfChunk0: chunks[0] || '',
+      submittedAtMs: item.submittedAtMs,
+      updatedAt: serverTimestamp(),
+    });
+    for (let c = 1; c < chunks.length; c++) {
+      batch.set(
+        doc(
+          db,
+          'exams',
+          cleanCode,
+          'submissions',
+          studentUid,
+          'questionAttachmentChunks',
+          `${nextAttId}_c${c}`,
+        ),
+        {
+          examCode: item.examCode,
+          studentUid: item.studentUid,
+          classCode: item.classCode,
+          attId: nextAttId,
+          chunkIndex: c,
+          dataBase64: chunks[c],
+          updatedAt: serverTimestamp(),
+        },
+      );
+    }
+    await batch.commit();
+    await deleteQuestionSubmissionAttachment(cleanCode, studentUid, item.attemptNumber, item.questionIndex);
   }
 }
 
@@ -2961,5 +3636,172 @@ export async function fetchExamRoomSubmissionsMap(
     }),
   );
   return Object.fromEntries(pairs);
+}
+
+export async function resetExamRoomParticipant(
+  room: ExamRoomRecord,
+  assignment: ExamRoomAssignmentRecord,
+  options?: {
+    reassignRandomExam?: boolean;
+    examNamesByCode?: Record<string, string>;
+  },
+): Promise<ExamRoomAssignmentRecord> {
+  const roomCode = normalizeRoomCode(room.roomCode);
+  const path = `examRooms/${roomCode}/assignments/${assignment.participantKey}`;
+  const ref = doc(db, 'examRooms', roomCode, 'assignments', assignment.participantKey);
+
+  // Best-effort clear of any existing submission across the assigned exam
+  if (assignment.assignedExamCode) {
+    await deleteSubmission(assignment.assignedExamCode, assignment.participantKey).catch(() => {});
+  }
+
+  let nextCode = assignment.assignedExamCode;
+  let nextName = assignment.assignedExamName;
+  if (options?.reassignRandomExam && room.examCodes.length > 0) {
+    const candidates =
+      room.examCodes.length > 1
+        ? room.examCodes.filter((c) => c !== assignment.assignedExamCode)
+        : room.examCodes;
+    nextCode = candidates[Math.floor(Math.random() * candidates.length)] || room.examCodes[0];
+    nextName = clampUtf8Bytes(
+      options.examNamesByCode?.[nextCode] || `Đề ${nextCode}`,
+      FIELD_LIMITS.NAME_MAX,
+    );
+  }
+
+  try {
+    await updateDoc(ref, {
+      assignedExamCode: nextCode,
+      assignedExamName: nextName,
+      status: 'assigned',
+      attemptCount: 0,
+      score: deleteField(),
+      violationCount: 0,
+      screenshotAttempts: 0,
+      autoSubmittedViolation: false,
+      startedAtMs: 0,
+      submittedAtMs: 0,
+      updatedAt: serverTimestamp(),
+    });
+    const updated: ExamRoomAssignmentRecord = {
+      ...assignment,
+      assignedExamCode: nextCode,
+      assignedExamName: nextName,
+      status: 'assigned',
+      attemptCount: 0,
+      violationCount: 0,
+      screenshotAttempts: 0,
+      autoSubmittedViolation: false,
+      startedAtMs: 0,
+      submittedAtMs: 0,
+    };
+    delete updated.score;
+    return updated;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function resetAllExamRoomParticipants(
+  room: ExamRoomRecord,
+  assignments: ExamRoomAssignmentRecord[],
+  options?: {
+    reassignRandomExams?: boolean;
+    examNamesByCode?: Record<string, string>;
+  },
+): Promise<ExamRoomAssignmentRecord[]> {
+  const roomCode = normalizeRoomCode(room.roomCode);
+  if (assignments.length === 0) return [];
+
+  // Delete all submissions matching room participants across their assigned exams
+  const subDeletes = assignments
+    .filter((a) => Boolean(a.assignedExamCode && a.participantKey))
+    .map((a) => ({
+      examCode: a.assignedExamCode.trim().toLowerCase(),
+      studentUid: a.participantKey,
+    }));
+
+  await Promise.all(
+    subDeletes.map((item) =>
+      deleteAllQuestionAttachmentsForStudent(item.examCode, item.studentUid).catch(() => {}),
+    ),
+  );
+
+  for (let i = 0; i < subDeletes.length; i += 400) {
+    const chunk = subDeletes.slice(i, i + 400);
+    const batch = writeBatch(db);
+    for (const item of chunk) {
+      batch.delete(doc(db, 'exams', item.examCode, 'submissions', item.studentUid));
+      submissionCache.delete(`${item.examCode}:${item.studentUid}`);
+    }
+    await batch.commit().catch(() => {});
+  }
+
+  // Build balanced randomized codes if reshuffling
+  let dealtCodes: string[] | null = null;
+  if (options?.reassignRandomExams && room.examCodes.length > 0) {
+    const deck: string[] = [];
+    while (deck.length < assignments.length) {
+      const round = [...room.examCodes];
+      for (let i = round.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [round[i], round[j]] = [round[j], round[i]];
+      }
+      deck.push(...round);
+    }
+    dealtCodes = deck.slice(0, assignments.length);
+  }
+
+  const nextAssignments: ExamRoomAssignmentRecord[] = [];
+  const path = `examRooms/${roomCode}/assignments`;
+
+  try {
+    for (let i = 0; i < assignments.length; i += 400) {
+      const chunk = assignments.slice(i, i + 400);
+      const batch = writeBatch(db);
+      chunk.forEach((a, localIdx) => {
+        const globalIdx = i + localIdx;
+        const nextCode = dealtCodes ? dealtCodes[globalIdx] : a.assignedExamCode;
+        const nextName = dealtCodes
+          ? clampUtf8Bytes(
+              options?.examNamesByCode?.[nextCode] || `Đề ${nextCode}`,
+              FIELD_LIMITS.NAME_MAX,
+            )
+          : a.assignedExamName;
+        const ref = doc(db, 'examRooms', roomCode, 'assignments', a.participantKey);
+        batch.update(ref, {
+          assignedExamCode: nextCode,
+          assignedExamName: nextName,
+          status: 'assigned',
+          attemptCount: 0,
+          score: deleteField(),
+          violationCount: 0,
+          screenshotAttempts: 0,
+          autoSubmittedViolation: false,
+          startedAtMs: 0,
+          submittedAtMs: 0,
+          updatedAt: serverTimestamp(),
+        });
+        const updated: ExamRoomAssignmentRecord = {
+          ...a,
+          assignedExamCode: nextCode,
+          assignedExamName: nextName,
+          status: 'assigned',
+          attemptCount: 0,
+          violationCount: 0,
+          screenshotAttempts: 0,
+          autoSubmittedViolation: false,
+          startedAtMs: 0,
+          submittedAtMs: 0,
+        };
+        delete updated.score;
+        nextAssignments.push(updated);
+      });
+      await batch.commit();
+    }
+    return nextAssignments;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
 }
 

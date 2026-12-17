@@ -8,6 +8,7 @@ import {
   Eye,
   GraduationCap,
   RefreshCw,
+  RotateCcw,
   Search,
   Table2,
   Users,
@@ -24,6 +25,8 @@ import {
 } from '../types/exam';
 import {
   countClassroomsMembersBatch,
+  deleteSubmission,
+  deleteSubmissionAttempt,
   formatFirestoreErrorForUser,
   listClassroomMembers,
   listExamSubmissions,
@@ -201,6 +204,9 @@ export function ClassRosterStatsPanel({
     examCode: string;
     studentUid: string;
   } | null>(null);
+  const [confirmResetUid, setConfirmResetUid] = useState<string | null>(null);
+  const [confirmResetClass, setConfirmResetClass] = useState(false);
+  const [resettingClass, setResettingClass] = useState(false);
 
   const detailRef = useRef<HTMLElement | null>(null);
   const memberReqRef = useRef(0);
@@ -405,6 +411,73 @@ export function ClassRosterStatsPanel({
       await fetchExamSubmissions(selectedExamCode, true);
     } else if (subView === 'gradebook') {
       await fetchGradebookSubmissions(true);
+    }
+  };
+
+  const handleResetClassStudent = async (
+    targetExamCode: string,
+    studentUid: string,
+    studentName: string,
+  ) => {
+    try {
+      await deleteSubmission(targetExamCode, studentUid);
+      setConfirmResetUid(null);
+      if (
+        inspectModal &&
+        inspectModal.examCode === targetExamCode &&
+        inspectModal.studentUid === studentUid
+      ) {
+        setInspectModal(null);
+      }
+      onNotify(`Đã xóa bài nộp của ${studentName} để học sinh làm lại.`);
+      await fetchExamSubmissions(targetExamCode, true);
+    } catch (err) {
+      onNotify(formatFirestoreErrorForUser(err, 'Không xóa được bài nộp của học sinh.'));
+    }
+  };
+
+  const handleDeleteClassMemberAttempt = async (
+    targetExamCode: string,
+    row: SubmissionRowWithScore,
+    attemptNumber: number,
+  ) => {
+    try {
+      const updated = await deleteSubmissionAttempt(targetExamCode, row.studentUid, attemptNumber);
+      if (!updated && inspectModal?.studentUid === row.studentUid) {
+        setInspectModal(null);
+      }
+      onNotify(
+        updated
+          ? `Đã xóa lần làm thứ ${attemptNumber} của ${row.studentName}.`
+          : `Đã xóa bài nộp của ${row.studentName} để làm lại.`,
+      );
+      await fetchExamSubmissions(targetExamCode, true);
+    } catch (err) {
+      onNotify(formatFirestoreErrorForUser(err, 'Không xóa được lần làm bài này.'));
+    }
+  };
+
+  const handleResetWholeClassExam = async () => {
+    if (!selectedClassroom || !activeExam || resettingClass) return;
+    const targets = submittedRosterRows
+      .map((r) => r.summary?.submission.studentUid)
+      .filter((uid): uid is string => Boolean(uid));
+    if (targets.length === 0) return;
+
+    setResettingClass(true);
+    try {
+      await Promise.all(targets.map((uid) => deleteSubmission(activeExam.code, uid)));
+      setConfirmResetClass(false);
+      setConfirmResetUid(null);
+      setInspectModal(null);
+      onNotify(
+        `Đã xóa ${targets.length} bài nộp của lớp ${selectedClassroom.name} để cả lớp làm lại đề "${activeExam.name}".`,
+      );
+      await fetchExamSubmissions(activeExam.code, true);
+    } catch (err) {
+      onNotify(formatFirestoreErrorForUser(err, 'Không xóa được toàn bộ bài nộp của lớp.'));
+    } finally {
+      setResettingClass(false);
     }
   };
 
@@ -1250,16 +1323,52 @@ export function ClassRosterStatsPanel({
                       </select>
                     </div>
 
-                    <div className="relative w-full sm:w-60">
-                      <Search className="w-3.5 h-3.5 text-[#546960] dark:text-[#98aea3] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                      <input
-                        type="text"
-                        value={studentSearch}
-                        onChange={(e) => setStudentSearch(e.target.value)}
-                        placeholder="Tìm học sinh hoặc SĐT..."
-                        aria-label="Tìm học sinh hoặc SĐT"
-                        className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-[#fafcfb] dark:bg-[#121a17] text-xs text-[#17231e] dark:text-[#e6eee9] placeholder:text-[#788e84] focus:outline-none focus:ring-2 focus:ring-[#14503c] dark:focus:ring-[#8fd3b6]"
-                      />
+                    <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
+                      <div className="relative flex-1 sm:w-56 sm:flex-initial">
+                        <Search className="w-3.5 h-3.5 text-[#546960] dark:text-[#98aea3] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          type="text"
+                          value={studentSearch}
+                          onChange={(e) => setStudentSearch(e.target.value)}
+                          placeholder="Tìm học sinh hoặc SĐT..."
+                          aria-label="Tìm học sinh hoặc SĐT"
+                          className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-[#fafcfb] dark:bg-[#121a17] text-xs text-[#17231e] dark:text-[#e6eee9] placeholder:text-[#788e84] focus:outline-none focus:ring-2 focus:ring-[#14503c] dark:focus:ring-[#8fd3b6]"
+                        />
+                      </div>
+
+                      {submittedRosterRows.length > 0 && (
+                        confirmResetClass ? (
+                          <div className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-[#b42318]/40 bg-[#fef2f2] dark:bg-[#2b1414]">
+                            <button
+                              type="button"
+                              disabled={resettingClass}
+                              onClick={() => void handleResetWholeClassExam()}
+                              className="text-xs font-bold text-[#b42318] dark:text-[#fda29b] hover:underline disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                            >
+                              {resettingClass
+                                ? 'Đang xóa...'
+                                : `Xác nhận xóa (${submittedRosterRows.length} HS)`}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={resettingClass}
+                              onClick={() => setConfirmResetClass(false)}
+                              className="text-xs font-semibold text-[#546960] dark:text-[#98aea3] hover:underline cursor-pointer"
+                            >
+                              Hủy
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmResetClass(true)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#f5c2c0] dark:border-[#5b2523] text-xs font-semibold text-[#b42318] dark:text-[#fda29b] hover:bg-[#fef2f2] dark:hover:bg-[#2b1414] transition-colors whitespace-nowrap cursor-pointer"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>Cho cả lớp làm lại</span>
+                          </button>
+                        )
+                      )}
                     </div>
                   </div>
 
@@ -1388,19 +1497,56 @@ export function ClassRosterStatsPanel({
                                   onClick={(e) => e.stopPropagation()}
                                 >
                                   {row.summary && activeExam ? (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setInspectModal({
-                                          examCode: activeExam.code,
-                                          studentUid: row.summary!.submission.studentUid,
-                                        })
-                                      }
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold text-[#14503c] dark:text-[#8fd3b6] hover:bg-[#edf6f1] dark:hover:bg-[#163026] transition-colors whitespace-nowrap cursor-pointer"
-                                    >
-                                      <Eye className="w-3.5 h-3.5" />
-                                      <span>Xem bài</span>
-                                    </button>
+                                    <div className="inline-flex items-center justify-end gap-2">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setInspectModal({
+                                            examCode: activeExam.code,
+                                            studentUid: row.summary!.submission.studentUid,
+                                          })
+                                        }
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold text-[#14503c] dark:text-[#8fd3b6] hover:bg-[#edf6f1] dark:hover:bg-[#163026] transition-colors whitespace-nowrap cursor-pointer"
+                                      >
+                                        <Eye className="w-3.5 h-3.5" />
+                                        <span>Xem bài</span>
+                                      </button>
+                                      {confirmResetUid === row.summary.submission.studentUid ? (
+                                        <span className="inline-flex items-center gap-1.5">
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              void handleResetClassStudent(
+                                                activeExam.code,
+                                                row.summary!.submission.studentUid,
+                                                row.member.fullName,
+                                              )
+                                            }
+                                            className="text-xs font-bold text-[#b42318] dark:text-[#fda29b] hover:underline cursor-pointer"
+                                          >
+                                            Xác nhận xóa
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => setConfirmResetUid(null)}
+                                            className="text-xs text-[#546960] dark:text-[#98aea3] hover:underline cursor-pointer"
+                                          >
+                                            Hủy
+                                          </button>
+                                        </span>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setConfirmResetUid(row.summary!.submission.studentUid)
+                                          }
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#f5c2c0] dark:border-[#5b2523] text-xs font-semibold text-[#b42318] dark:text-[#fda29b] hover:bg-[#fef2f2] dark:hover:bg-[#2b1414] transition-colors whitespace-nowrap cursor-pointer"
+                                        >
+                                          <RotateCcw className="w-3.5 h-3.5" />
+                                          <span>Cho làm lại</span>
+                                        </button>
+                                      )}
+                                    </div>
                                   ) : (
                                     <span className="text-xs text-[#788e84] dark:text-[#6f857b]">–</span>
                                   )}
@@ -1638,6 +1784,12 @@ export function ClassRosterStatsPanel({
           selectedStudentUid={inspectModal.studentUid}
           onSelectStudentUid={(uid) =>
             setInspectModal((prev) => (prev ? { ...prev, studentUid: uid } : null))
+          }
+          onDeleteSubmission={(row) =>
+            handleResetClassStudent(modalPayload.exam.code, row.studentUid, row.studentName)
+          }
+          onDeleteAttempt={(row, attemptNumber) =>
+            handleDeleteClassMemberAttempt(modalPayload.exam.code, row, attemptNumber)
           }
           onClose={() => setInspectModal(null)}
         />

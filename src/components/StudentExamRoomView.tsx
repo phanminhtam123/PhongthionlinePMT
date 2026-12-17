@@ -213,6 +213,59 @@ export function StudentExamRoomView({
     user,
   ]);
 
+  const recheckRoomEligibility = useCallback(async (): Promise<{
+    examCode: string;
+    maxAttempts: number;
+  } | null> => {
+    if (!cleanRoomCode || isTeacherOwner) return null;
+    const freshRoom = await fetchExamRoomByCode(cleanRoomCode, { forceFresh: true });
+    if (!freshRoom) {
+      setRoom(null);
+      return null;
+    }
+    setRoom(freshRoom);
+
+    const freshTiming = getExamRoomTimingState(freshRoom);
+    if (!freshTiming.canEnter) {
+      return null;
+    }
+
+    const freshClassRestricted = freshRoom.classCodes.length > 0;
+    const freshClassEligible = Boolean(
+      classroomSession &&
+        (!freshClassRestricted || freshRoom.classCodes.includes(classroomSession.classroom.code)),
+    );
+    const freshGoogleEligible = Boolean(user && !freshClassRestricted);
+    if (!freshClassEligible && !freshGoogleEligible) {
+      return null;
+    }
+
+    const participant = freshClassEligible
+      ? {
+          participantKey: classroomSession!.member.authKey,
+          participantType: 'classroom' as const,
+          classCode: classroomSession!.classroom.code,
+          className: classroomSession!.classroom.name,
+          studentName: classroomSession!.member.fullName,
+          accountId: classroomSession!.member.accountId,
+        }
+      : {
+          participantKey: user!.uid,
+          participantType: 'google' as const,
+          classCode: '',
+          className: 'Thí sinh Google',
+          studentName: user!.displayName || user!.email || 'Học sinh',
+          accountId: user!.email || user!.uid,
+        };
+
+    const freshAssignment = await ensureMyRoomAssignment(freshRoom, participant, {});
+    setAssignment(freshAssignment);
+    return {
+      examCode: freshAssignment.assignedExamCode,
+      maxAttempts: freshRoom.maxAttempts,
+    };
+  }, [cleanRoomCode, isTeacherOwner, classroomSession, user]);
+
   const handleRoomClassSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!room) return;
@@ -690,6 +743,7 @@ export function StudentExamRoomView({
               : {}),
           });
         },
+        onRecheckEligibility: recheckRoomEligibility,
         onBackToRoom: onGoHome,
       }}
       user={user}

@@ -232,20 +232,152 @@ QUY TẮC:
 - BỎ QUA hoàn toàn trang MA TRẬN ĐỀ (Nhận biết, Thông hiểu, Vận dụng, Tỉ lệ %).
 - ĐỐI CHIẾU chéo bảng đáp án với phần Đáp án chi tiết (nếu có trong tệp) để đảm bảo 100% không lệch cột hay nhầm số!`;
 
-function isQuotaOrRateLimitError(err: unknown): boolean {
-  const raw = err instanceof Error ? err.message : String(err);
-  return raw.includes('RESOURCE_EXHAUSTED') || raw.includes('"code":429') || raw.includes('429');
+interface GeminiErrorDetails {
+  httpStatus: number | null;
+  apiStatus: string;
+  message: string;
+  isQuota: boolean;
+  isDailyQuota: boolean;
+  isTransient: boolean;
+  isAuthError: boolean;
+  isBadRequest: boolean;
 }
 
-function isDailyQuotaExhausted(err: unknown): boolean {
-  const raw = err instanceof Error ? err.message : String(err);
-  return (
-    isQuotaOrRateLimitError(err) &&
-    (raw.includes('PerDay') || raw.includes('free_tier_requests') || raw.includes('per day'))
-  );
+function inspectGeminiError(err: unknown): GeminiErrorDetails {
+  const errObj = (err && typeof err === 'object' ? err : {}) as {
+    message?: unknown;
+    status?: unknown;
+    statusCode?: unknown;
+    body?: unknown;
+    error?: {
+      data$?: {
+        httpMeta?: { response?: { status?: unknown } };
+        error?: { code?: unknown; message?: unknown; status?: unknown };
+      };
+      code?: unknown;
+      message?: unknown;
+      status?: unknown;
+    };
+    data$?: {
+      httpMeta?: { response?: { status?: unknown } };
+      error?: { code?: unknown; message?: unknown; status?: unknown };
+    };
+  };
+
+  const nestedErr = errObj.error?.data$?.error ?? errObj.data$?.error ?? errObj.error;
+  const nestedHttpStatus =
+    errObj.error?.data$?.httpMeta?.response?.status ??
+    errObj.data$?.httpMeta?.response?.status;
+
+  const rawMsgCandidates = [
+    typeof nestedErr?.message === 'string' ? nestedErr.message : '',
+    err instanceof Error ? err.message : '',
+    typeof errObj.message === 'string' ? errObj.message : '',
+    typeof errObj.body === 'string' ? errObj.body : '',
+  ].filter(Boolean);
+  const rawCombined = rawMsgCandidates.join(' | ') || String(err ?? '');
+
+  let httpStatus: number | null = null;
+  const statusCandidates = [
+    errObj.statusCode,
+    typeof errObj.status === 'number' ? errObj.status : undefined,
+    nestedHttpStatus,
+    nestedErr?.code,
+  ];
+  for (const cand of statusCandidates) {
+    if (typeof cand === 'number' && Number.isFinite(cand) && cand >= 400 && cand <= 599) {
+      httpStatus = cand;
+      break;
+    }
+  }
+  if (httpStatus === null) {
+    const m = rawCombined.match(/\b(400|401|403|404|429|500|502|503|504)\b/);
+    if (m) {
+      httpStatus = Number(m[1]);
+    }
+  }
+
+  const apiStatus = String(
+    nestedErr?.status ?? (typeof errObj.status === 'string' ? errObj.status : '') ?? '',
+  ).toUpperCase();
+
+  const isQuota =
+    httpStatus === 429 ||
+    apiStatus === 'RESOURCE_EXHAUSTED' ||
+    rawCombined.includes('RESOURCE_EXHAUSTED') ||
+    rawCombined.includes('"code":429');
+
+  const isDailyQuota =
+    isQuota && /PerDay|free_tier_requests|per day/i.test(rawCombined);
+
+  const isTransient =
+    httpStatus === 500 ||
+    httpStatus === 502 ||
+    httpStatus === 503 ||
+    httpStatus === 504 ||
+    apiStatus === 'UNAVAILABLE' ||
+    apiStatus === 'INTERNAL' ||
+    /high demand|overloaded|temporarily unavailable|try again later|ECONNRESET|ETIMEDOUT|fetch failed|socket hang up/i.test(
+      rawCombined,
+    );
+
+  const isAuthError =
+    httpStatus === 401 ||
+    httpStatus === 403 ||
+    apiStatus === 'PERMISSION_DENIED' ||
+    apiStatus === 'UNAUTHENTICATED' ||
+    rawCombined.includes('PERMISSION_DENIED') ||
+    rawCombined.includes('API_KEY_INVALID');
+
+  const isBadRequest =
+    httpStatus === 400 ||
+    apiStatus === 'INVALID_ARGUMENT';
+
+  const cleanMessage = (
+    (typeof nestedErr?.message === 'string' && nestedErr.message.trim()) ||
+    (err instanceof Error && err.message.trim()) ||
+    rawCombined
+  ).slice(0, 400);
+
+  return {
+    httpStatus,
+    apiStatus,
+    message: cleanMessage,
+    isQuota,
+    isDailyQuota,
+    isTransient,
+    isAuthError,
+    isBadRequest,
+  };
 }
 
-// Remember when primary Free-Tier model hits its daily cap so we don't repeatedly trigger 429 errors
+function isFallbackEligibleError(err: unknown): {
+  eligible: boolean;
+  details: GeminiErrorDetails;
+} {
+  const details = inspectGeminiError(err);
+  return {
+    eligible: details.isQuota || details.isTransient,
+    details,
+  };
+}
+
+function delayMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function parseGeminiJson<T>(rawText: string | undefined | null): T {
+  let cleaned = String(rawText ?? '').trim();
+  if (cleaned.startsWith('```')) {
+    cleaned = cleaned.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+  }
+  if (!cleaned) {
+    throw new Error('Mô hình AI trả về nội dung rỗng.');
+  }
+  return JSON.parse(cleaned) as T;
+}
+
+// Remember when primary Free-Tier model hits 429 or transient 503 overload so subsequent requests route straight to fallback
 let primaryModelCooldownUntil = 0;
 
 async function generateContentWithFallback(
@@ -278,48 +410,105 @@ async function generateContentWithFallback(
         },
       });
     } catch (err) {
-      if (!isQuotaOrRateLimitError(err)) {
+      const { eligible, details } = isFallbackEligibleError(err);
+      if (!eligible) {
         throw err;
       }
-      // Cooldown primary model so subsequent requests route straight to fallback without failing 429 first
-      primaryModelCooldownUntil = Date.now() + (isDailyQuotaExhausted(err) ? 30 * 60_000 : 60_000);
+      const cooldownMs = details.isDailyQuota ? 30 * 60_000 : 90_000;
+      primaryModelCooldownUntil = Date.now() + cooldownMs;
       console.warn(
-        '[gemini] Primary model gemini-4-hydrogen hit 429 quota limit — falling back to gemini-3.5-flash-lite.',
+        `[gemini] Primary model gemini-4-hydrogen fallback (${details.httpStatus ?? (details.apiStatus || 'transient')}) -> gemini-3.5-flash-lite.`,
       );
     }
   }
 
   // Fallback to free-tier gemini-3.5-flash-lite (separate quota pool, omit thinkingConfig for compatibility)
-  return await ai.models.generateContent({
-    model: 'gemini-3.5-flash-lite',
-    contents: params.contents,
-    config: baseConfig,
-  });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      return await ai.models.generateContent({
+        model: 'gemini-3.5-flash-lite',
+        contents: params.contents,
+        config: baseConfig,
+      });
+    } catch (err) {
+      const { eligible, details } = isFallbackEligibleError(err);
+      if (attempt === 0 && eligible && !details.isDailyQuota) {
+        await delayMs(1200);
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw new Error('Không nhận được phản hồi từ dịch vụ AI.');
 }
 
-function extractGeminiError(err: unknown): { status: number; message: string; isQuota: boolean } {
-  const raw = err instanceof Error ? err.message : String(err);
-  if (raw.includes('PERMISSION_DENIED') || raw.includes('API_KEY_INVALID') || raw.includes('403')) {
+function extractGeminiError(err: unknown): {
+  status: number;
+  message: string;
+  isQuota: boolean;
+  isTransient: boolean;
+  debugSummary: string;
+} {
+  const details = inspectGeminiError(err);
+  const debugSummary = `[HTTP ${details.httpStatus ?? 'n/a'}${details.apiStatus ? ` ${details.apiStatus}` : ''}] ${details.message}`;
+
+  if (details.isAuthError) {
     return {
       status: 403,
       isQuota: false,
+      isTransient: false,
+      debugSummary,
       message:
         'Khóa GEMINI_API_KEY không hợp lệ hoặc bị từ chối quyền. Hãy kiểm tra lại trong Settings > Secrets.',
     };
   }
-  if (isQuotaOrRateLimitError(err)) {
+  if (details.isQuota) {
     return {
       status: 429,
       isQuota: true,
+      isTransient: false,
+      debugSummary,
       message:
         'Đã hết hạn mức miễn phí Gemini API trong ngày (429). Bạn có thể đợi hạn mức làm mới hoặc gắn khóa API trả phí trong Settings > Secrets.',
+    };
+  }
+  if (details.isTransient) {
+    return {
+      status: 503,
+      isQuota: false,
+      isTransient: true,
+      debugSummary,
+      message:
+        'Dịch vụ AI hiện đang quá tải tạm thời (503). Vui lòng bấm thử lại sau vài giây.',
+    };
+  }
+  if (details.isBadRequest) {
+    return {
+      status: 400,
+      isQuota: false,
+      isTransient: false,
+      debugSummary,
+      message: `Dữ liệu gửi lên không hợp lệ để nhận diện: ${details.message.slice(0, 220)}`,
     };
   }
   return {
     status: 500,
     isQuota: false,
-    message: `Lỗi nhận diện chuyển sang LaTeX: ${raw.slice(0, 260)}`,
+    isTransient: false,
+    debugSummary,
+    message: `Lỗi nhận diện chuyển sang LaTeX: ${details.message.slice(0, 260)}`,
   };
+}
+
+function logGeminiRouteError(
+  routeTag: string,
+  extracted: ReturnType<typeof extractGeminiError>,
+): void {
+  if (extracted.isQuota || extracted.isTransient) {
+    console.warn(`${routeTag} ${extracted.debugSummary}`);
+  } else {
+    console.error(`${routeTag} ${extracted.debugSummary}`);
+  }
 }
 
 async function startServer() {
@@ -540,14 +729,13 @@ async function startServer() {
         },
       });
 
-      const rawJson = (response.text ?? '').trim();
-      const parsed = JSON.parse(rawJson) as {
+      const parsed = parseGeminiJson<{
         name?: string;
         school?: string;
         cls?: string;
         minutes?: number;
         latex?: string;
-      };
+      }>(response.text);
 
       if (!parsed.latex || !parsed.latex.trim()) {
         res.status(422).json({ error: 'Không trích xuất được mã LaTeX ex_test từ tệp này.' });
@@ -566,13 +754,9 @@ async function startServer() {
         },
       });
     } catch (err) {
-      const { status, message, isQuota } = extractGeminiError(err);
-      if (isQuota) {
-        console.warn('[convert-extest] Gemini quota exceeded (429).');
-      } else {
-        console.error('[convert-extest]', err);
-      }
-      res.status(status).json({ error: message, quotaExceeded: isQuota });
+      const extracted = extractGeminiError(err);
+      logGeminiRouteError('[convert-extest]', extracted);
+      res.status(extracted.status).json({ error: extracted.message, quotaExceeded: extracted.isQuota });
     }
   });
 
@@ -651,11 +835,11 @@ async function startServer() {
         },
       });
 
-      const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+      const parsed = parseGeminiJson<{
         mc?: Array<{ q: number; ans: string }>;
         tf?: Array<{ q: number; ans: string }>;
         sa?: Array<{ q: number; ans: string }>;
-      };
+      }>(response.text || '{}');
 
       res.json({
         mc: Array.isArray(parsed.mc) ? parsed.mc : [],
@@ -663,13 +847,9 @@ async function startServer() {
         sa: Array.isArray(parsed.sa) ? parsed.sa : [],
       });
     } catch (err) {
-      const { status, message, isQuota } = extractGeminiError(err);
-      if (isQuota) {
-        console.warn('[extract-answer-key] Gemini quota exceeded (429).');
-      } else {
-        console.error('[extract-answer-key]', err);
-      }
-      res.status(status).json({ error: message, quotaExceeded: isQuota });
+      const extracted = extractGeminiError(err);
+      logGeminiRouteError('[extract-answer-key]', extracted);
+      res.status(extracted.status).json({ error: extracted.message, quotaExceeded: extracted.isQuota });
     }
   });
 
@@ -780,7 +960,7 @@ NHIỆM VỤ CHO TỪNG CÂU (TRẢ VỀ ĐÚNG SỐ LƯỢNG CÂU VÀ ĐÚNG CH
         },
       });
 
-      const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+      const parsed = parseGeminiJson<{
         questions?: Array<{
           index: number;
           type: string;
@@ -789,19 +969,15 @@ NHIỆM VỤ CHO TỪNG CÂU (TRẢ VỀ ĐÚNG SỐ LƯỢNG CÂU VÀ ĐÚNG CH
           trueIndices: number[];
           shortAnswer: string;
         }>;
-      };
+      }>(response.text || '{}');
 
       res.json({
         questions: Array.isArray(parsed.questions) ? parsed.questions : [],
       });
     } catch (err) {
-      const { status, message, isQuota } = extractGeminiError(err);
-      if (isQuota) {
-        console.warn('[analyze-word-questions] Gemini quota exceeded (429).');
-      } else {
-        console.error('[analyze-word-questions]', err);
-      }
-      res.status(status).json({ error: message, quotaExceeded: isQuota });
+      const extracted = extractGeminiError(err);
+      logGeminiRouteError('[analyze-word-questions]', extracted);
+      res.status(extracted.status).json({ error: extracted.message, quotaExceeded: extracted.isQuota });
     }
   });
 
@@ -875,24 +1051,20 @@ ${question.rawText}`,
         responseSchema: ANALYZED_QUESTION_SCHEMA,
       });
 
-      const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+      const parsed = parseGeminiJson<{
         index: number;
         type: string;
         stem: string;
         options: string[];
         trueIndices: number[];
         shortAnswer: string;
-      };
+      }>(response.text || '{}');
 
       res.json({ question: parsed });
     } catch (err) {
-      const { status, message, isQuota } = extractGeminiError(err);
-      if (isQuota) {
-        console.warn('[rescan-word-question] Gemini quota exceeded (429).');
-      } else {
-        console.error('[rescan-word-question]', err);
-      }
-      res.status(status).json({ error: message, quotaExceeded: isQuota });
+      const extracted = extractGeminiError(err);
+      logGeminiRouteError('[rescan-word-question]', extracted);
+      res.status(extracted.status).json({ error: extracted.message, quotaExceeded: extracted.isQuota });
     }
   });
 
@@ -961,24 +1133,403 @@ ${question.rawText}`,
         responseSchema: ANALYZED_QUESTION_SCHEMA,
       });
 
-      const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+      const parsed = parseGeminiJson<{
         index: number;
         type: string;
         stem: string;
         options: string[];
         trueIndices: number[];
         shortAnswer: string;
-      };
+      }>(response.text || '{}');
 
       res.json({ question: { ...parsed, index: idx } });
     } catch (err) {
-      const { status, message, isQuota } = extractGeminiError(err);
-      if (isQuota) {
-        console.warn('[recreate-question-from-image] Gemini quota exceeded (429).');
-      } else {
-        console.error('[recreate-question-from-image]', err);
+      const extracted = extractGeminiError(err);
+      logGeminiRouteError('[recreate-question-from-image]', extracted);
+      res.status(extracted.status).json({ error: extracted.message, quotaExceeded: extracted.isQuota });
+    }
+  });
+
+  // Helper: Interactions API call with automatic 429 / 503 fallback to gemini-3.5-flash-lite + brief retry
+  const ALLOWED_ESSAY_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+  const ALLOWED_ESSAY_DOC_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'application/pdf']);
+
+  async function createInteractionWithFallback(
+    ai: GoogleGenAI,
+    params: {
+      input: Array<
+        | { type: 'text'; text: string }
+        | { type: 'image'; mime_type: string; data: string }
+        | { type: 'document'; mime_type: string; data: string }
+      >;
+      systemInstruction: string;
+      thinkingLevel: 'low' | 'medium' | 'high';
+      schema: Record<string, unknown>;
+    },
+  ): Promise<{ outputText: string; modelUsed: string }> {
+    const now = Date.now();
+    const skipPrimary = now < primaryModelCooldownUntil;
+
+    if (!skipPrimary) {
+      try {
+        const interaction = await ai.interactions.create({
+          model: 'gemini-4-hydrogen',
+          input: params.input as never,
+          system_instruction: params.systemInstruction,
+          generation_config: { thinking_level: params.thinkingLevel },
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: params.schema,
+          },
+          store: false,
+        });
+        return {
+          outputText: (interaction.output_text ?? '').trim(),
+          modelUsed: 'gemini-4-hydrogen',
+        };
+      } catch (err) {
+        const { eligible, details } = isFallbackEligibleError(err);
+        if (!eligible) {
+          throw err;
+        }
+        const cooldownMs = details.isDailyQuota ? 30 * 60_000 : 90_000;
+        primaryModelCooldownUntil = Date.now() + cooldownMs;
+        console.warn(
+          `[gemini-interactions] Primary model gemini-4-hydrogen fallback (${details.httpStatus ?? (details.apiStatus || 'transient')}) -> gemini-3.5-flash-lite.`,
+        );
       }
-      res.status(status).json({ error: message, quotaExceeded: isQuota });
+    }
+
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const fallback = await ai.interactions.create({
+          model: 'gemini-3.5-flash-lite',
+          input: params.input as never,
+          system_instruction: params.systemInstruction,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: params.schema,
+          },
+          store: false,
+        });
+        return {
+          outputText: (fallback.output_text ?? '').trim(),
+          modelUsed: 'gemini-3.5-flash-lite',
+        };
+      } catch (err) {
+        const { eligible, details } = isFallbackEligibleError(err);
+        if (attempt === 0 && eligible && !details.isDailyQuota) {
+          await delayMs(1200);
+          continue;
+        }
+        throw err;
+      }
+    }
+    throw new Error('Không nhận được phản hồi từ dịch vụ AI.');
+  }
+
+  // 6. Essay Mode: Extract clean LaTeX/Vietnamese text from uploaded PDF / Image (Prompt or Answer Key)
+  app.post('/api/essay-extract-document', async (req, res) => {
+    try {
+      const { role, fileName, files } = req.body as {
+        role?: 'prompt' | 'answer';
+        fileName?: string;
+        files?: Array<{ mimeType?: string; dataBase64?: string }>;
+      };
+
+      if (!Array.isArray(files) || files.length === 0 || files.length > 4) {
+        res.status(400).json({ error: 'Vui lòng gửi từ 1 đến 4 tệp ảnh hoặc PDF hợp lệ.' });
+        return;
+      }
+
+      const contentBlocks: Array<
+        | { type: 'text'; text: string }
+        | { type: 'image'; mime_type: string; data: string }
+        | { type: 'document'; mime_type: string; data: string }
+      > = [];
+
+      for (const f of files) {
+        const mime = String(f?.mimeType || '').trim().toLowerCase();
+        const b64 = String(f?.dataBase64 || '').trim();
+        if (!ALLOWED_ESSAY_DOC_MIMES.has(mime) || !b64 || b64.length > 18_000_000) {
+          res.status(400).json({ error: 'Định dạng hoặc kích thước tệp không hợp lệ.' });
+          return;
+        }
+        if (mime === 'application/pdf') {
+          contentBlocks.push({ type: 'document', mime_type: 'application/pdf', data: b64 });
+        } else {
+          contentBlocks.push({ type: 'image', mime_type: mime, data: b64 });
+        }
+      }
+
+      const isAnswer = role === 'answer';
+      contentBlocks.push({
+        type: 'text',
+        text: isAnswer
+          ? `Hãy đọc toàn bộ tệp ĐÁP ÁN / BIỂU ĐIỂM TỰ LUẬN "${fileName || 'dap-an'}" đính kèm và chuyển thành văn bản tiếng Việt chuẩn kèm công thức toán LaTeX ($...$ và $$...$$). Ghi rõ từng Câu/Ý, các bước biến đổi chính, kết quả cuối cùng và thang điểm từng phần nếu có trong tệp.`
+          : `Hãy đọc toàn bộ tệp ĐỀ THI TỰ LUẬN "${fileName || 'de-thi'}" đính kèm và trích xuất trung thực 100% thành văn bản tiếng Việt kèm công thức toán LaTeX ($...$ và $$...$$), giữ nguyên từng Câu 1, Câu 2,... các ý a), b), c)... và tiêu đề kỳ thi nếu có.`,
+      });
+
+      const ai = createGeminiClient();
+      const { outputText, modelUsed } = await createInteractionWithFallback(ai, {
+        input: contentBlocks,
+        systemInstruction:
+          'Bạn là chuyên gia số hóa đề thi và đáp án Tự luận Toán học Việt Nam sang văn bản tiếng Việt chuẩn kèm LaTeX ($...$ cho công thức inline, $$...$$ cho công thức khối). Tuyệt đối trung thực dữ kiện, số liệu, dấu âm/dương và công thức.',
+        thinkingLevel: 'medium',
+        schema: {
+          type: 'object',
+          properties: {
+            suggestedTitle: { type: 'string', description: 'Tên đề thi nếu đọc được ở tiêu đề, ngược lại chuỗi rỗng' },
+            extractedText: { type: 'string', description: 'Nội dung đầy đủ bằng tiếng Việt và LaTeX ($...$)' },
+          },
+          required: ['suggestedTitle', 'extractedText'],
+        },
+      });
+
+      const parsed = parseGeminiJson<{
+        suggestedTitle?: string;
+        extractedText?: string;
+      }>(outputText || '{}');
+
+      res.json({
+        suggestedTitle: String(parsed.suggestedTitle || '').trim(),
+        extractedText: String(parsed.extractedText || '').trim(),
+        modelUsed,
+      });
+    } catch (err) {
+      const extracted = extractGeminiError(err);
+      logGeminiRouteError('[essay-extract-document]', extracted);
+      res.status(extracted.status).json({ error: extracted.message, quotaExceeded: extracted.isQuota });
+    }
+  });
+
+  // 7. Essay Mode: OCR Student Handwritten Photos & Standardize/Match Against Teacher Answer Key
+  app.post('/api/essay-ocr-grade', async (req, res) => {
+    try {
+      const {
+        examTitle,
+        studentName,
+        studentClass,
+        promptText,
+        promptImages,
+        promptPdf,
+        answerText,
+        answerImages,
+        studentImages,
+      } = req.body as {
+        examTitle?: string;
+        studentName?: string;
+        studentClass?: string;
+        promptText?: string;
+        promptImages?: Array<{ mimeType?: string; dataBase64?: string }>;
+        promptPdf?: { mimeType?: string; dataBase64?: string };
+        answerText?: string;
+        answerImages?: Array<{ mimeType?: string; dataBase64?: string }>;
+        studentImages?: Array<{ mimeType?: string; dataBase64?: string }>;
+      };
+
+      if (!Array.isArray(studentImages) || studentImages.length === 0 || studentImages.length > 6) {
+        res.status(400).json({ error: 'Thiếu ảnh bài làm của học sinh để chuẩn hoá OCR.' });
+        return;
+      }
+
+      const contentBlocks: Array<
+        | { type: 'text'; text: string }
+        | { type: 'image'; mime_type: string; data: string }
+        | { type: 'document'; mime_type: string; data: string }
+      > = [];
+
+      const safePromptText = String(promptText || '').trim().slice(0, 60000);
+      const safeAnswerText = String(answerText || '').trim().slice(0, 60000);
+
+      contentBlocks.push({
+        type: 'text',
+        text: `BÀI THI TỰ LUẬN: "${String(examTitle || 'Đề tự luận').slice(0, 200)}"\nThí sinh: ${String(studentName || 'Học sinh').slice(0, 120)} · Lớp: ${String(studentClass || '').slice(0, 60)}`,
+      });
+
+      if (promptPdf?.dataBase64 && String(promptPdf.mimeType || '').toLowerCase() === 'application/pdf') {
+        const pdfB64 = String(promptPdf.dataBase64).trim();
+        if (pdfB64 && pdfB64.length <= 14_000_000) {
+          contentBlocks.push({ type: 'text', text: '=== ĐỀ BÀI TỰ LUẬN GỐC (PDF) ===' });
+          contentBlocks.push({ type: 'document', mime_type: 'application/pdf', data: pdfB64 });
+        }
+      }
+
+      if (safePromptText) {
+        contentBlocks.push({
+          type: 'text',
+          text: `=== ĐỀ BÀI (VĂN BẢN) ===\n${safePromptText}`,
+        });
+      }
+
+      if (Array.isArray(promptImages)) {
+        for (let i = 0; i < Math.min(4, promptImages.length); i++) {
+          const img = promptImages[i];
+          const mime = String(img?.mimeType || '').trim().toLowerCase();
+          const b64 = String(img?.dataBase64 || '').trim();
+          if (ALLOWED_ESSAY_IMAGE_MIMES.has(mime) && b64 && b64.length <= 2_000_000) {
+            contentBlocks.push({ type: 'text', text: `[Ảnh Đề bài - Trang ${i + 1}]` });
+            contentBlocks.push({ type: 'image', mime_type: mime, data: b64 });
+          }
+        }
+      }
+
+      if (safeAnswerText) {
+        contentBlocks.push({
+          type: 'text',
+          text: `=== ĐÁP ÁN & BIỂU ĐIỂM CHUẨN CỦA GIÁO VIÊN ===\n${safeAnswerText}`,
+        });
+      }
+
+      if (Array.isArray(answerImages)) {
+        for (let i = 0; i < Math.min(4, answerImages.length); i++) {
+          const img = answerImages[i];
+          const mime = String(img?.mimeType || '').trim().toLowerCase();
+          const b64 = String(img?.dataBase64 || '').trim();
+          if (ALLOWED_ESSAY_IMAGE_MIMES.has(mime) && b64 && b64.length <= 2_000_000) {
+            contentBlocks.push({ type: 'text', text: `[Ảnh Đáp án chuẩn của giáo viên - Trang ${i + 1}]` });
+            contentBlocks.push({ type: 'image', mime_type: mime, data: b64 });
+          }
+        }
+      }
+
+      for (let i = 0; i < studentImages.length; i++) {
+        const img = studentImages[i];
+        const mime = String(img?.mimeType || '').trim().toLowerCase();
+        const b64 = String(img?.dataBase64 || '').trim();
+        if (!ALLOWED_ESSAY_IMAGE_MIMES.has(mime) || !b64 || b64.length > 2_500_000) {
+          res.status(400).json({ error: `Ảnh bài làm trang ${i + 1} không hợp lệ.` });
+          return;
+        }
+        contentBlocks.push({ type: 'text', text: `[ẢNH CHỤP BÀI LÀM VIẾT TAY CỦA HỌC SINH - TRANG ${i + 1}]` });
+        contentBlocks.push({ type: 'image', mime_type: mime, data: b64 });
+      }
+
+      contentBlocks.push({
+        type: 'text',
+        text: `NHIỆM VỤ CHUẨN HOÁ OCR THEO ĐÁP ÁN:
+1. Đọc chữ viết tay & công thức toán trên các trang ảnh chụp bài làm của học sinh, trình bày lại sạch sẽ thành văn bản tiếng Việt kết hợp LaTeX ($...$ và $$...$$) trong "standardizedLatex".
+2. Chuẩn hoá cấu trúc từng Câu / Ý của học sinh khớp với thứ tự Câu / Ý trong Đáp án của giáo viên; những chỗ viết tay mờ/khó đọc hãy ghi rõ [chưa rõ], tuyệt đối không tự bịa thêm bước giải mà học sinh không viết.
+3. Đối chiếu từng bước làm bài của học sinh với Đáp án chuẩn của giáo viên, lập bảng đánh giá "questionChecks" và gợi ý thang điểm tổng trên thang 10 ("suggestedTotalScore").`,
+      });
+
+      const ai = createGeminiClient();
+      const { outputText, modelUsed } = await createInteractionWithFallback(ai, {
+        input: contentBlocks,
+        systemInstruction: `Bạn là trợ lý chấm bài và chuẩn hoá OCR bài thi Tự luận Toán học Việt Nam cho giáo viên.
+QUY TẮC:
+- Chuyển chính xác chữ viết tay và biểu thức toán (phân số \\dfrac, căn \\sqrt, tích phân, phương trình, hệ phương trình, hình học) sang LaTeX bọc $...$ hoặc $$...$$ cân bằng ngoặc 100%.
+- Luôn đối chiếu trung thực từng bước với Đáp án chuẩn giáo viên cung cấp. Chỉ chấm đúng cho các bước thực sự xuất hiện trên ảnh chụp của học sinh; chỉ rõ lỗi sai dấu, sai công thức hoặc thiếu điều kiện nếu có.
+- Tổng suggestedTotalScore nằm trong khoảng 0 đến 10 (làm tròn 0.25 hoặc 0.5).`,
+        thinkingLevel: 'high',
+        schema: {
+          type: 'object',
+          properties: {
+            standardizedLatex: {
+              type: 'string',
+              description: 'Toàn bộ bài làm viết tay của học sinh sau khi OCR và chuẩn hoá theo từng câu bằng tiếng Việt + LaTeX',
+            },
+            matchedSummary: {
+              type: 'string',
+              description: 'Nhận xét tổng quát ngắn gọn đối chiếu bài làm với đáp án chuẩn',
+            },
+            suggestedTotalScore: {
+              type: 'number',
+              description: 'Điểm gợi ý trên thang 10 (0 đến 10)',
+            },
+            questionChecks: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: {
+                  questionLabel: { type: 'string', description: 'Nhãn câu/ý, ví dụ Câu 1a' },
+                  recognizedWork: { type: 'string', description: 'Nội dung OCR nhận diện được từ bài học sinh (LaTeX)' },
+                  expectedKey: { type: 'string', description: 'Ý chính hoặc đáp số từ đáp án chuẩn giáo viên (LaTeX)' },
+                  status: {
+                    type: 'string',
+                    description: 'Một trong 4 giá trị: correct, partial, wrong, missing',
+                  },
+                  suggestedScore: { type: 'number', description: 'Điểm gợi ý cho câu/ý này' },
+                  maxScore: { type: 'number', description: 'Điểm tối đa của câu/ý theo biểu điểm' },
+                  comment: { type: 'string', description: 'Nhận xét đối chiếu cụ thể theo đáp án' },
+                },
+                required: [
+                  'questionLabel',
+                  'recognizedWork',
+                  'expectedKey',
+                  'status',
+                  'suggestedScore',
+                  'maxScore',
+                  'comment',
+                ],
+              },
+            },
+          },
+          required: ['standardizedLatex', 'matchedSummary', 'suggestedTotalScore', 'questionChecks'],
+        },
+      });
+
+      const parsed = parseGeminiJson<{
+        standardizedLatex?: string;
+        matchedSummary?: string;
+        suggestedTotalScore?: number;
+        questionChecks?: Array<{
+          questionLabel?: string;
+          recognizedWork?: string;
+          expectedKey?: string;
+          status?: string;
+          suggestedScore?: number;
+          maxScore?: number;
+          comment?: string;
+        }>;
+      }>(outputText || '{}');
+
+      const clampScore10 = (v: unknown) => {
+        const n = Number(v);
+        if (!Number.isFinite(n) || n < 0) return 0;
+        return Math.min(10, Math.round(n * 100) / 100);
+      };
+
+      const normalizedChecks = Array.isArray(parsed.questionChecks)
+        ? parsed.questionChecks.slice(0, 30).map((item) => {
+            const st = String(item.status || '').trim();
+            const safeStatus =
+              st === 'correct' || st === 'partial' || st === 'wrong' || st === 'missing'
+                ? st
+                : 'partial';
+            const maxScore = Math.max(0, Math.min(10, Number(item.maxScore) || 0));
+            const suggestedScore = Math.max(
+              0,
+              Math.min(maxScore > 0 ? maxScore : 10, Number(item.suggestedScore) || 0),
+            );
+            return {
+              questionLabel: String(item.questionLabel || 'Câu').slice(0, 80),
+              recognizedWork: String(item.recognizedWork || '').slice(0, 12000),
+              expectedKey: String(item.expectedKey || '').slice(0, 12000),
+              status: safeStatus,
+              suggestedScore: Math.round(suggestedScore * 100) / 100,
+              maxScore: Math.round(maxScore * 100) / 100,
+              comment: String(item.comment || '').slice(0, 600),
+            };
+          })
+        : [];
+
+      res.json({
+        report: {
+          standardizedLatex: String(parsed.standardizedLatex || '').slice(0, 60000),
+          matchedSummary: String(parsed.matchedSummary || '').slice(0, 2000),
+          suggestedTotalScore: clampScore10(parsed.suggestedTotalScore),
+          questionChecks: normalizedChecks,
+          gradedAtMs: Date.now(),
+          modelUsed,
+        },
+      });
+    } catch (err) {
+      const extracted = extractGeminiError(err);
+      logGeminiRouteError('[essay-ocr-grade]', extracted);
+      res.status(extracted.status).json({ error: extracted.message, quotaExceeded: extracted.isQuota });
     }
   });
 

@@ -9,6 +9,7 @@ import {
   ExternalLink,
   FileCode,
   Globe,
+  GraduationCap,
   Link2,
   Lock,
   MessageSquare,
@@ -68,6 +69,7 @@ interface WebLinkExporterProps {
   onUpdateSolutionVideoUrl?: (exam: ExamKeyRecord, videoUrl: string) => Promise<void>;
   onDeleteCloudExam: (code: string) => Promise<void>;
   onOpenExamInApp: (targetUrl: string) => void;
+  onPreviewAsStudent?: (exam: ExamDraft, questions: ParsedQuestion[]) => void;
   onGoToAudit: (examToLoad?: ExamKeyRecord) => void;
   onSignIn: () => Promise<void>;
   onNotify: (msg: string) => void;
@@ -88,6 +90,7 @@ export function WebLinkExporter({
   onUpdateSolutionVideoUrl,
   onDeleteCloudExam,
   onOpenExamInApp,
+  onPreviewAsStudent,
   onGoToAudit,
   onSignIn,
   onNotify,
@@ -348,7 +351,19 @@ export function WebLinkExporter({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onPreviewAsStudent && (
+              <button
+                type="button"
+                disabled={activeQuestions.length === 0}
+                onClick={() => onPreviewAsStudent(activeExam, activeQuestions)}
+                title="Xem trước bài thi đúng như giao diện học sinh làm bài"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#14503c] text-white text-xs font-bold whitespace-nowrap shrink-0 hover:bg-[#0f3f2f] disabled:opacity-45 transition-colors cursor-pointer"
+              >
+                <GraduationCap className="w-3.5 h-3.5" />
+                <span>Xem giao diện học sinh</span>
+              </button>
+            )}
             <button
               type="button"
               disabled={activeQuestions.length === 0}

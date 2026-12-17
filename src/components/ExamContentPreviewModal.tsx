@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   ExternalLink,
+  GraduationCap,
   Link2,
   Lock,
   Pencil,
@@ -34,6 +35,7 @@ interface ExamContentPreviewModalProps {
   onAuditExam?: (exam: ExamKeyRecord) => void;
   onCopyLink?: (exam: ExamKeyRecord) => void;
   onOpenExamInApp?: (exam: ExamKeyRecord) => void;
+  onPreviewAsStudent?: (exam: ExamKeyRecord) => void;
   onToggleLockExam?: (exam: ExamKeyRecord) => Promise<void> | void;
   onEditSolutionVideo?: (exam: ExamKeyRecord) => void;
 }
@@ -47,6 +49,7 @@ export function ExamContentPreviewModal({
   onAuditExam,
   onCopyLink,
   onOpenExamInApp,
+  onPreviewAsStudent,
   onToggleLockExam,
   onEditSolutionVideo,
 }: ExamContentPreviewModalProps) {
@@ -313,6 +316,21 @@ export function ExamContentPreviewModal({
               >
                 <Link2 className="w-3.5 h-3.5" />
                 <span>Copy link thi</span>
+              </button>
+            )}
+
+            {onPreviewAsStudent && (
+              <button
+                type="button"
+                disabled={parsedQs.length === 0}
+                onClick={() => {
+                  onClose();
+                  onPreviewAsStudent(exam);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#14503c]/40 dark:border-[#8fd3b6]/40 bg-[#edf6f1] dark:bg-[#163026] text-xs font-semibold text-[#14503c] dark:text-[#8fd3b6] hover:bg-[#e1efe7] dark:hover:bg-[#1b3a2e] disabled:opacity-45 transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <GraduationCap className="w-3.5 h-3.5" />
+                <span>Giao diện học sinh</span>
               </button>
             )}
 

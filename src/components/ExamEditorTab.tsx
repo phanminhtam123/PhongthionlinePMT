@@ -6,6 +6,7 @@ import {
   Download,
   EyeOff,
   FileCheck2,
+  GraduationCap,
   ImagePlus,
   Link2,
   Plus,
@@ -61,6 +62,7 @@ interface ExamEditorTabProps {
   onSave: () => Promise<void>;
   onGoToAudit: () => void;
   onGoToExport: () => void;
+  onPreviewAsStudent?: () => void;
   onRescanQuestion?: (questionIndex: number) => Promise<void>;
   onRecreateQuestionFromImage?: (
     questionIndex: number,
@@ -145,6 +147,7 @@ export function ExamEditorTab({
   onSave,
   onGoToAudit,
   onGoToExport,
+  onPreviewAsStudent,
   onRescanQuestion,
   onRecreateQuestionFromImage,
   onNotify,
@@ -481,6 +484,19 @@ export function ExamEditorTab({
             <Printer className="w-3.5 h-3.5" />
             <span>In / Xuất PDF</span>
           </button>
+
+          {onPreviewAsStudent && (
+            <button
+              type="button"
+              disabled={questions.length === 0}
+              onClick={onPreviewAsStudent}
+              title="Xem trước toàn bộ bài thi đúng như giao diện học sinh làm bài"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#14503c]/40 dark:border-[#8fd3b6]/40 bg-[#edf6f1] dark:bg-[#163026] text-xs font-semibold text-[#14503c] dark:text-[#8fd3b6] hover:bg-[#e1efe7] dark:hover:bg-[#1b3a2e] disabled:opacity-50 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <GraduationCap className="w-3.5 h-3.5" />
+              <span>Giao diện HS</span>
+            </button>
+          )}
 
           <button
             type="button"

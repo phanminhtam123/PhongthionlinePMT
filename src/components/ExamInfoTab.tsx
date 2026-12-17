@@ -8,6 +8,7 @@ import {
   ExternalLink,
   FileCheck2,
   FileUp,
+  GraduationCap,
   Link2,
   Loader2,
   PencilLine,
@@ -71,6 +72,7 @@ interface ExamInfoTabProps {
   onSaveAndExport: () => Promise<void>;
   onGoToEditor: () => void;
   onGoToAudit: () => void;
+  onPreviewAsStudent?: () => void;
   onBatchUploadFiles?: (files: File[]) => void;
   onNotify: (msg: string) => void;
 }
@@ -86,6 +88,7 @@ export function ExamInfoTab({
   onSaveAndExport,
   onGoToEditor,
   onGoToAudit,
+  onPreviewAsStudent,
   onBatchUploadFiles,
   onNotify,
 }: ExamInfoTabProps) {
@@ -1222,6 +1225,18 @@ export function ExamInfoTab({
             )}
           </div>
         </div>
+
+        {onPreviewAsStudent && (
+          <button
+            type="button"
+            disabled={questions.length === 0}
+            onClick={onPreviewAsStudent}
+            className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-lg border border-[#14503c]/45 dark:border-[#8fd3b6]/45 bg-[#edf6f1] dark:bg-[#163026] text-[#14503c] dark:text-[#8fd3b6] text-sm font-semibold hover:brightness-95 disabled:opacity-50 transition-all cursor-pointer"
+          >
+            <GraduationCap className="w-4 h-4" />
+            <span>Xem với giao diện học sinh</span>
+          </button>
+        )}
 
         <button
           type="button"

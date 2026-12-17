@@ -503,6 +503,151 @@
         "submittedAt"
       ]
     },
+    "QuestionAttachment": {
+      "title": "QuestionAttachment",
+      "description": "Per-question student work submission (optimized images or PDF) attached to an individual main question during an exam attempt.",
+      "type": "object",
+      "properties": {
+        "examCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "pattern": "^[a-z0-9_-]+$"
+        },
+        "studentUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "classCode": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 6,
+          "pattern": "^(|[A-Z0-9]{6})$"
+        },
+        "attemptNumber": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        },
+        "questionIndex": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 119
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["images", "pdf"]
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "mimeType": {
+          "type": "string",
+          "enum": ["image/jpeg", "application/pdf"]
+        },
+        "totalBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2097152
+        },
+        "chunkCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 6
+        },
+        "images": {
+          "type": "array",
+          "description": "Up to 4 optimized JPEG work images when kind is images."
+        },
+        "pdfChunk0": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500000
+        },
+        "submittedAtMs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "examCode",
+        "studentUid",
+        "classCode",
+        "attemptNumber",
+        "questionIndex",
+        "kind",
+        "fileName",
+        "mimeType",
+        "totalBytes",
+        "chunkCount",
+        "images",
+        "pdfChunk0",
+        "submittedAtMs",
+        "updatedAt"
+      ]
+    },
+    "QuestionAttachmentChunk": {
+      "title": "QuestionAttachmentChunk",
+      "description": "Overflow base64 chunk for per-question student PDF submissions exceeding 1 Firestore document.",
+      "type": "object",
+      "properties": {
+        "examCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "pattern": "^[a-z0-9_-]+$"
+        },
+        "studentUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "classCode": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 6,
+          "pattern": "^(|[A-Z0-9]{6})$"
+        },
+        "attId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "pattern": "^a[0-9]{1,2}_q[0-9]{1,3}$"
+        },
+        "chunkIndex": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5
+        },
+        "dataBase64": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500000
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "examCode",
+        "studentUid",
+        "classCode",
+        "attId",
+        "chunkIndex",
+        "dataBase64",
+        "updatedAt"
+      ]
+    },
     "StudentRegistration": {
       "title": "StudentRegistration",
       "description": "Student account registration containing email, phone, full name, class, and school; auto-approved by default while registration is open, or queued for manual admin review.",
@@ -992,6 +1137,299 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "EssayExam": {
+      "title": "EssayExam",
+      "description": "Teacher-published essay exam containing optimized prompt pages/text and RSA-OAEP public key for encrypting student photo submissions.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "pattern": "^[a-z0-9_-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "teacherName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "school": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "cls": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "durationMinutes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 300
+        },
+        "maxPages": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 6
+        },
+        "classCodes": {
+          "type": "array",
+          "description": "Optional list of up to 30 target classroom codes."
+        },
+        "promptFileName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "promptText": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120000
+        },
+        "promptPages": {
+          "type": "array",
+          "description": "Legacy optimized JPEG exam prompt pages (empty when original PDF is stored)."
+        },
+        "promptPdfBytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 8388608
+        },
+        "promptPdfChunkCount": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 24
+        },
+        "hasAnswerKey": {
+          "type": "boolean"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "locked"]
+        },
+        "publicKeySpkiB64": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 4096
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "code",
+        "ownerId",
+        "teacherName",
+        "title",
+        "school",
+        "cls",
+        "subject",
+        "durationMinutes",
+        "maxPages",
+        "classCodes",
+        "promptFileName",
+        "promptText",
+        "promptPages",
+        "hasAnswerKey",
+        "status",
+        "publicKeySpkiB64",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "EssayAnswerKey": {
+      "title": "EssayAnswerKey",
+      "description": "Private teacher-only answer key, rubric pages, and RSA-OAEP private key used to decrypt student essay images.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "pattern": "^[a-z0-9_-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "answerFileName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "answerText": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120000
+        },
+        "answerPages": {
+          "type": "array",
+          "description": "Up to 4 optimized JPEG answer key pages."
+        },
+        "privateKeyPkcs8B64": {
+          "type": "string",
+          "minLength": 128,
+          "maxLength": 8192
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "code",
+        "ownerId",
+        "answerFileName",
+        "answerText",
+        "answerPages",
+        "privateKeyPkcs8B64",
+        "updatedAt"
+      ]
+    },
+    "EssaySubmission": {
+      "title": "EssaySubmission",
+      "description": "Student essay submission containing student name, class, RSA-wrapped AES key, encrypted optimized photos, and optional OCR rubric report.",
+      "type": "object",
+      "properties": {
+        "examCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "pattern": "^[a-z0-9_-]+$"
+        },
+        "submitterUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "studentName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "studentClass": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "classCode": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 6
+        },
+        "wrappedAesKeyB64": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 2048
+        },
+        "encryptionAlgo": {
+          "type": "string",
+          "enum": ["RSA-OAEP-AES-256-GCM"]
+        },
+        "pages": {
+          "type": "array",
+          "description": "1 to 6 AES-256-GCM encrypted JPEG pages."
+        },
+        "ocrReport": {
+          "type": "object",
+          "description": "Teacher-triggered OCR transcription standardized against answer key."
+        },
+        "manualGrading": {
+          "type": "object",
+          "description": "Interactive on-paper teacher score stamps, component breakdown, total score, teacher comments, and return-to-student state."
+        },
+        "submittedAtMs": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "submittedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "examCode",
+        "submitterUid",
+        "studentName",
+        "studentClass",
+        "classCode",
+        "wrappedAesKeyB64",
+        "encryptionAlgo",
+        "pages",
+        "submittedAtMs",
+        "submittedAt"
+      ]
+    },
+    "EssayPromptChunk": {
+      "title": "EssayPromptChunk",
+      "description": "Chunked base64 segment of the original teacher-uploaded PDF prompt for exact-fidelity delivery to students.",
+      "type": "object",
+      "properties": {
+        "examCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 32,
+          "pattern": "^[a-z0-9_-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "chunkIndex": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 23
+        },
+        "totalChunks": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 24
+        },
+        "dataBase64": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500000
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "examCode",
+        "ownerId",
+        "chunkIndex",
+        "totalChunks",
+        "dataBase64",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1035,6 +1473,14 @@
       "schema": { "$ref": "#/entities/Submission" },
       "description": "Student submissions for an exam (from Google-signed-in students or verified classroom members), readable by the submitting student or the exam owner."
     },
+    "/exams/{examCode}/submissions/{studentUid}/questionAttachments/{attId}": {
+      "schema": { "$ref": "#/entities/QuestionAttachment" },
+      "description": "Per-question student work uploads (images or PDF) submitted directly inside individual questions."
+    },
+    "/exams/{examCode}/submissions/{studentUid}/questionAttachmentChunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/QuestionAttachmentChunk" },
+      "description": "Overflow base64 chunks for large per-question student PDF uploads."
+    },
     "/examRooms/{roomCode}": {
       "schema": { "$ref": "#/entities/ExamRoom" },
       "description": "Teacher-managed online exam rooms containing an exam cluster, schedule window, and participating classes."
@@ -1042,6 +1488,22 @@
     "/examRooms/{roomCode}/assignments/{participantKey}": {
       "schema": { "$ref": "#/entities/ExamRoomAssignment" },
       "description": "Per-student sticky randomized exam assignments and live completion/score records inside an ExamRoom."
+    },
+    "/essayExams/{examCode}": {
+      "schema": { "$ref": "#/entities/EssayExam" },
+      "description": "Published essay exams readable by exact examCode via student essay link."
+    },
+    "/essayExams/{examCode}/promptChunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/EssayPromptChunk" },
+      "description": "Chunked base64 segments of the original teacher PDF prompt readable by exact examCode + chunkId."
+    },
+    "/essayAnswerKeys/{examCode}": {
+      "schema": { "$ref": "#/entities/EssayAnswerKey" },
+      "description": "Private teacher-only answer keys and RSA decryption keys for essay exams."
+    },
+    "/essayExams/{examCode}/submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/EssaySubmission" },
+      "description": "Encrypted student photo essay submissions and teacher OCR grading reports."
     }
   }
 }

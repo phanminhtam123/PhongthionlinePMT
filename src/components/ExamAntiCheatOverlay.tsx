@@ -192,6 +192,7 @@ interface ExamAntiCheatRuntimeProps {
   webcamStream: MediaStream | null;
   onUpdateWebcamStream: (stream: MediaStream | null) => void;
   reportRef: MutableRefObject<AntiCheatReport>;
+  suspendFocusDetectionRef?: MutableRefObject<number>;
   onAutoSubmitViolation: (snapshot: AntiCheatReport) => void;
   onNotify: (msg: string) => void;
 }
@@ -205,6 +206,7 @@ export function ExamAntiCheatRuntime({
   webcamStream,
   onUpdateWebcamStream,
   reportRef,
+  suspendFocusDetectionRef,
   onAutoSubmitViolation,
   onNotify,
 }: ExamAntiCheatRuntimeProps) {
@@ -347,6 +349,12 @@ export function ExamAntiCheatRuntime({
     const onFullscreenChange = () => {
       if (!active) return;
       const isFs = Boolean(document.fullscreenElement);
+      const isPickerSuspended =
+        Boolean(suspendFocusDetectionRef?.current) &&
+        Date.now() < (suspendFocusDetectionRef?.current || 0);
+      if (isPickerSuspended && !isFs) {
+        return;
+      }
       setFullscreenMissing(!isFs);
       if (!isFs) {
         const now = Date.now();
@@ -364,7 +372,7 @@ export function ExamAntiCheatRuntime({
         void document.exitFullscreen().catch(() => {});
       }
     };
-  }, [active, config.enabled, config.requireFullscreen, recordViolation]);
+  }, [active, config.enabled, config.requireFullscreen, recordViolation, suspendFocusDetectionRef]);
 
   // Tab switch, focus loss, resize & screenshot detection
   useEffect(() => {
@@ -379,8 +387,13 @@ export function ExamAntiCheatRuntime({
       recordViolation('screenshot_attempt', detail);
     };
 
+    const isPickerSuspended = () =>
+      Boolean(suspendFocusDetectionRef?.current) &&
+      Date.now() < (suspendFocusDetectionRef?.current || 0);
+
     const handleVisibilityChange = () => {
       if (document.hidden) {
+        if (isPickerSuspended()) return;
         if (!blurStartedAtRef.current) blurStartedAtRef.current = Date.now();
         if (config.detectTabSwitch) {
           setBlurShieldActive(true);
@@ -395,6 +408,11 @@ export function ExamAntiCheatRuntime({
           recordViolation('tab_switch', 'Chuyển sang tab khác hoặc thu nhỏ trình duyệt.');
         }
       } else {
+        if (suspendFocusDetectionRef && suspendFocusDetectionRef.current > 0) {
+          window.setTimeout(() => {
+            if (suspendFocusDetectionRef) suspendFocusDetectionRef.current = 0;
+          }, 500);
+        }
         if (blurStartedAtRef.current) {
           const secs = Math.max(1, Math.round((Date.now() - blurStartedAtRef.current) / 1000));
           reportRef.current.blurSeconds += secs;
@@ -407,6 +425,7 @@ export function ExamAntiCheatRuntime({
     };
 
     const handleWindowBlur = () => {
+      if (isPickerSuspended()) return;
       if (!blurStartedAtRef.current) blurStartedAtRef.current = Date.now();
       if (config.detectTabSwitch || config.preventScreenshot) {
         setBlurShieldActive(true);
@@ -424,6 +443,11 @@ export function ExamAntiCheatRuntime({
     };
 
     const handleWindowFocus = () => {
+      if (suspendFocusDetectionRef && suspendFocusDetectionRef.current > 0) {
+        window.setTimeout(() => {
+          if (suspendFocusDetectionRef) suspendFocusDetectionRef.current = 0;
+        }, 500);
+      }
       if (blurStartedAtRef.current) {
         const secs = Math.max(1, Math.round((Date.now() - blurStartedAtRef.current) / 1000));
         reportRef.current.blurSeconds += secs;
@@ -560,6 +584,7 @@ export function ExamAntiCheatRuntime({
     recordViolation,
     triggerScreenshotShield,
     reportRef,
+    suspendFocusDetectionRef,
   ]);
 
   // Webcam liveness monitoring when requireWebcam is enabled

@@ -11,6 +11,7 @@ import {
   type ExamDraft,
   type ExamKeyRecord,
   type FileImportSummary,
+  type ParsedQuestion,
   type PortableExamPayload,
   type UserProfile,
 } from './types/exam';
@@ -71,14 +72,19 @@ import { LogoutConfirmModal } from './components/LogoutConfirmModal';
 import { MyExamsTab } from './components/MyExamsTab';
 import { ClassroomsTab } from './components/ClassroomsTab';
 import { ExamRoomsTab } from './components/ExamRoomsTab';
+import { EssayExamsTab } from './components/EssayExamsTab';
+import { StudentEssayView } from './components/StudentEssayView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { StudentViewPreviewModal } from './components/StudentViewPreviewModal';
+import { normalizeEssayCode } from './types/essay';
 
-type TeacherTab = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
+type TeacherTab = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
 
 interface RouteState {
-  view: 'teacher' | 'student_online' | 'student_room' | 'student_portable';
+  view: 'teacher' | 'student_online' | 'student_room' | 'student_portable' | 'student_essay';
   examCode?: string;
+  submissionId?: string;
   roomCode?: string;
   portableExam?: PortableExamPayload;
 }
@@ -99,6 +105,11 @@ function parseCurrentRoute(): RouteState {
     return { view: 'student_room', roomCode: normalizeRoomCode(hashPhong[1]) };
   }
 
+  const hashTuLuan = hash.match(/^#tuluan-([a-z0-9_-]+)$/i);
+  if (hashTuLuan) {
+    return { view: 'student_essay', examCode: normalizeEssayCode(hashTuLuan[1]) };
+  }
+
   const hashDe = hash.match(/^#de-([a-z0-9_-]+)$/i);
   if (hashDe) {
     return { view: 'student_online', examCode: hashDe[1].toLowerCase() };
@@ -108,6 +119,16 @@ function parseCurrentRoute(): RouteState {
   const queryPhong = params.get('phong');
   if (queryPhong && queryPhong.trim()) {
     return { view: 'student_room', roomCode: normalizeRoomCode(queryPhong) };
+  }
+
+  const queryTuLuan = params.get('tuluan');
+  if (queryTuLuan && queryTuLuan.trim()) {
+    const queryTraBai = params.get('traba');
+    return {
+      view: 'student_essay',
+      examCode: normalizeEssayCode(queryTuLuan),
+      ...(queryTraBai && queryTraBai.trim() ? { submissionId: queryTraBai.trim() } : {}),
+    };
   }
 
   const queryDe = params.get('de');
@@ -227,6 +248,17 @@ export default function App() {
   const [isStudentTaking, setIsStudentTaking] = useState(false);
   const [logoutConfirmMode, setLogoutConfirmMode] = useState<null | 'google' | 'classroom'>(null);
   const [logoutBusy, setLogoutBusy] = useState(false);
+  const [studentPreviewTarget, setStudentPreviewTarget] = useState<{
+    exam: ExamDraft;
+    questions?: ParsedQuestion[];
+  } | null>(null);
+
+  const handleOpenStudentViewPreview = useCallback(
+    (targetExam: ExamDraft, targetQuestions?: ParsedQuestion[]) => {
+      setStudentPreviewTarget({ exam: targetExam, questions: targetQuestions });
+    },
+    [],
+  );
 
   // Sync full UI & exam appearance preferences to <html> and localStorage
   useEffect(() => {
@@ -856,7 +888,9 @@ export default function App() {
       trimmed.includes('?de=') ||
       trimmed.includes('#de-') ||
       trimmed.includes('?phong=') ||
-      trimmed.includes('#phong-')
+      trimmed.includes('#phong-') ||
+      trimmed.includes('?tuluan=') ||
+      trimmed.includes('#tuluan-')
     ) {
       navigateToExamUrl(trimmed, false);
       return;
@@ -864,6 +898,10 @@ export default function App() {
     const cleanCode = trimmed.toLowerCase().replace(/[^a-z0-9_-]/g, '');
     if (cleanCode.length < 4) {
       notify('Mã đề thi không hợp lệ (tối thiểu 4 ký tự).');
+      return;
+    }
+    if (cleanCode.startsWith('tl-')) {
+      navigateToExamUrl(`${window.location.pathname}?tuluan=${encodeURIComponent(cleanCode)}`, false);
       return;
     }
     navigateToExamUrl(`${window.location.pathname}?de=${encodeURIComponent(cleanCode)}`, false);
@@ -1054,6 +1092,7 @@ export default function App() {
     { id: 5, label: 'Kho đề của tôi' },
     { id: 6, label: 'Lớp học' },
     { id: 7, label: 'Phòng thi' },
+    { id: 8, label: 'Thi tự luận' },
     { id: 0, label: 'Thông tin đề' },
     { id: 1, label: 'Nội dung đề' },
     { id: 2, label: 'Kiểm duyệt đề' },
@@ -1305,6 +1344,16 @@ export default function App() {
           />
         )}
 
+        {showTeacherStudio && user && tab === 8 && (
+          <EssayExamsTab
+            key={user.uid}
+            user={user}
+            defaultSchool={draft.school}
+            onOpenStudentEssayInApp={(url) => navigateToExamUrl(url, true)}
+            onNotify={notify}
+          />
+        )}
+
         {showTeacherStudio && user && (
           <div className={tab === 5 ? '' : 'hidden'}>
             <MyExamsTab
@@ -1401,6 +1450,7 @@ export default function App() {
               onUpdateSolutionVideoUrl={handleUpdateExamVideoUrl}
               onDeleteCloudExam={handleDeleteCloudExam}
               onOpenExamInApp={(url) => navigateToExamUrl(url, true)}
+              onPreviewAsStudent={(ex) => handleOpenStudentViewPreview(ex)}
               onCreateNewExam={() => {
                 setDraft(createInitialDraft());
                 setLastImport(null);
@@ -1461,6 +1511,7 @@ export default function App() {
             }}
             onGoToEditor={() => setTab(1)}
             onGoToAudit={() => setTab(2)}
+            onPreviewAsStudent={() => handleOpenStudentViewPreview(draft, draftAudit.questions)}
             onNotify={notify}
           />
         )}
@@ -1484,6 +1535,7 @@ export default function App() {
             }}
             onGoToAudit={() => setTab(2)}
             onGoToExport={() => setTab(3)}
+            onPreviewAsStudent={() => handleOpenStudentViewPreview(draft, draftAudit.questions)}
             onRescanQuestion={handleRescanQuestion}
             onRecreateQuestionFromImage={handleRecreateQuestionFromImage}
             onNotify={notify}
@@ -1502,6 +1554,7 @@ export default function App() {
             onVerifyAllClean={handleVerifyAllClean}
             onJumpToLine={jumpToEditorLine}
             onProceedToExport={() => setTab(3)}
+            onPreviewAsStudent={() => handleOpenStudentViewPreview(draft, draftAudit.questions)}
             onRescanQuestion={handleRescanQuestion}
             onRescanAllIncomplete={handleRescanAllIncomplete}
             onRecreateQuestionFromImage={handleRecreateQuestionFromImage}
@@ -1542,6 +1595,7 @@ export default function App() {
             onUpdateSolutionVideoUrl={handleUpdateExamVideoUrl}
             onDeleteCloudExam={handleDeleteCloudExam}
             onOpenExamInApp={(url) => navigateToExamUrl(url, true)}
+            onPreviewAsStudent={(ex, qs) => handleOpenStudentViewPreview(ex, qs)}
             onGoToAudit={(examToLoad) => {
               if (examToLoad) {
                 setDraft({
@@ -1644,6 +1698,7 @@ export default function App() {
               setTab(2);
             }}
             onOpenExamInApp={(url) => navigateToExamUrl(url, true)}
+            onPreviewAsStudent={(ex, qs) => handleOpenStudentViewPreview(ex, qs)}
             onToggleLockExam={handleToggleExamLock}
             onUpdateSolutionVideoUrl={handleUpdateExamVideoUrl}
             onUpdateMaxAttempts={handleUpdateExamMaxAttempts}
@@ -1684,6 +1739,17 @@ export default function App() {
             }}
             onClassroomLogout={handleRequestClassroomLogout}
             onSignIn={handleLoginAsStudent}
+            onGoHome={navigateToTeacher}
+            onNotify={notify}
+          />
+        )}
+
+        {route.view === 'student_essay' && (
+          <StudentEssayView
+            examCode={route.examCode || ''}
+            returnedSubmissionId={route.submissionId || ''}
+            user={user}
+            classroomSession={classroomSession}
             onGoHome={navigateToTeacher}
             onNotify={notify}
           />
@@ -1753,6 +1819,18 @@ export default function App() {
           </div>
         </footer>
       )}
+
+      {/* Student View Preview Modal (for teachers testing any draft or saved exam) */}
+      <StudentViewPreviewModal
+        open={studentPreviewTarget !== null}
+        exam={studentPreviewTarget?.exam || null}
+        questions={studentPreviewTarget?.questions}
+        uiPrefs={uiPrefs}
+        onUpdateUiPrefs={handleUpdateUiPrefs}
+        onOpenAppearance={() => openAppearanceModal(true)}
+        onClose={() => setStudentPreviewTarget(null)}
+        onNotify={notify}
+      />
 
       {/* Appearance & Student Exam Display Customization Modal */}
       <AppearanceSettingsModal

@@ -519,6 +519,35 @@ export interface SubmissionRecord {
   submittedAt?: Timestamp | null;
 }
 
+export type QuestionAttachmentKind = 'images' | 'pdf';
+
+export interface QuestionAttachmentImageItem {
+  fileName: string;
+  mimeType: 'image/jpeg';
+  dataUrl: string;
+  width: number;
+  height: number;
+  bytes: number;
+}
+
+export interface QuestionSubmissionAttachment {
+  id: string;
+  examCode: string;
+  studentUid: string;
+  classCode: string;
+  attemptNumber: number;
+  questionIndex: number;
+  kind: QuestionAttachmentKind;
+  fileName: string;
+  mimeType: 'image/jpeg' | 'application/pdf';
+  totalBytes: number;
+  chunkCount: number;
+  images?: QuestionAttachmentImageItem[];
+  pdfChunk0?: string;
+  pdfBase64?: string;
+  submittedAtMs: number;
+}
+
 /** Portable payload encoded directly inside a standalone web link (#web=...) */
 export interface PortableExamPayload {
   v: 1;
@@ -751,6 +780,7 @@ export interface ExamRoomStudentOverride {
   antiCheat?: ExamAntiCheatConfig;
   onStarted?: () => void;
   onSubmitted?: (score: number | null, attemptCount: number, antiCheatReport?: AntiCheatReport) => void;
+  onRecheckEligibility?: () => Promise<{ examCode: string; maxAttempts: number } | null | void>;
   onBackToRoom?: () => void;
 }
 
@@ -801,6 +831,10 @@ export const FIELD_LIMITS = {
   PHONE_PATTERN: /^0[0-9]{8,10}$/,
   FULLNAME_MAX: 200,
   VIDEO_URL_MAX: 500,
+  Q_ATT_MAX_IMAGES: 4,
+  Q_ATT_PDF_CHUNK_CHARS: 480000,
+  Q_ATT_MAX_PDF_BYTES: 2 * 1024 * 1024,
+  Q_ATT_MAX_PDF_CHUNKS: 6,
 } as const;
 
 export function validateSolutionVideoUrl(
