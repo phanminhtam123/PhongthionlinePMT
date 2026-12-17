@@ -1135,50 +1135,34 @@ export default function App() {
       {!hideChromeForFocus && (
         <header className="app-top-bar no-print bg-[var(--board)] text-white border-b-4 border-[var(--chalk)] transition-colors">
           <div
-            className={`${containerWidthClass} mx-auto px-5 h-16 flex items-center justify-between gap-4 sm:gap-6`}
+            className={`${containerWidthClass} mx-auto px-4 sm:px-5 h-14 flex items-center justify-between gap-3`}
           >
-            {/* Zone 1: Brand Wordmark (non-navigable in strict student exam mode) */}
-            {!isStudentRoute || showTeacherBackButton ? (
-              <button
-                type="button"
-                onClick={navigateToTeacher}
-                className="text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                Phòng thi Toán online
-              </button>
-            ) : (
-              <span className="text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0 select-none">
-                Phòng thi Toán online
-              </span>
-            )}
-
-            {/* Zone 2: Navigation (Verified Teacher studio only; completely hidden from students) */}
-            <nav className="hidden xl:flex items-center gap-2.5 2xl:gap-4 min-w-0" aria-label="Điều hướng chính">
-              {showTeacherStudio ? (
-                teacherNavItems.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setTab(item.id)}
-                    className={`py-1.5 text-[13px] 2xl:text-sm font-semibold whitespace-nowrap shrink-0 transition-colors border-b-2 cursor-pointer ${
-                      tab === item.id
-                        ? 'text-[var(--chalk)] border-[var(--chalk)]'
-                        : 'text-white/85 border-transparent hover:text-white'
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                ))
-              ) : showTeacherBackButton ? (
+            {/* Zone 1: Brand Wordmark + Optional Teacher Return Link */}
+            <div className="flex items-center gap-4 min-w-0">
+              {!isStudentRoute || showTeacherBackButton ? (
                 <button
                   type="button"
                   onClick={navigateToTeacher}
-                  className="py-1.5 text-sm font-semibold text-white/90 hover:text-[var(--chalk)] whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                  className="text-base sm:text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  Quay lại trang giáo viên
+                  Phòng thi Toán online
                 </button>
-              ) : null}
-            </nav>
+              ) : (
+                <span className="text-base sm:text-lg font-bold tracking-tight text-white whitespace-nowrap shrink-0 select-none">
+                  Phòng thi Toán online
+                </span>
+              )}
+
+              {showTeacherBackButton && (
+                <button
+                  type="button"
+                  onClick={navigateToTeacher}
+                  className="hidden sm:inline-flex items-center py-1 text-xs sm:text-sm font-semibold text-[var(--chalk)] hover:underline whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+                >
+                  ← Quay lại trang giáo viên
+                </button>
+              )}
+            </div>
 
             {/* Zone 3: Appearance + PWA Install + Role-labeled Auth Control (+ Admin Teacher Grant button) */}
             <div className="shrink-0 flex items-center gap-2">
@@ -1200,7 +1184,7 @@ export default function App() {
                   type="button"
                   onClick={() => setAccessManagerOpen(true)}
                   title="Trang Quản trị: Duyệt đăng ký Học sinh & Cấp quyền Giáo viên"
-                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[var(--chalk)] hover:brightness-95 text-[#17231e] text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--chalk)] hover:brightness-95 text-[#17231e] text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <ShieldCheck className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline">Quản trị</span>
@@ -1223,7 +1207,7 @@ export default function App() {
                     <span className="px-1.5 py-0.5 rounded bg-white/15 text-[var(--chalk)] text-[10px] font-bold uppercase tracking-wide">
                       {roleLabel}
                     </span>
-                    <span className="max-w-[110px] truncate hidden sm:inline">
+                    <span className="max-w-[120px] truncate hidden sm:inline">
                       {user.displayName || user.email}
                     </span>
                     <LogOut className="w-3.5 h-3.5" />
@@ -1238,7 +1222,7 @@ export default function App() {
                     <span className="px-1.5 py-0.5 rounded bg-white/15 text-[var(--chalk)] text-[10px] font-bold font-mono uppercase tracking-wide">
                       {classroomSession.classroom.code}
                     </span>
-                    <span className="max-w-[110px] truncate hidden sm:inline">
+                    <span className="max-w-[120px] truncate hidden sm:inline">
                       {classroomSession.member.fullName}
                     </span>
                     <LogOut className="w-3.5 h-3.5" />
@@ -1248,7 +1232,7 @@ export default function App() {
                     type="button"
                     onClick={handleLoginAsStudent}
                     disabled={authBusy}
-                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[var(--chalk)] text-[#17231e] hover:brightness-95 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-[var(--chalk)] text-[#17231e] hover:brightness-95 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <LogIn className="w-3.5 h-3.5" />
                     <span>Đăng nhập (Học sinh)</span>
@@ -1258,38 +1242,55 @@ export default function App() {
             </div>
           </div>
 
-          {/* Mobile & compact desktop navigation row (Verified Teacher studio or teacher preview only) */}
-          {(showTeacherStudio || showTeacherBackButton) && (
-            <nav
-              className="xl:hidden border-t border-white/15 px-4 py-2 flex items-center gap-4 overflow-x-auto"
-              aria-label="Điều hướng di động"
-            >
-              {showTeacherStudio ? (
-                teacherNavItems.map((item) => (
+          {/* Dedicated Teacher Studio Navigation Row (full-width container, zero overlap at all screen sizes) */}
+          {showTeacherStudio ? (
+            <div className="border-t border-white/15 bg-black/10">
+              <nav
+                className={`${containerWidthClass} mx-auto px-4 sm:px-5 flex items-center gap-4 lg:gap-6 overflow-x-auto`}
+                aria-label="Điều hướng chính"
+              >
+                {teacherNavItems.slice(0, 5).map((item) => (
                   <button
                     key={item.id}
                     type="button"
                     onClick={() => setTab(item.id)}
-                    className={`text-xs font-semibold whitespace-nowrap shrink-0 pb-1 border-b-2 ${
+                    className={`py-2.5 text-xs sm:text-[13px] font-semibold whitespace-nowrap shrink-0 transition-colors border-b-2 cursor-pointer ${
                       tab === item.id
                         ? 'text-[var(--chalk)] border-[var(--chalk)]'
-                        : 'text-white/80 border-transparent'
+                        : 'text-white/85 border-transparent hover:text-white'
                     }`}
                   >
                     {item.label}
                   </button>
-                ))
-              ) : (
-                <button
-                  type="button"
-                  onClick={navigateToTeacher}
-                  className="text-xs font-semibold text-[var(--chalk)] whitespace-nowrap shrink-0"
-                >
-                  Quay lại trang giáo viên
-                </button>
-              )}
-            </nav>
-          )}
+                ))}
+                <span className="h-4 w-px bg-white/20 shrink-0" aria-hidden="true" />
+                {teacherNavItems.slice(5).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setTab(item.id)}
+                    className={`py-2.5 text-xs sm:text-[13px] font-semibold whitespace-nowrap shrink-0 transition-colors border-b-2 cursor-pointer ${
+                      tab === item.id
+                        ? 'text-[var(--chalk)] border-[var(--chalk)]'
+                        : 'text-white/85 border-transparent hover:text-white'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </nav>
+            </div>
+          ) : showTeacherBackButton ? (
+            <div className="sm:hidden border-t border-white/15 px-4 py-2">
+              <button
+                type="button"
+                onClick={navigateToTeacher}
+                className="text-xs font-semibold text-[var(--chalk)] whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                ← Quay lại trang giáo viên
+              </button>
+            </div>
+          ) : null}
         </header>
       )}
 
