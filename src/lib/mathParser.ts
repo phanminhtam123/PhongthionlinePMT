@@ -310,6 +310,21 @@ function unwrapFigureWrappers(s: string): string {
   return out;
 }
 
+function stripBalancedCommandCalls(s: string, commands: string[]): string {
+  const rx = new RegExp(`\\\\(?:${commands.join('|')})(?![a-zA-Z])`, 'g');
+  let out = s;
+  let guard = 0;
+  while (guard++ < 40) {
+    rx.lastIndex = 0;
+    const m = rx.exec(out);
+    if (!m) break;
+    const g = readGroup(out, m.index + m[0].length);
+    if (!g) break;
+    out = out.slice(0, m.index) + out.slice(g[1]);
+  }
+  return out;
+}
+
 function cleanLatexText(s: string): string {
   const unwrapped = unwrapFigureWrappers(s);
   const parts = unwrapped.split(FIG_REGEX);
@@ -317,7 +332,7 @@ function cleanLatexText(s: string): string {
     .map((part, idx) => {
       // Preserve figure blocks (tikzpicture, tabular, \dothi, \bieudo, \hinh, \includegraphics) untouched
       if (idx % 2 === 1) return `\n${part.trim()}\n`;
-      let out = part
+      let out = stripBalancedCommandCalls(part, ['usetikzlibrary', 'tikzset'])
         .replace(/\\(begin|end)\{(center|itemize|enumerate|flushleft|flushright)\}/g, '')
         .replace(/\\item\b\s*/g, '\n• ')
         .replace(/\\(noindent|newline|par)\b/g, '\n\n')
@@ -873,18 +888,31 @@ function renderLatexTable(raw: string): string {
   return `<div class="overflow-x-auto"><table class="math-tb ${hasBorder ? 'bd' : ''}">${trList.join('')}</table></div>`;
 }
 
-function evalSafeTikzExpr(rawExpr: string, xVal: number): number {
-  const expr = rawExpr
+function evalSafeTikzExpr(rawExpr: string, xVal: number, tikzDegrees = false): number {
+  let expr = rawExpr
     .replace(/\\x\b/g, 'x')
     .replace(/\\pi\b/g, 'pi')
     .replace(/\s+/g, '');
-  if (!/^([0-9x+\-*/^().]|sin|cos|tan|sqrt|abs|ln|log|exp|pi|e)+$/.test(expr)) {
+  if (tikzDegrees) {
+    // Support explicit radian suffix like sin(pi/3 r) or cos(0.5r) before degree conversion
+    expr = expr.replace(/\b(sin|cos|tan)\(([^()]+)r\)/gi, (_, fn: string, arg: string) => {
+      return `r${fn.toLowerCase()}(${arg})`;
+    });
+  }
+  if (!/^([0-9x+\-*/^().]|r?sin|r?cos|r?tan|sqrt|abs|ln|log|exp|pi|e)+$/i.test(expr)) {
     return NaN;
   }
+  const radFn = (fn: string) =>
+    tikzDegrees ? `((a)=>Math.${fn}((a)*Math.PI/180))` : `Math.${fn}`;
   let jsExpr = expr
-    .replace(/(\d)(?=[x(sctalep])/g, '$1*')
+    .replace(/(\d)(?=[x(sctaler])/gi, '$1*')
     .replace(/([x)])(?=[x(])/g, '$1*')
-    .replace(/sin|cos|tan|sqrt|abs|exp|ln|log|pi|e/g, (n) => {
+    .replace(/rsin|rcos|rtan|sin|cos|tan|sqrt|abs|exp|ln|log|pi|e/gi, (rawTok) => {
+      const n = rawTok.toLowerCase();
+      if (n === 'rsin') return 'Math.sin';
+      if (n === 'rcos') return 'Math.cos';
+      if (n === 'rtan') return 'Math.tan';
+      if (n === 'sin' || n === 'cos' || n === 'tan') return radFn(n);
       const map: Record<string, string> = { ln: 'log', log: 'log10', pi: 'PI', e: 'E' };
       return `Math.${map[n] || n}`;
     });
@@ -1037,28 +1065,46 @@ function readParenGroup(s: string, startIndex: number): [string, number] | null 
   return null;
 }
 
-function evalSimpleNumber(raw: string): number {
+const TIKZ_UNIT_FACTORS: Record<string, number> = {
+  cm: 1,
+  mm: 0.1,
+  pt: 0.03527,
+  em: 0.35,
+  ex: 0.16,
+  in: 2.54,
+};
+
+function stripOuterBraces(raw: string): string {
   let s = raw.trim();
-  if (!s) return NaN;
-  // Convert TikZ length units (cm, mm, pt, em, ex, in) into standard TikZ cm units
-  const unitFactors: Record<string, number> = {
-    cm: 1,
-    mm: 0.1,
-    pt: 0.03527,
-    em: 0.35,
-    ex: 0.16,
-    in: 2.54,
-  };
-  s = s.replace(/([+-]?\d*\.?\d+)\s*(cm|mm|pt|em|ex|in)\b/gi, (_, num: string, unit: string) => {
-    const f = unitFactors[unit.toLowerCase()] ?? 1;
-    return String(Number(num) * f);
-  });
-  const direct = Number(s);
-  if (Number.isFinite(direct)) return direct;
-  return evalSafeTikzExpr(s, 0);
+  while (s.startsWith('{') && s.endsWith('}')) {
+    const grp = readGroup(s, 0);
+    if (!grp || grp[1] !== s.length) break;
+    s = grp[0].trim();
+  }
+  return s;
 }
 
-function parseShiftOption(opts: string): [number, number] {
+function evalSimpleNumber(raw: string): number {
+  let s = stripOuterBraces(raw);
+  if (!s) return NaN;
+  // Convert TikZ length units (cm, mm, pt, em, ex, in) into standard TikZ cm units
+  s = s.replace(
+    /([+-]?\d*\.?\d+)\s*(cm|mm|pt|em|ex|in)\b/gi,
+    (_, num: string, unit: string) => {
+      const f = TIKZ_UNIT_FACTORS[unit.toLowerCase()] ?? 1;
+      return String(Number(num) * f);
+    },
+  );
+  const direct = Number(s);
+  if (Number.isFinite(direct)) return direct;
+  return evalSafeTikzExpr(s, 0, true);
+}
+
+function parseShiftOption(
+  opts: string,
+  coords?: Map<string, [number, number]>,
+  nodeBoxes?: Map<string, { hw: number; hh: number }>,
+): [number, number] {
   let dx = 0;
   let dy = 0;
   const xM = /\bxshift\s*=\s*([^,\]]+)/i.exec(opts);
@@ -1071,7 +1117,366 @@ function parseShiftOption(opts: string): [number, number] {
     const v = evalSimpleNumber(yM[1]);
     if (Number.isFinite(v)) dy += v;
   }
+  const shiftM = /(?<![xy])\bshift\s*=\s*\{/i.exec(opts);
+  if (shiftM) {
+    const grp = readGroup(opts, shiftM.index + shiftM[0].length - 1);
+    if (grp) {
+      const pGrp = readParenGroup(grp[0], 0);
+      if (pGrp) {
+        const pt = resolveTikzCoord(pGrp[0], coords ?? new Map(), null, nodeBoxes);
+        if (pt) {
+          dx += pt[0];
+          dy += pt[1];
+        }
+      }
+    }
+  }
   return [dx, dy];
+}
+
+/**
+ * Full recursive-descent parser for TikZ `\usetikzlibrary{calc}` expressions inside `($ ... $)`:
+ * - Vector sums & differences: `$(A) + (B) - (C)$`, unary `$-(A)$`
+ * - Scalar multipliers & divisors: `$0.5*(A) + 0.5*(B)$`, `$(1/3)*(A)$`, `$(A)*2$`, `$(A)/2$`
+ * - Partway ratio modifiers: `$(A)!0.5!(B)$`, `$(A)!1/3!(B)$`, `$(A)!-0.25!(B)$`
+ * - Distance length modifiers: `$(A)!2cm!(B)$`, `$(A)!-15mm!(B)$`, `$(A)!20pt!(B)$`
+ * - Orthogonal projection modifiers: `$(A)!(P)!(B)$`
+ * - Angle rotation modifiers: `$(A)!1!90:(B)$`, `$(A)!2cm!-90:(B)$`, `$(A)!(P)!45:(B)$`
+ * - Chained & nested modifiers: `$(A)!0.5!(B)!1!90:(B)$`, `$2*($(A)!0.5!(B)$) - (C)$`
+ */
+function resolveTikzCalcExpr(
+  expr: string,
+  coords: Map<string, [number, number]>,
+  nodeBoxes?: Map<string, { hw: number; hh: number }>,
+  depth = 0,
+): [number, number] | null {
+  if (depth > 16) return null;
+  const s = expr.trim();
+  if (!s) return null;
+  let pos = 0;
+
+  const skipWs = () => {
+    while (pos < s.length && /\s/.test(s[pos])) pos++;
+  };
+
+  const readScalarBeforeStar = (): number | null => {
+    const start = pos;
+    let pDepth = 0;
+    let bDepth = 0;
+    let i = pos;
+    while (i < s.length) {
+      const ch = s[i];
+      if (ch === '(') pDepth++;
+      else if (ch === ')') {
+        if (pDepth === 0) break;
+        pDepth--;
+      } else if (ch === '{') bDepth++;
+      else if (ch === '}') {
+        if (bDepth === 0) break;
+        bDepth--;
+      } else if (pDepth === 0 && bDepth === 0) {
+        if (ch === '*') {
+          const scalarStr = s.slice(start, i).trim();
+          const unwrapped = scalarStr.startsWith('(') && scalarStr.endsWith(')')
+            ? scalarStr.slice(1, -1).trim()
+            : scalarStr;
+          // Do not misinterpret a named coordinate like `(x)` or `(A)` as scalar `x=0`
+          if (!unwrapped || coords.has(unwrapped) || /^x$/i.test(unwrapped)) {
+            return null;
+          }
+          const val = evalSimpleNumber(scalarStr);
+          if (Number.isFinite(val)) {
+            pos = i + 1;
+            return val;
+          }
+          return null;
+        }
+        if (ch === '!' || ch === '+' || ch === '-' || ch === '$') {
+          if (ch === '+' || ch === '-') {
+            // Allow leading sign or scientific notation inside scalar
+            const prev = s.slice(start, i).trimEnd();
+            if (!prev || /[*\/eE(]$/.test(prev)) {
+              i++;
+              continue;
+            }
+          }
+          break;
+        }
+      }
+      i++;
+    }
+    return null;
+  };
+
+  const readTrailingScalar = (): { op: '*' | '/'; val: number } | null => {
+    skipWs();
+    const op = s[pos];
+    if (op !== '*' && op !== '/') return null;
+    const saved = pos;
+    pos++;
+    skipWs();
+    const start = pos;
+    let pDepth = 0;
+    let bDepth = 0;
+    while (pos < s.length) {
+      const ch = s[pos];
+      if (ch === '(') pDepth++;
+      else if (ch === ')') {
+        if (pDepth === 0) break;
+        pDepth--;
+      } else if (ch === '{') bDepth++;
+      else if (ch === '}') {
+        if (bDepth === 0) break;
+        bDepth--;
+      } else if (pDepth === 0 && bDepth === 0) {
+        if (ch === '+' || ch === '-') {
+          const prev = s.slice(start, pos).trimEnd();
+          if (prev && !/[*\/eE(]$/.test(prev)) break;
+        } else if (ch === '*' || ch === '/' || ch === '!') {
+          // Allow chaining scalar*scalar like (A)*2*3? Break so loop handles each factor
+          break;
+        }
+      }
+      pos++;
+    }
+    const rawVal = s.slice(start, pos).trim();
+    const val = evalSimpleNumber(rawVal);
+    if (!Number.isFinite(val) || (op === '/' && Math.abs(val) < 1e-12)) {
+      pos = saved;
+      return null;
+    }
+    return { op, val };
+  };
+
+  const parseSingleCoord = (): [number, number] | null => {
+    skipWs();
+    if (s[pos] === '$') {
+      const closeDollar = s.indexOf('$', pos + 1);
+      if (closeDollar > pos) {
+        const sub = s.slice(pos + 1, closeDollar);
+        pos = closeDollar + 1;
+        return resolveTikzCalcExpr(sub, coords, nodeBoxes, depth + 1);
+      }
+    }
+    if (s[pos] === '(') {
+      const grp = readParenGroup(s, pos);
+      if (!grp) return null;
+      pos = grp[1];
+      const inner = grp[0].trim();
+      if (inner.startsWith('$') && inner.endsWith('$')) {
+        return resolveTikzCalcExpr(inner.slice(1, -1), coords, nodeBoxes, depth + 1);
+      }
+      // If inner itself has top-level calc operators like ((A)!0.5!(B)) or ((A)+(B)), recurse
+      const direct = resolveTikzCoord(inner, coords, null, nodeBoxes);
+      if (direct) return direct;
+      if (inner.includes('!') || /\)\s*[+\-*\/]/.test(inner) || /\*\s*\(/.test(inner)) {
+        return resolveTikzCalcExpr(inner, coords, nodeBoxes, depth + 1);
+      }
+      return null;
+    }
+    return null;
+  };
+
+  const applyModifier = (
+    p1: [number, number],
+    specRaw: string,
+    angleDeg: number | null,
+    p2: [number, number],
+  ): [number, number] | null => {
+    const spec = specRaw.trim();
+    let q: [number, number] | null = null;
+
+    // Projection modifier: !(P)! or !($(A)+(B)$)! (fallback to scalar if e.g. !(1/2)!)
+    if ((spec.startsWith('(') && spec.endsWith(')')) || (spec.startsWith('$') && spec.endsWith('$'))) {
+      const innerSpec = spec.startsWith('(') ? spec.slice(1, -1) : spec;
+      const projTarget = resolveTikzCoord(innerSpec, coords, null, nodeBoxes);
+      if (projTarget) {
+        const ux = p2[0] - p1[0];
+        const uy = p2[1] - p1[1];
+        const len2 = ux * ux + uy * uy;
+        if (len2 > 1e-12) {
+          const t = ((projTarget[0] - p1[0]) * ux + (projTarget[1] - p1[1]) * uy) / len2;
+          q = [p1[0] + t * ux, p1[1] + t * uy];
+        } else {
+          q = [p1[0], p1[1]];
+        }
+      } else if (spec.startsWith('(')) {
+        const scalarRatio = evalSimpleNumber(innerSpec);
+        if (!Number.isFinite(scalarRatio)) return null;
+        q = [p1[0] + scalarRatio * (p2[0] - p1[0]), p1[1] + scalarRatio * (p2[1] - p1[1])];
+      } else {
+        return null;
+      }
+    } else if (/(cm|mm|pt|em|ex|in)\b/i.test(spec)) {
+      // Explicit length modifier: !2cm!, !-15mm!, !20pt!
+      const dist = evalSimpleNumber(spec);
+      if (!Number.isFinite(dist)) return null;
+      const ux = p2[0] - p1[0];
+      const uy = p2[1] - p1[1];
+      const len = Math.hypot(ux, uy);
+      q =
+        len > 1e-12
+          ? [p1[0] + (dist / len) * ux, p1[1] + (dist / len) * uy]
+          : [p1[0] + dist, p1[1]];
+    } else {
+      // Dimensionless ratio modifier: !0.5!, !1/3!, !-0.25!, !{sqrt(2)/2}!
+      const t = evalSimpleNumber(spec);
+      if (!Number.isFinite(t)) return null;
+      q = [p1[0] + t * (p2[0] - p1[0]), p1[1] + t * (p2[1] - p1[1])];
+    }
+
+    if (angleDeg !== null && Number.isFinite(angleDeg) && angleDeg !== 0) {
+      const dx = q[0] - p1[0];
+      const dy = q[1] - p1[1];
+      const rad = (angleDeg * Math.PI) / 180;
+      const cosA = Math.cos(rad);
+      const sinA = Math.sin(rad);
+      return [p1[0] + dx * cosA - dy * sinA, p1[1] + dx * sinA + dy * cosA];
+    }
+    return q;
+  };
+
+  const parseCoordChain = (): [number, number] | null => {
+    let cur = parseSingleCoord();
+    if (!cur) return null;
+
+    while (true) {
+      skipWs();
+      if (s[pos] !== '!') break;
+      pos++; // consume opening '!'
+
+      // Read modifier spec up to matching closing '!' at depth 0
+      const specStart = pos;
+      let pD = 0;
+      let bD = 0;
+      let foundEndBang = false;
+      while (pos < s.length) {
+        const ch = s[pos];
+        if (ch === '(') pD++;
+        else if (ch === ')') pD = Math.max(0, pD - 1);
+        else if (ch === '{') bD++;
+        else if (ch === '}') bD = Math.max(0, bD - 1);
+        else if (ch === '!' && pD === 0 && bD === 0) {
+          foundEndBang = true;
+          break;
+        }
+        pos++;
+      }
+      if (!foundEndBang) return null;
+      const specRaw = s.slice(specStart, pos);
+      pos++; // consume closing '!'
+
+      skipWs();
+      // Check optional `<angle>:` before target coordinate `(...)`
+      let angleDeg: number | null = null;
+      if (s[pos] !== '(' && s[pos] !== '$') {
+        const angStart = pos;
+        let aPD = 0;
+        let aBD = 0;
+        let colonIdx = -1;
+        for (let k = pos; k < s.length; k++) {
+          const ch = s[k];
+          if (ch === '(') aPD++;
+          else if (ch === ')') aPD = Math.max(0, aPD - 1);
+          else if (ch === '{') aBD++;
+          else if (ch === '}') aBD = Math.max(0, aBD - 1);
+          else if (ch === ':' && aPD === 0 && aBD === 0) {
+            colonIdx = k;
+            break;
+          }
+        }
+        if (colonIdx > angStart) {
+          const angVal = evalSimpleNumber(s.slice(angStart, colonIdx));
+          if (Number.isFinite(angVal)) {
+            angleDeg = angVal;
+            pos = colonIdx + 1;
+          }
+        }
+      }
+
+      const p2 = parseSingleCoord();
+      if (!p2) return null;
+      const nextPt = applyModifier(cur, specRaw, angleDeg, p2);
+      if (!nextPt) return null;
+      cur = nextPt;
+    }
+    return cur;
+  };
+
+  const parseTerm = (): [number, number] | null => {
+    skipWs();
+    let sign = 1;
+    while (s[pos] === '+' || s[pos] === '-') {
+      if (s[pos] === '-') sign = -sign;
+      pos++;
+      skipWs();
+    }
+
+    let scale = sign;
+    // Read one or more leading scalar multipliers like `0.5*(A)` or `(1/3)*(A)`
+    for (let guard = 0; guard < 4; guard++) {
+      const saved = pos;
+      const k = readScalarBeforeStar();
+      if (k !== null) {
+        scale *= k;
+        skipWs();
+      } else {
+        pos = saved;
+        break;
+      }
+    }
+
+    let pt = parseCoordChain();
+    if (!pt) return null;
+
+    // Read any trailing `* scalar` or `/ scalar`
+    for (let guard = 0; guard < 4; guard++) {
+      const tr = readTrailingScalar();
+      if (!tr) break;
+      if (tr.op === '*') scale *= tr.val;
+      else scale /= tr.val;
+    }
+
+    return [pt[0] * scale, pt[1] * scale];
+  };
+
+  const first = parseTerm();
+  if (!first) return null;
+  let accX = first[0];
+  let accY = first[1];
+
+  while (true) {
+    skipWs();
+    if (pos >= s.length) break;
+    const op = s[pos];
+    if (op !== '+' && op !== '-') break;
+    pos++;
+    const rhs = parseTerm();
+    if (!rhs) return null;
+    if (op === '+') {
+      accX += rhs[0];
+      accY += rhs[1];
+    } else {
+      accX -= rhs[0];
+      accY -= rhs[1];
+    }
+  }
+
+  return Number.isFinite(accX) && Number.isFinite(accY) ? [accX, accY] : null;
+}
+
+function findTopLevelChar(s: string, target: string): number {
+  let pD = 0;
+  let bD = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '(') pD++;
+    else if (ch === ')') pD = Math.max(0, pD - 1);
+    else if (ch === '{') bD++;
+    else if (ch === '}') bD = Math.max(0, bD - 1);
+    else if (ch === target && pD === 0 && bD === 0) return i;
+  }
+  return -1;
 }
 
 function resolveTikzCoord(
@@ -1083,28 +1488,12 @@ function resolveTikzCoord(
   const s = raw.trim();
   if (!s) return null;
 
-  // Calc expression: $(A)+(C)$, $(A)+(0,2.2)$, $(O')!0.5!(B')$
-  if (s.startsWith('$') && s.endsWith('$')) {
+  // Calc expression: $(A)+(C)$, $(A)+(0,2.2)$, $(A)!0.5!(B)$, $(A)!2cm!90:(B)$, $(A)!(P)!(B)$
+  if (s.startsWith('$') && s.endsWith('$') && s.length >= 2) {
     const inner = s.slice(1, -1).trim();
-    const interp = inner.match(/^\(([^)]+)\)\s*!\s*([0-9.+-]+)\s*!\s*\(([^)]+)\)$/);
-    if (interp) {
-      const p1 = resolveTikzCoord(interp[1], coords, null, nodeBoxes);
-      const p2 = resolveTikzCoord(interp[3], coords, null, nodeBoxes);
-      const t = Number(interp[2]);
-      if (p1 && p2 && Number.isFinite(t)) {
-        return [p1[0] + t * (p2[0] - p1[0]), p1[1] + t * (p2[1] - p1[1])];
-      }
-    }
-    const sumDiff = inner.match(/^\(([^)]+)\)\s*([+-])\s*\(([^)]+)\)$/);
-    if (sumDiff) {
-      const p1 = resolveTikzCoord(sumDiff[1], coords, null, nodeBoxes);
-      const p2 = resolveTikzCoord(sumDiff[3], coords, null, nodeBoxes);
-      if (p1 && p2) {
-        const sign = sumDiff[2] === '-' ? -1 : 1;
-        return [p1[0] + sign * p2[0], p1[1] + sign * p2[1]];
-      }
-    }
-    return null;
+    const calcPt = resolveTikzCalcExpr(inner, coords, nodeBoxes);
+    if (!calcPt) return null;
+    return relativeBase ? [relativeBase[0] + calcPt[0], relativeBase[1] + calcPt[1]] : calcPt;
   }
 
   // Perpendicular intersection coordinates: (A |- B) -> [Ax, By], (A -| B) -> [Bx, Ay]
@@ -1112,13 +1501,17 @@ function resolveTikzCoord(
   if (perpVH) {
     const p1 = resolveTikzCoord(perpVH[1], coords, null, nodeBoxes);
     const p2 = resolveTikzCoord(perpVH[2], coords, null, nodeBoxes);
-    if (p1 && p2) return [p1[0], p2[1]];
+    if (p1 && p2) {
+      return relativeBase ? [relativeBase[0] + p1[0], relativeBase[1] + p2[1]] : [p1[0], p2[1]];
+    }
   }
   const perpHV = /^(.+?)\s*-\|\s*(.+)$/.exec(s);
   if (perpHV) {
     const p1 = resolveTikzCoord(perpHV[1], coords, null, nodeBoxes);
     const p2 = resolveTikzCoord(perpHV[2], coords, null, nodeBoxes);
-    if (p1 && p2) return [p2[0], p1[1]];
+    if (p1 && p2) {
+      return relativeBase ? [relativeBase[0] + p2[0], relativeBase[1] + p1[1]] : [p2[0], p1[1]];
+    }
   }
 
   // Named coordinate
@@ -1153,10 +1546,10 @@ function resolveTikzCoord(
   }
 
   // Polar coordinate (angle:radius), e.g. (60:2)
-  const polar = s.match(/^([^:,]+):([^:,]+)$/);
-  if (polar) {
-    const deg = evalSimpleNumber(polar[1]);
-    const rad = evalSimpleNumber(polar[2]);
+  const colonIdx = findTopLevelChar(s, ':');
+  if (colonIdx > 0 && findTopLevelChar(s.slice(colonIdx + 1), ':') < 0) {
+    const deg = evalSimpleNumber(s.slice(0, colonIdx));
+    const rad = evalSimpleNumber(s.slice(colonIdx + 1));
     if (Number.isFinite(deg) && Number.isFinite(rad)) {
       const dx = rad * Math.cos((deg * Math.PI) / 180);
       const dy = rad * Math.sin((deg * Math.PI) / 180);
@@ -1165,8 +1558,8 @@ function resolveTikzCoord(
   }
 
   // Numeric or arithmetic pair (x, y)
-  const commaIdx = s.indexOf(',');
-  if (commaIdx > 0 && s.indexOf(',', commaIdx + 1) < 0) {
+  const commaIdx = findTopLevelChar(s, ',');
+  if (commaIdx > 0 && findTopLevelChar(s.slice(commaIdx + 1), ',') < 0) {
     const x = evalSimpleNumber(s.slice(0, commaIdx));
     const y = evalSimpleNumber(s.slice(commaIdx + 1));
     if (Number.isFinite(x) && Number.isFinite(y)) {
@@ -1216,8 +1609,8 @@ function renderFormattedLatexTextToHtml(raw: string): string {
   const parts = raw.split(mathRx);
 
   const renderPlainChunk = (chunk: string): string => {
-    // Strip standalone LaTeX size/font/alignment declarations outside math
-    const s = chunk
+    // Strip standalone LaTeX size/font/alignment/library declarations outside math
+    const s = stripBalancedCommandCalls(chunk, ['usetikzlibrary', 'tikzset'])
       .replace(
         /\\(?:tiny|scriptsize|footnotesize|small|normalsize|large|Large|LARGE|huge|Huge|bfseries|mdseries|itshape|upshape|slshape|scshape|rmfamily|sffamily|ttfamily|centering|raggedright|raggedleft|bf|it|rm|sf|tt)(?![a-zA-Z])\s*/g,
         '',
@@ -1405,13 +1798,46 @@ function renderTikzPicture(raw: string): string {
   const envOpt = readBracketArg(raw, bodyStart);
   if (envOpt) bodyStart = envOpt[1];
 
+  const envOptStr = envOpt ? envOpt[0] : '';
   let body = stripCommentsPreservingLines(raw.slice(bodyStart, endIdx));
-  // Strip scope wrappers and \tikzset while keeping inner draw statements intact
-  body = body
-    .replace(/\\begin\{scope\}(?:\s*\[[^\]]*\])?/g, '')
-    .replace(/\\end\{scope\}/g, '')
-    .replace(/\\tikzset\s*\{[^{}]*\}/g, '');
+  // Strip \usetikzlibrary / \tikzset cleanly with balanced braces, and convert scopes into synthetic statements
+  body = stripBalancedCommandCalls(body, ['usetikzlibrary', 'tikzset'])
+    .replace(/\\begin\{scope\}(\s*\[[^\]]*\])?/g, (_, opt = '') => `\n\\scopeBegin${opt};\n`)
+    .replace(/\\end\{scope\}/g, '\n\\scopeEnd;\n');
   body = expandTikzForeach(body);
+
+  // Extract & substitute simple numeric macro definitions (\def\a{3}, \pgfmathsetmacro{\a}{2*sqrt(3)})
+  const tikzMacros = new Map<string, string>();
+  const applyTikzMacros = (txt: string): string => {
+    let out = txt;
+    for (const [name, val] of tikzMacros.entries()) {
+      out = out.replace(new RegExp(`\\\\${name}(?![a-zA-Z])`, 'g'), val);
+    }
+    return out;
+  };
+  body = body.replace(
+    /\\pgfmath(?:set|truncate)macro\s*\{?\\([a-zA-Z]+)\}?\s*\{([^{}]*)\}/g,
+    (_, varName: string, rawVal: string) => {
+      const substituted = applyTikzMacros(rawVal);
+      const num = evalSimpleNumber(substituted);
+      if (Number.isFinite(num)) {
+        const finalNum = _.includes('truncate') ? Math.trunc(num) : Number(num.toFixed(6));
+        tikzMacros.set(varName, String(finalNum));
+      }
+      return '';
+    },
+  );
+  body = body.replace(/\\def\\([a-zA-Z]+)\s*\{([^{}]*)\}/g, (_, varName: string, rawVal: string) => {
+    const substituted = applyTikzMacros(rawVal);
+    const num = evalSimpleNumber(substituted);
+    if (Number.isFinite(num)) {
+      tikzMacros.set(varName, String(Number(num.toFixed(6))));
+    }
+    return '';
+  });
+  if (tikzMacros.size > 0) {
+    body = applyTikzMacros(body);
+  }
 
   const coords = new Map<string, [number, number]>();
   const nodeBoxes = new Map<string, { hw: number; hh: number }>();
@@ -1439,13 +1865,33 @@ function renderTikzPicture(raw: string): string {
   const labels: Array<{ x: number; y: number; text: string; pos: string; color: string }> = [];
 
   let clipBounds: { minX: number; maxX: number; minY: number; maxY: number } | null = null;
+  const scopeStack: Array<{ opts: string; dx: number; dy: number }> = [];
+  if (envOptStr) {
+    const [edx, edy] = parseShiftOption(envOptStr, coords, nodeBoxes);
+    scopeStack.push({ opts: envOptStr, dx: edx, dy: edy });
+  }
+  const activeScopeOpts = () => scopeStack.map((s) => s.opts).filter(Boolean).join(',');
+  const activeScopeShift = (): [number, number] =>
+    scopeStack.reduce<[number, number]>(([ax, ay], s) => [ax + s.dx, ay + s.dy], [0, 0]);
 
   const statements = splitTikzStatements(body);
+
+  const isExplicitLiteralCoord = (rawToken: string): boolean => {
+    const t = rawToken.trim();
+    if (!t) return false;
+    if (t.startsWith('$') && t.endsWith('$')) return false;
+    if (coords.has(t)) return false;
+    const dotIdx = t.lastIndexOf('.');
+    if (dotIdx > 0 && coords.has(t.slice(0, dotIdx).trim())) return false;
+    if (/\|-|-\|/.test(t)) return false;
+    return true;
+  };
 
   const readCoordAt = (
     str: string,
     idx: number,
     base?: [number, number] | null,
+    stmtShift?: [number, number],
   ): { pt: [number, number]; next: number; isRelative: boolean } | null => {
     let k = idx;
     while (k < str.length && /\s/.test(str[k])) k++;
@@ -1461,10 +1907,24 @@ function renderTikzPicture(raw: string): string {
     if (!pGrp) return null;
     const pt = resolveTikzCoord(pGrp[0], coords, isRelative ? base : null, nodeBoxes);
     if (!pt) return null;
-    return { pt, next: pGrp[1], isRelative };
+    const shouldShift = !isRelative && stmtShift && isExplicitLiteralCoord(pGrp[0]);
+    const [sdx, sdy] = shouldShift ? stmtShift : [0, 0];
+    return { pt: [pt[0] + sdx, pt[1] + sdy], next: pGrp[1], isRelative };
   };
 
   for (const stmt of statements) {
+    if (stmt.startsWith('\\scopeBegin')) {
+      const sOpt = readBracketArg(stmt, '\\scopeBegin'.length);
+      const sOptStr = sOpt ? sOpt[0] : '';
+      const [sdx, sdy] = parseShiftOption(sOptStr, coords, nodeBoxes);
+      scopeStack.push({ opts: sOptStr, dx: sdx, dy: sdy });
+      continue;
+    }
+    if (stmt.startsWith('\\scopeEnd')) {
+      if (scopeStack.length > (envOptStr ? 1 : 0)) scopeStack.pop();
+      continue;
+    }
+
     // 0. \clip (x1,y1) rectangle (x2,y2)
     if (stmt.startsWith('\\clip')) {
       const m = /\(([^)]+)\)\s*rectangle\s*\(([^)]+)\)/i.exec(stmt);
@@ -1592,19 +2052,43 @@ function renderTikzPicture(raw: string): string {
       continue;
     }
 
-    // 1. \coordinate (Name) at (expr)
+    // 1. \coordinate[opts] (Name) at (expr)
     if (stmt.startsWith('\\coordinate')) {
       let c = '\\coordinate'.length;
       const opt = readBracketArg(stmt, c);
+      const cOptStr = opt ? opt[0] : '';
       if (opt) c = opt[1];
       const nameGrp = readParenGroup(stmt, c);
       if (!nameGrp) continue;
-      const atIdx = stmt.indexOf('at', nameGrp[1]);
-      if (atIdx < 0) continue;
-      const valGrp = readParenGroup(stmt, atIdx + 2);
+      const afterName = stmt.slice(nameGrp[1]);
+      const atMatch = /\bat(?![a-zA-Z])/.exec(afterName);
+      if (!atMatch) continue;
+      const valGrp = readParenGroup(stmt, nameGrp[1] + atMatch.index + 2);
       if (!valGrp) continue;
       const resolved = resolveTikzCoord(valGrp[0], coords, null, nodeBoxes);
-      if (resolved) coords.set(nameGrp[0].trim(), resolved);
+      if (resolved) {
+        const [scDx, scDy] = isExplicitLiteralCoord(valGrp[0]) ? activeScopeShift() : [0, 0];
+        const [ox, oy] = parseShiftOption(cOptStr, coords, nodeBoxes);
+        const finalPt: [number, number] = [resolved[0] + scDx + ox, resolved[1] + scDy + oy];
+        coords.set(nameGrp[0].trim(), finalPt);
+        // Optional label=[pos:]text on \coordinate
+        const lblMatch = /\blabel\s*=\s*(?:\[[^\]]*\])?\s*(?:\{([^{}]*)\}|([^,\]]+))/i.exec(cOptStr);
+        if (lblMatch) {
+          const rawLbl = (lblMatch[1] ?? lblMatch[2] ?? '').trim();
+          const colonPos = rawLbl.indexOf(':');
+          const lblPos = colonPos > 0 ? rawLbl.slice(0, colonPos).trim() : '';
+          const lblText = colonPos > 0 ? rawLbl.slice(colonPos + 1).trim() : rawLbl;
+          if (lblText) {
+            labels.push({
+              x: finalPt[0],
+              y: finalPt[1],
+              text: lblText,
+              pos: lblPos,
+              color: parseTikzColor(cOptStr),
+            });
+          }
+        }
+      }
       continue;
     }
 
@@ -1671,8 +2155,9 @@ function renderTikzPicture(raw: string): string {
       }
 
       if (pt) {
-        const [sxOff, syOff] = parseShiftOption(optStr);
-        const finalPt: [number, number] = [pt[0] + sxOff, pt[1] + syOff];
+        const [scDx, scDy] = coordRaw ? [0, 0] : activeScopeShift();
+        const [sxOff, syOff] = parseShiftOption(optStr, coords, nodeBoxes);
+        const finalPt: [number, number] = [pt[0] + scDx + sxOff, pt[1] + scDy + syOff];
         if (nodeName) {
           coords.set(nodeName, finalPt);
           nodeBoxes.set(nodeName, { hw: 0.35, hh: 0.25 });
@@ -1683,7 +2168,7 @@ function renderTikzPicture(raw: string): string {
             y: finalPt[1],
             text: textGrp[0].trim(),
             pos: optStr,
-            color: parseTikzColor(optStr),
+            color: parseTikzColor(`${activeScopeOpts()},${optStr}`),
           });
         }
       }
@@ -1695,8 +2180,12 @@ function renderTikzPicture(raw: string): string {
       const isFillDraw = stmt.startsWith('\\filldraw');
       let c = isFillDraw ? '\\filldraw'.length : '\\fill'.length;
       const opt = readBracketArg(stmt, c);
-      const optStr = opt ? opt[0] : '';
+      const localOptStr = opt ? opt[0] : '';
+      const optStr = `${activeScopeOpts()},${localOptStr}`;
       if (opt) c = opt[1];
+      const [scDx, scDy] = activeScopeShift();
+      const [stDx, stDy] = parseShiftOption(localOptStr, coords, nodeBoxes);
+      const fillShift: [number, number] = [scDx + stDx, scDy + stDy];
       const strokeColor = parseTikzColor(optStr);
       const explicitFill = parseTikzFillColor(optStr);
       const fillColor = explicitFill ?? strokeColor;
@@ -1737,7 +2226,7 @@ function renderTikzPicture(raw: string): string {
           continue;
         }
         if (rest[k] === '(' || rest.startsWith('+(', k) || rest.startsWith('++(', k)) {
-          const r = readCoordAt(rest, k, lastPt);
+          const r = readCoordAt(rest, k, lastPt, fillShift);
           if (!r) {
             k++;
             continue;
@@ -1803,8 +2292,12 @@ function renderTikzPicture(raw: string): string {
       const isPathOnly = stmt.startsWith('\\path');
       let c = isPathOnly ? '\\path'.length : '\\draw'.length;
       const opt = readBracketArg(stmt, c);
-      const optStr = opt ? opt[0] : '';
+      const localOptStr = opt ? opt[0] : '';
+      const optStr = `${activeScopeOpts()},${localOptStr}`;
       if (opt) c = opt[1];
+      const [scDx, scDy] = activeScopeShift();
+      const [stDx, stDy] = parseShiftOption(localOptStr, coords, nodeBoxes);
+      const stmtShift: [number, number] = [scDx + stDx, scDy + stDy];
       const rest = stmt.slice(c).trim();
       const color = parseTikzColor(optStr);
       const dashStyle: 'none' | 'dashed' | 'dotted' = /\bdotted\b/i.test(optStr)
@@ -2093,6 +2586,67 @@ function renderTikzPicture(raw: string): string {
           continue;
         }
 
+        // arc (start:end:r) or arc (start:end:rx and ry) or arc[start angle=..., end angle=..., radius=...]
+        if (/^arc(?![a-zA-Z])/i.test(rest.slice(k)) && lastPt) {
+          let arcCursor = k + 3;
+          while (arcCursor < rest.length && /\s/.test(rest[arcCursor])) arcCursor++;
+          let aStart = NaN;
+          let aEnd = NaN;
+          let rx = NaN;
+          let ry = NaN;
+          if (rest[arcCursor] === '(') {
+            const aGrp = readParenGroup(rest, arcCursor);
+            if (aGrp) {
+              arcCursor = aGrp[1];
+              const parts = aGrp[0].split(':').map((x) => x.trim());
+              if (parts.length >= 3) {
+                aStart = evalSimpleNumber(parts[0]);
+                aEnd = evalSimpleNumber(parts[1]);
+                const radParts = parts[2].split(/\band\b/i).map((x) => evalSimpleNumber(x));
+                rx = Math.abs(radParts[0]);
+                ry = radParts.length > 1 && Number.isFinite(radParts[1]) ? Math.abs(radParts[1]) : rx;
+              }
+            }
+          } else if (rest[arcCursor] === '[') {
+            const aOpt = readBracketArg(rest, arcCursor);
+            if (aOpt) {
+              arcCursor = aOpt[1];
+              const sM = /\bstart\s+angle\s*=\s*([^,\]]+)/i.exec(aOpt[0]);
+              const eM = /\bend\s+angle\s*=\s*([^,\]]+)/i.exec(aOpt[0]);
+              const rM = /\bradius\s*=\s*([^,\]]+)/i.exec(aOpt[0]);
+              const xrM = /\bx\s*radius\s*=\s*([^,\]]+)/i.exec(aOpt[0]);
+              const yrM = /\by\s*radius\s*=\s*([^,\]]+)/i.exec(aOpt[0]);
+              if (sM) aStart = evalSimpleNumber(sM[1]);
+              if (eM) aEnd = evalSimpleNumber(eM[1]);
+              if (rM) {
+                rx = Math.abs(evalSimpleNumber(rM[1]));
+                ry = rx;
+              }
+              if (xrM) rx = Math.abs(evalSimpleNumber(xrM[1]));
+              if (yrM) ry = Math.abs(evalSimpleNumber(yrM[1]));
+              if (!Number.isFinite(ry)) ry = rx;
+            }
+          }
+          if (Number.isFinite(aStart) && Number.isFinite(aEnd) && Number.isFinite(rx) && Number.isFinite(ry) && rx > 0 && ry > 0) {
+            if (curSegments.length === 0) curSegments.push({ kind: 'move', to: lastPt });
+            const r0 = (aStart * Math.PI) / 180;
+            const cx = lastPt[0] - rx * Math.cos(r0);
+            const cy = lastPt[1] - ry * Math.sin(r0);
+            const steps = Math.max(8, Math.min(48, Math.ceil(Math.abs(aEnd - aStart) / 10)));
+            let endPt: [number, number] = lastPt;
+            for (let si = 1; si <= steps; si++) {
+              const ang = ((aStart + ((aEnd - aStart) * si) / steps) * Math.PI) / 180;
+              endPt = [cx + rx * Math.cos(ang), cy + ry * Math.sin(ang)];
+              curSegments.push({ kind: 'line', to: endPt });
+            }
+            prevPt = lastPt;
+            lastPt = endPt;
+            pendingOp = 'none';
+            k = arcCursor;
+            continue;
+          }
+        }
+
         if (/^cycle(?![a-zA-Z])/.test(rest.slice(k))) {
           flushSubpath(true);
           pendingOp = 'none';
@@ -2100,14 +2654,30 @@ function renderTikzPicture(raw: string): string {
           continue;
         }
 
-        // Inline coordinate (Name)
+        // Inline coordinate [opts] (Name)
         if (/^coordinate(?![a-zA-Z])/.test(rest.slice(k)) && lastPt) {
           k += 'coordinate'.length;
           const cOpt = readBracketArg(rest, k);
+          const cOptStr = cOpt ? cOpt[0] : '';
           if (cOpt) k = cOpt[1];
           const cName = readParenGroup(rest, k);
           if (cName) {
-            coords.set(cName[0].trim(), lastPt);
+            let anchorPt = lastPt;
+            if (prevPt && /\bmidway\b/i.test(cOptStr)) {
+              anchorPt = [(prevPt[0] + lastPt[0]) / 2, (prevPt[1] + lastPt[1]) / 2];
+            } else if (prevPt) {
+              const posMatch = /\bpos\s*=\s*([0-9.]+)/i.exec(cOptStr);
+              if (posMatch) {
+                const t = Number(posMatch[1]);
+                if (Number.isFinite(t)) {
+                  anchorPt = [
+                    prevPt[0] + t * (lastPt[0] - prevPt[0]),
+                    prevPt[1] + t * (lastPt[1] - prevPt[1]),
+                  ];
+                }
+              }
+            }
+            coords.set(cName[0].trim(), anchorPt);
             k = cName[1];
             continue;
           }
@@ -2143,16 +2713,16 @@ function renderTikzPicture(raw: string): string {
                 y: anchorPt[1],
                 text: nGrp[0].trim(),
                 pos: nOptStr,
-                color: parseTikzColor(nOptStr),
+                color: parseTikzColor(`${activeScopeOpts()},${nOptStr}`),
               });
             }
             continue;
           }
         }
 
-        // Coordinate (x, y) / (Name) / +(dx, dy) / ++(dx, dy)
+        // Coordinate (x, y) / (Name) / +(dx, dy) / ++(dx, dy) / ($(...)$)
         if (rest[k] === '(' || rest.startsWith('+(', k) || rest.startsWith('++(', k)) {
-          const r = readCoordAt(rest, k, lastPt);
+          const r = readCoordAt(rest, k, lastPt, stmtShift);
           if (!r) {
             k++;
             continue;

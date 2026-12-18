@@ -254,6 +254,7 @@ export function buildCompleteExTestDocument(
 \\usepackage[utf8]{vietnam}
 \\usepackage{amsmath,amssymb,amsthm,mathrsfs,graphicx}
 \\usepackage{tikz,tkz-tab}
+\\usetikzlibrary{calc,arrows.meta,angles,quotes,intersections,patterns}
 \\usepackage[dethi]{ex_test}
 \\usepackage[top=1.5cm, bottom=1.5cm, left=1.8cm, right=1.8cm]{geometry}
 

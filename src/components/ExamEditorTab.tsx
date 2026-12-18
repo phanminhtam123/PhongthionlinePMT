@@ -1,6 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent } from 'react';
 import {
   ArrowRight,
+  Check,
+  ClipboardPaste,
   Code2,
   Copy,
   Download,
@@ -12,11 +14,14 @@ import {
   Plus,
   Printer,
   RefreshCw,
+  RotateCcw,
   Save,
   ShieldCheck,
   Shuffle,
+  Trash2,
   Undo2,
   Wand2,
+  X,
 } from 'lucide-react';
 import {
   resolveExamShuffleConfig,
@@ -44,6 +49,17 @@ import {
   slugifyFilename,
   triggerFileDownload,
 } from '../lib/webExport';
+import {
+  blockHasTikzOrExternalImage,
+  deleteQuestionBlockAt,
+  ensureExTestSource,
+  getQuestionRawBlockAt,
+  insertOrReplaceFigureInBlock,
+  insertQuestionBlockAfter,
+  NEW_QUESTION_TEMPLATES,
+  replaceQuestionBlockAt,
+  type NewQuestionKind,
+} from '../lib/questionBlockOps';
 import { QuestionCard } from './QuestionCard';
 import { QuestionImageRecreateModal } from './QuestionImageRecreateModal';
 import { PrintableExamModal } from './PrintableExamModal';
@@ -153,7 +169,9 @@ export function ExamEditorTab({
   onNotify,
 }: ExamEditorTabProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const inlineLatexTextareaRef = useRef<HTMLTextAreaElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
+  const questionImageInputRef = useRef<HTMLInputElement>(null);
   const answerKeyInputRef = useRef<HTMLInputElement>(null);
   const lastFocusedSeqRef = useRef<number | null>(null);
   const lastShuffleSignalRef = useRef<number>(openShuffleSignal);
@@ -165,6 +183,17 @@ export function ExamEditorTab({
   const [showShufflePanel, setShowShufflePanel] = useState(() => openShuffleSignal > 0);
   const [preShuffleSrc, setPreShuffleSrc] = useState<string | null>(null);
   const [shuffleCount, setShuffleCount] = useState(0);
+
+  // Per-question direct editor / image-insert / delete / add state
+  const [selectedQuestionIdx, setSelectedQuestionIdx] = useState<number | null>(null);
+  const [openLatexIdx, setOpenLatexIdx] = useState<number | null>(null);
+  const [inlineLatexText, setInlineLatexText] = useState('');
+  const [openImagePanelIdx, setOpenImagePanelIdx] = useState<number | null>(null);
+  const [replaceTikzFlag, setReplaceTikzFlag] = useState(true);
+  const [questionImgBusy, setQuestionImgBusy] = useState(false);
+  const [confirmDeleteIdx, setConfirmDeleteIdx] = useState<number | null>(null);
+  const [addMenuAnchor, setAddMenuAnchor] = useState<number | 'top' | 'bottom' | null>(null);
+
   const questions = audit.questions;
   const mcCount = useMemo(() => questions.filter((q) => q.type === 'mc').length, [questions]);
   const tfCount = useMemo(() => questions.filter((q) => q.type === 'tf').length, [questions]);
@@ -340,6 +369,217 @@ export function ExamEditorTab({
     } finally {
       setInsertingImg(false);
     }
+  };
+
+  // Clamp selection indices when question count shrinks
+  useEffect(() => {
+    if (selectedQuestionIdx !== null && selectedQuestionIdx >= questions.length) {
+      setSelectedQuestionIdx(questions.length > 0 ? questions.length - 1 : null);
+    }
+    if (openLatexIdx !== null && openLatexIdx >= questions.length) {
+      setOpenLatexIdx(null);
+      setInlineLatexText('');
+    }
+    if (openImagePanelIdx !== null && openImagePanelIdx >= questions.length) {
+      setOpenImagePanelIdx(null);
+    }
+    if (confirmDeleteIdx !== null && confirmDeleteIdx >= questions.length) {
+      setConfirmDeleteIdx(null);
+    }
+  }, [questions.length, selectedQuestionIdx, openLatexIdx, openImagePanelIdx, confirmDeleteIdx]);
+
+  const getRawBlockForQuestion = (idx: number): string => {
+    const q = questions[idx];
+    if (hasLatexQuestionEnvironments(draft.src) && q?.rawBlock) {
+      return q.rawBlock;
+    }
+    return getQuestionRawBlockAt(draft.src, idx) || q?.rawBlock || '';
+  };
+
+  const handleToggleInlineLatex = (idx: number) => {
+    setSelectedQuestionIdx(idx);
+    setConfirmDeleteIdx(null);
+    if (openLatexIdx === idx) {
+      setOpenLatexIdx(null);
+      setInlineLatexText('');
+      return;
+    }
+    const raw = getRawBlockForQuestion(idx);
+    setInlineLatexText(raw);
+    setOpenLatexIdx(idx);
+  };
+
+  const handleApplyInlineLatex = (idx: number) => {
+    const trimmed = inlineLatexText.trim();
+    if (!trimmed) {
+      onNotify('Mã LaTeX của câu hỏi không được để trống. Nếu muốn bỏ câu này hãy bấm Xóa câu.');
+      return;
+    }
+    const res = replaceQuestionBlockAt(draft.src, idx, inlineLatexText);
+    if (!res.ok) {
+      onNotify(`Không tìm thấy vị trí Câu ${idx + 1} trong mã nguồn.`);
+      return;
+    }
+    onChangeSrc(res.latex);
+    onNotify(`Đã cập nhật mã LaTeX cho Câu ${idx + 1}.`);
+  };
+
+  const handleInsertImageIntoQuestion = async (
+    idx: number,
+    file: File,
+    replaceTikz: boolean,
+  ) => {
+    setQuestionImgBusy(true);
+    try {
+      const dataUrl = await compressImageToDataUrl(file);
+      const baseBlock =
+        openLatexIdx === idx && inlineLatexText.trim()
+          ? inlineLatexText
+          : getRawBlockForQuestion(idx);
+      const nextBlock = insertOrReplaceFigureInBlock(baseBlock, dataUrl, replaceTikz);
+      const res = replaceQuestionBlockAt(draft.src, idx, nextBlock);
+      if (!res.ok) {
+        onNotify(`Không chèn được ảnh vào Câu ${idx + 1}.`);
+        return;
+      }
+      onChangeSrc(res.latex);
+      if (openLatexIdx === idx) {
+        setInlineLatexText(nextBlock);
+      }
+      setOpenImagePanelIdx(null);
+      onNotify(
+        replaceTikz && blockHasTikzOrExternalImage(baseBlock)
+          ? `Đã thay hình TikZ của Câu ${idx + 1} bằng ảnh mới.`
+          : `Đã chèn thêm ảnh vào Câu ${idx + 1}.`,
+      );
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : 'Không xử lý được tệp ảnh.');
+    } finally {
+      setQuestionImgBusy(false);
+    }
+  };
+
+  const handleInlineTextareaPaste = async (
+    idx: number,
+    e: ReactClipboardEvent<HTMLTextAreaElement>,
+  ) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item.type.startsWith('image/')) {
+        e.preventDefault();
+        const file = item.getAsFile();
+        if (!file) return;
+        setQuestionImgBusy(true);
+        try {
+          const dataUrl = await compressImageToDataUrl(file);
+          const el = inlineLatexTextareaRef.current;
+          const snippet = `\n\\hinh{${dataUrl}}\n`;
+          if (el) {
+            const start = el.selectionStart ?? inlineLatexText.length;
+            const end = el.selectionEnd ?? inlineLatexText.length;
+            const next = inlineLatexText.slice(0, start) + snippet + inlineLatexText.slice(end);
+            setInlineLatexText(next);
+            requestAnimationFrame(() => {
+              el.focus();
+              const pos = start + snippet.length;
+              el.setSelectionRange(pos, pos);
+            });
+          } else {
+            setInlineLatexText((prev) => prev + snippet);
+          }
+          onNotify(`Đã dán ảnh vào mã LaTeX Câu ${idx + 1} (bấm Lưu câu để áp dụng).`);
+        } catch (err) {
+          onNotify(err instanceof Error ? err.message : 'Không dán được ảnh.');
+        } finally {
+          setQuestionImgBusy(false);
+        }
+        return;
+      }
+    }
+  };
+
+  const handleReadClipboardForQuestionImage = async (idx: number) => {
+    if (!navigator.clipboard || typeof navigator.clipboard.read !== 'function') {
+      onNotify('Hãy nhấn Ctrl+V (hoặc Cmd+V) để dán ảnh vừa chụp vào câu hỏi.');
+      return;
+    }
+    try {
+      const clipItems = await navigator.clipboard.read();
+      for (const ci of clipItems) {
+        const imgType = ci.types.find((t) => t.startsWith('image/'));
+        if (imgType) {
+          const blob = await ci.getType(imgType);
+          const file = new File([blob], 'pasted-image.png', { type: imgType });
+          await handleInsertImageIntoQuestion(idx, file, replaceTikzFlag);
+          return;
+        }
+      }
+      onNotify('Không thấy ảnh trong bộ nhớ tạm. Hãy chụp/copy ảnh rồi thử lại.');
+    } catch {
+      onNotify('Hãy nhấn Ctrl+V (hoặc Cmd+V) trực tiếp để dán ảnh.');
+    }
+  };
+
+  // Global paste listener while an inline question image drawer is open
+  useEffect(() => {
+    if (openImagePanelIdx === null) return;
+    const onPaste = (e: ClipboardEvent) => {
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (let i = 0; i < items.length; i++) {
+        if (items[i].type.startsWith('image/')) {
+          const f = items[i].getAsFile();
+          if (f) {
+            e.preventDefault();
+            void handleInsertImageIntoQuestion(openImagePanelIdx, f, replaceTikzFlag);
+          }
+          return;
+        }
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  });
+
+  const handleDeleteQuestionAt = (idx: number) => {
+    const res = deleteQuestionBlockAt(draft.src, idx);
+    if (!res.ok) {
+      onNotify(`Không thể xóa Câu ${idx + 1}.`);
+      return;
+    }
+    onChangeSrc(res.latex);
+    setConfirmDeleteIdx(null);
+    if (openLatexIdx === idx) {
+      setOpenLatexIdx(null);
+      setInlineLatexText('');
+    } else if (openLatexIdx !== null && openLatexIdx > idx) {
+      setOpenLatexIdx(openLatexIdx - 1);
+    }
+    if (openImagePanelIdx === idx) {
+      setOpenImagePanelIdx(null);
+    }
+    setSelectedQuestionIdx((prev) => {
+      if (prev === null) return null;
+      if (prev === idx) return null;
+      return prev > idx ? prev - 1 : prev;
+    });
+    onNotify(`Đã xóa Câu ${idx + 1} khỏi đề thi.`);
+  };
+
+  const handleAddNewQuestion = (kind: NewQuestionKind, afterIndex: number | null) => {
+    const template = NEW_QUESTION_TEMPLATES[kind];
+    const baseSrc = ensureExTestSource(draft.src);
+    const res = insertQuestionBlockAfter(baseSrc, afterIndex, template.latex);
+    onChangeSrc(res.latex);
+    setAddMenuAnchor(null);
+    setConfirmDeleteIdx(null);
+    setOpenImagePanelIdx(null);
+    setSelectedQuestionIdx(res.insertedIndex);
+    setOpenLatexIdx(res.insertedIndex);
+    setInlineLatexText(template.latex);
+    onNotify(`Đã thêm Câu ${res.insertedIndex + 1} (${template.shortLabel}) và mở sẵn mã LaTeX để chỉnh sửa.`);
   };
 
   return (
@@ -753,11 +993,131 @@ export function ExamEditorTab({
           </div>
         )}
 
-        <div className="space-y-2">
-          <div className="flex items-center justify-between text-xs text-[#546960] dark:text-[#98aea3]">
-            <span className="font-semibold">Giao diện đề thi (MathJax)</span>
-            <span className="tabular-nums">{questions.length} câu hỏi</span>
+        <div className="space-y-2.5">
+          {/* Hidden per-question image upload input */}
+          <input
+            ref={questionImageInputRef}
+            type="file"
+            accept=".png,.jpg,.jpeg,.webp,.svg,image/*"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f && openImagePanelIdx !== null) {
+                void handleInsertImageIntoQuestion(openImagePanelIdx, f, replaceTikzFlag);
+              } else if (f && openLatexIdx !== null) {
+                void (async () => {
+                  try {
+                    const dataUrl = await compressImageToDataUrl(f);
+                    const snippet = `\n\\hinh{${dataUrl}}\n`;
+                    const el = inlineLatexTextareaRef.current;
+                    if (el) {
+                      const start = el.selectionStart ?? inlineLatexText.length;
+                      const end = el.selectionEnd ?? inlineLatexText.length;
+                      setInlineLatexText(
+                        inlineLatexText.slice(0, start) + snippet + inlineLatexText.slice(end),
+                      );
+                    } else {
+                      setInlineLatexText((prev) => prev + snippet);
+                    }
+                    onNotify(`Đã chèn ảnh vào mã LaTeX Câu ${openLatexIdx + 1} (bấm Lưu câu để áp dụng).`);
+                  } catch (err) {
+                    onNotify(err instanceof Error ? err.message : 'Không chèn được ảnh.');
+                  }
+                })();
+              }
+              e.target.value = '';
+            }}
+          />
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#546960] dark:text-[#98aea3]">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold">Giao diện đề thi (MathJax)</span>
+              <span className="tabular-nums">· {questions.length} câu hỏi</span>
+              {selectedQuestionIdx !== null && questions[selectedQuestionIdx] && (
+                <span className="px-2 py-0.5 rounded bg-[#14503c]/12 dark:bg-[#8fd3b6]/15 text-[#14503c] dark:text-[#8fd3b6] font-bold tabular-nums">
+                  Đang chọn: Câu {selectedQuestionIdx + 1}
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {selectedQuestionIdx !== null && questions[selectedQuestionIdx] && (
+                confirmDeleteIdx === selectedQuestionIdx ? (
+                  <span className="inline-flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteQuestionAt(selectedQuestionIdx)}
+                      className="px-2.5 py-1 rounded-md bg-[#b42318] text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+                    >
+                      Xác nhận xóa Câu {selectedQuestionIdx + 1}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteIdx(null)}
+                      className="px-2 py-1 rounded-md border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold cursor-pointer whitespace-nowrap"
+                    >
+                      Hủy
+                    </button>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteIdx(selectedQuestionIdx)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#f5c2c0] dark:border-[#5b2523] text-[#b42318] dark:text-[#fda29b] text-xs font-semibold hover:bg-[#fef2f2] dark:hover:bg-[#2b1414] transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Xóa câu đang chọn</span>
+                  </button>
+                )
+              )}
+
+              <button
+                type="button"
+                onClick={() => setAddMenuAnchor(addMenuAnchor === 'top' ? null : 'top')}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#14503c] text-white text-xs font-bold hover:bg-[#0f3f2f] transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Thêm câu mới</span>
+              </button>
+            </div>
           </div>
+
+          {addMenuAnchor === 'top' && (
+            <div className="rounded-xl border border-[#14503c]/40 dark:border-[#8fd3b6]/40 bg-[#edf6f1] dark:bg-[#142b22] p-3 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-bold text-[#14503c] dark:text-[#8fd3b6]">
+                {selectedQuestionIdx !== null
+                  ? `Chọn loại câu muốn chèn sau Câu ${selectedQuestionIdx + 1}:`
+                  : 'Chọn loại câu mới muốn thêm vào cuối đề:'}
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(['mc', 'tf', 'sa', 'tl'] as NewQuestionKind[]).map((kind) => (
+                  <button
+                    key={kind}
+                    type="button"
+                    onClick={() =>
+                      handleAddNewQuestion(
+                        kind,
+                        selectedQuestionIdx !== null ? selectedQuestionIdx : null,
+                      )
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white dark:bg-[#18221e] border border-[#14503c]/40 dark:border-[#8fd3b6]/40 text-xs font-semibold text-[#14503c] dark:text-[#8fd3b6] hover:bg-[#14503c] hover:text-white dark:hover:bg-[#8fd3b6] dark:hover:text-[#101714] transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Plus className="w-3 h-3" />
+                    <span>{NEW_QUESTION_TEMPLATES[kind].shortLabel}</span>
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setAddMenuAnchor(null)}
+                  aria-label="Đóng"
+                  className="p-1.5 text-[var(--muted)] hover:text-[var(--ink)] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
           <div
             className={
               showLatex
@@ -766,11 +1126,26 @@ export function ExamEditorTab({
             }
           >
             {questions.length === 0 ? (
-              <div className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-6 text-sm text-[#546960] dark:text-[#98aea3]">
-                Chưa có câu hỏi nào. Mỗi câu hỏi trong file .tex cần đặt trong môi trường{' '}
-                <code className="font-mono">\begin&#123;ex&#125;…\end&#123;ex&#125;</code>,{' '}
-                <code className="font-mono">\begin&#123;bt&#125;…\end&#123;bt&#125;</code> hoặc{' '}
-                <code className="font-mono">\begin&#123;vd&#125;…\end&#123;vd&#125;</code>.
+              <div className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-6 space-y-3 text-sm text-[#546960] dark:text-[#98aea3]">
+                <p>
+                  Chưa có câu hỏi nào. Mỗi câu hỏi trong file .tex cần đặt trong môi trường{' '}
+                  <code className="font-mono">\begin&#123;ex&#125;…\end&#123;ex&#125;</code>,{' '}
+                  <code className="font-mono">\begin&#123;bt&#125;…\end&#123;bt&#125;</code> hoặc{' '}
+                  <code className="font-mono">\begin&#123;vd&#125;…\end&#123;vd&#125;</code>.
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  {(['mc', 'tf', 'sa', 'tl'] as NewQuestionKind[]).map((kind) => (
+                    <button
+                      key={kind}
+                      type="button"
+                      onClick={() => handleAddNewQuestion(kind, null)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#14503c] text-white text-xs font-bold hover:bg-[#0f3f2f] cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Thêm câu {NEW_QUESTION_TEMPLATES[kind].shortLabel}</span>
+                    </button>
+                  ))}
+                </div>
               </div>
             ) : (
               questions.map((q, idx) => {
@@ -778,9 +1153,347 @@ export function ExamEditorTab({
                 const hasIssue = qIssues.length > 0;
                 const hasErr = qIssues.some((i) => i.severity === 'error');
                 const isRescanning = rescanningIndices.includes(idx);
+                const isSelected = selectedQuestionIdx === idx;
+                const isLatexOpen = openLatexIdx === idx;
+                const isImagePanelOpen = openImagePanelIdx === idx;
+                const isConfirmDelete = confirmDeleteIdx === idx;
+                const currentRaw = getRawBlockForQuestion(idx);
+                const hasTikzOrImgCmd = blockHasTikzOrExternalImage(currentRaw);
+                const isLatexDirty = isLatexOpen && inlineLatexText.trim() !== currentRaw.trim();
 
                 return (
-                  <div key={idx} className="space-y-1.5">
+                  <div
+                    key={idx}
+                    onClick={() => setSelectedQuestionIdx(idx)}
+                    className={`rounded-xl border p-2 sm:p-2.5 space-y-2 transition-colors ${
+                      isSelected
+                        ? 'border-[#14503c] dark:border-[#8fd3b6] bg-[#f4faf7]/60 dark:bg-[#13221c]/60'
+                        : 'border-transparent'
+                    }`}
+                  >
+                    {/* Per-Question Direct Edit / Image / Add / Delete Action Bar */}
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 px-1">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedQuestionIdx(isSelected ? null : idx);
+                          }}
+                          className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-xs font-bold tabular-nums transition-colors cursor-pointer ${
+                            isSelected
+                              ? 'bg-[#14503c] text-white dark:bg-[#8fd3b6] dark:text-[#101714]'
+                              : 'bg-[#eef3f0] dark:bg-[#223029] text-[#14503c] dark:text-[#8fd3b6]'
+                          }`}
+                        >
+                          <span>Câu {idx + 1}</span>
+                          {isSelected && <span className="text-[10px] font-semibold">· Đang chọn</span>}
+                        </button>
+                        {hasTikzOrImgCmd && (
+                          <span className="hidden sm:inline-block text-[11px] font-medium text-[#546960] dark:text-[#98aea3]">
+                            Có mã hình TikZ / ảnh
+                          </span>
+                        )}
+                      </div>
+
+                      <div
+                        className="flex flex-wrap items-center gap-1.5"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleToggleInlineLatex(idx)}
+                          aria-pressed={isLatexOpen}
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                            isLatexOpen
+                              ? 'border-[#14503c] dark:border-[#8fd3b6] bg-[#edf6f1] dark:bg-[#163026] text-[#14503c] dark:text-[#8fd3b6]'
+                              : 'border-[#cdd9d2] dark:border-[#34463d] bg-white dark:bg-[#18221e] text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6]'
+                          }`}
+                        >
+                          {isLatexOpen ? (
+                            <EyeOff className="w-3.5 h-3.5" />
+                          ) : (
+                            <Code2 className="w-3.5 h-3.5 text-[#14503c] dark:text-[#8fd3b6]" />
+                          )}
+                          <span>{isLatexOpen ? 'Ẩn mã LaTeX' : 'Hiện mã LaTeX'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={questionImgBusy}
+                          onClick={() => {
+                            setSelectedQuestionIdx(idx);
+                            if (isImagePanelOpen) {
+                              setOpenImagePanelIdx(null);
+                            } else {
+                              setReplaceTikzFlag(hasTikzOrImgCmd);
+                              setOpenImagePanelIdx(idx);
+                            }
+                          }}
+                          aria-pressed={isImagePanelOpen}
+                          title={
+                            hasTikzOrImgCmd
+                              ? 'Chèn ảnh hoặc thay thế code TikZ không hiển thị'
+                              : 'Chèn thêm ảnh vào câu hỏi này'
+                          }
+                          className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                            isImagePanelOpen
+                              ? 'border-[#14503c] dark:border-[#8fd3b6] bg-[#edf6f1] dark:bg-[#163026] text-[#14503c] dark:text-[#8fd3b6]'
+                              : 'border-[#cdd9d2] dark:border-[#34463d] bg-white dark:bg-[#18221e] text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6]'
+                          }`}
+                        >
+                          <ImagePlus className="w-3.5 h-3.5 text-[#14503c] dark:text-[#8fd3b6]" />
+                          <span>{hasTikzOrImgCmd ? 'Chèn ảnh / Thay TikZ' : 'Chèn ảnh'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedQuestionIdx(idx);
+                            setAddMenuAnchor(addMenuAnchor === idx ? null : idx);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-white dark:bg-[#18221e] text-xs font-semibold text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6] transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5 text-[#14503c] dark:text-[#8fd3b6]" />
+                          <span>Thêm câu</span>
+                        </button>
+
+                        {isConfirmDelete ? (
+                          <span className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteQuestionAt(idx)}
+                              className="px-2.5 py-1 rounded-lg bg-[#b42318] text-white text-xs font-bold whitespace-nowrap cursor-pointer"
+                            >
+                              Xác nhận xóa
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteIdx(null)}
+                              className="px-2 py-1 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold text-[var(--muted)] whitespace-nowrap cursor-pointer"
+                            >
+                              Hủy
+                            </button>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedQuestionIdx(idx);
+                              setConfirmDeleteIdx(idx);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-white dark:bg-[#18221e] text-xs font-semibold text-[#b42318] dark:text-[#fda29b] hover:border-[#b42318] transition-colors whitespace-nowrap cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Xóa câu</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Inline Image Insert / Replace TikZ Drawer */}
+                    {isImagePanelOpen && (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="rounded-xl border border-[#14503c]/40 dark:border-[#8fd3b6]/40 bg-[#f6fbf8] dark:bg-[#13221c] p-3.5 space-y-2.5"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="text-xs sm:text-sm font-bold text-[#14503c] dark:text-[#8fd3b6]">
+                              Chèn ảnh minh họa cho Câu {idx + 1}
+                            </div>
+                            <p className="text-[11px] text-[#546960] dark:text-[#98aea3]">
+                              Chọn ảnh từ máy hoặc nhấn <kbd className="px-1 py-0.5 rounded bg-black/10 dark:bg-white/10 font-mono">Ctrl+V</kbd> để dán ảnh chụp màn hình trực tiếp.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setOpenImagePanelIdx(null)}
+                            aria-label="Đóng khung chèn ảnh"
+                            className="p-1 text-[var(--muted)] hover:text-[var(--ink)] cursor-pointer"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        </div>
+
+                        {hasTikzOrImgCmd && (
+                          <label className="flex items-start gap-2 text-xs text-[#17231e] dark:text-[#e6eee9] cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={replaceTikzFlag}
+                              onChange={(e) => setReplaceTikzFlag(e.target.checked)}
+                              className="mt-0.5 w-4 h-4 accent-[#14503c] rounded cursor-pointer shrink-0"
+                            />
+                            <span>
+                              <strong>Thay thế code TikZ / lệnh ảnh cũ</strong> trong Câu {idx + 1} bằng ảnh mới (nên bật khi code TikZ bị lỗi hoặc không hiển thị đúng trên web)
+                            </span>
+                          </label>
+                        )}
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={questionImgBusy}
+                            onClick={() => questionImageInputRef.current?.click()}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#14503c] hover:bg-[#0f3f2f] text-white text-xs font-bold disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                          >
+                            <ImagePlus className="w-3.5 h-3.5" />
+                            <span>{questionImgBusy ? 'Đang xử lý ảnh...' : 'Chọn tệp ảnh từ máy'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={questionImgBusy}
+                            onClick={() => void handleReadClipboardForQuestionImage(idx)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#14503c] dark:border-[#8fd3b6] bg-white dark:bg-[#18221e] text-[#14503c] dark:text-[#8fd3b6] text-xs font-semibold hover:bg-[#edf6f1] dark:hover:bg-[#1a3329] disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                          >
+                            <ClipboardPaste className="w-3.5 h-3.5" />
+                            <span>Dán ảnh (Ctrl+V)</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Inline Quick Add Question Picker After This Question */}
+                    {addMenuAnchor === idx && (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="rounded-xl border border-[#14503c]/40 dark:border-[#8fd3b6]/40 bg-[#edf6f1] dark:bg-[#142b22] p-3 flex flex-wrap items-center justify-between gap-2"
+                      >
+                        <span className="text-xs font-bold text-[#14503c] dark:text-[#8fd3b6]">
+                          Thêm câu mới ngay sau Câu {idx + 1}:
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {(['mc', 'tf', 'sa', 'tl'] as NewQuestionKind[]).map((kind) => (
+                            <button
+                              key={kind}
+                              type="button"
+                              onClick={() => handleAddNewQuestion(kind, idx)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white dark:bg-[#18221e] border border-[#14503c]/40 dark:border-[#8fd3b6]/40 text-xs font-semibold text-[#14503c] dark:text-[#8fd3b6] hover:bg-[#14503c] hover:text-white cursor-pointer whitespace-nowrap"
+                            >
+                              <Plus className="w-3 h-3" />
+                              <span>{NEW_QUESTION_TEMPLATES[kind].shortLabel}</span>
+                            </button>
+                          ))}
+                          <button
+                            type="button"
+                            onClick={() => setAddMenuAnchor(null)}
+                            aria-label="Đóng"
+                            className="p-1 text-[var(--muted)] hover:text-[var(--ink)] cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Inline Single-Question LaTeX Editor */}
+                    {isLatexOpen && (
+                      <div
+                        onClick={(e) => e.stopPropagation()}
+                        className="rounded-xl border border-[#14503c]/50 dark:border-[#8fd3b6]/50 bg-white dark:bg-[#141c19] p-3.5 space-y-2.5 shadow-xs"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 text-xs">
+                            <Code2 className="w-4 h-4 text-[#14503c] dark:text-[#8fd3b6]" />
+                            <span className="font-bold text-[#17231e] dark:text-[#e6eee9]">
+                              Mã LaTeX Câu {idx + 1}
+                            </span>
+                            {isLatexDirty && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
+                                Chưa áp dụng
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenImagePanelIdx(idx);
+                                setReplaceTikzFlag(hasTikzOrImgCmd);
+                                questionImageInputRef.current?.click();
+                              }}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#cdd9d2] dark:border-[#34463d] text-[11px] font-semibold text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] cursor-pointer whitespace-nowrap"
+                            >
+                              <ImagePlus className="w-3 h-3 text-[#14503c] dark:text-[#8fd3b6]" />
+                              <span>Chèn ảnh vào mã</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const el = inlineLatexTextareaRef.current;
+                                const snippet = '\n\\loigiai{\n\n}\n';
+                                if (el) {
+                                  const start = el.selectionStart ?? inlineLatexText.length;
+                                  const end = el.selectionEnd ?? inlineLatexText.length;
+                                  setInlineLatexText(
+                                    inlineLatexText.slice(0, start) + snippet + inlineLatexText.slice(end),
+                                  );
+                                } else {
+                                  setInlineLatexText((prev) => prev + snippet);
+                                }
+                              }}
+                              className="px-2.5 py-1 rounded-md border border-[#cdd9d2] dark:border-[#34463d] text-[11px] font-semibold text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] cursor-pointer whitespace-nowrap"
+                            >
+                              + \loigiai
+                            </button>
+                          </div>
+                        </div>
+
+                        <textarea
+                          ref={inlineLatexTextareaRef}
+                          value={inlineLatexText}
+                          onChange={(e) => setInlineLatexText(e.target.value)}
+                          onPaste={(e) => void handleInlineTextareaPaste(idx, e)}
+                          onKeyDown={(e) => {
+                            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                              e.preventDefault();
+                              handleApplyInlineLatex(idx);
+                            }
+                          }}
+                          rows={8}
+                          spellCheck={false}
+                          aria-label={`Mã LaTeX chỉnh sửa trực tiếp Câu ${idx + 1}`}
+                          className="w-full p-3 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-[#fafcfb] dark:bg-[#101714] text-[#17231e] dark:text-[#e6eee9] font-mono text-xs leading-relaxed focus:outline-none focus:ring-2 focus:ring-[#14503c] dark:focus:ring-[#8fd3b6] resize-y"
+                        />
+
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[11px] text-[#546960] dark:text-[#98aea3]">
+                            Hỗ trợ dán ảnh (Ctrl+V) trực tiếp vào ô mã hoặc bấm Ctrl+Enter để lưu.
+                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {isLatexDirty && (
+                              <button
+                                type="button"
+                                onClick={() => setInlineLatexText(currentRaw)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold text-[var(--muted)] hover:text-[var(--ink)] cursor-pointer"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                <span>Hoàn tác</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenLatexIdx(null);
+                                setInlineLatexText('');
+                              }}
+                              className="px-3 py-1.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold text-[var(--ink)] cursor-pointer"
+                            >
+                              Đóng
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleApplyInlineLatex(idx)}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#14503c] hover:bg-[#0f3f2f] text-white text-xs font-bold cursor-pointer"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>Áp dụng sửa Câu {idx + 1}</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
                     {hasIssue && (
                       <div
                         className={`rounded-lg border px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs ${
@@ -798,7 +1511,10 @@ export function ExamEditorTab({
                             <button
                               type="button"
                               disabled={isRescanning || rescanningAll}
-                              onClick={() => onRescanQuestion(idx)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void onRescanQuestion(idx);
+                              }}
                               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-current/40 bg-white/80 dark:bg-black/20 font-semibold hover:bg-white dark:hover:bg-black/35 disabled:opacity-50 transition-colors whitespace-nowrap"
                             >
                               <RefreshCw
@@ -811,7 +1527,10 @@ export function ExamEditorTab({
                             <button
                               type="button"
                               disabled={isRescanning || rescanningAll}
-                              onClick={() => setImageModalIndex(idx)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setImageModalIndex(idx);
+                              }}
                               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[#14503c] dark:border-[#8fd3b6] bg-white dark:bg-[#142b22] text-[#14503c] dark:text-[#8fd3b6] font-semibold hover:bg-[#edf6f1] dark:hover:bg-[#1b3a2e] disabled:opacity-50 transition-colors whitespace-nowrap"
                             >
                               <ImagePlus className="w-3 h-3" />
@@ -831,6 +1550,28 @@ export function ExamEditorTab({
                   </div>
                 );
               })
+            )}
+
+            {/* Quick Add Question Footer */}
+            {questions.length > 0 && (
+              <div className="rounded-xl border border-dashed border-[#cdd9d2] dark:border-[#34463d] bg-white/70 dark:bg-[#18221e]/70 p-3.5 flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[#546960] dark:text-[#98aea3]">
+                  Thêm câu mới vào cuối đề:
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(['mc', 'tf', 'sa', 'tl'] as NewQuestionKind[]).map((kind) => (
+                    <button
+                      key={kind}
+                      type="button"
+                      onClick={() => handleAddNewQuestion(kind, null)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#14503c]/40 dark:border-[#8fd3b6]/40 bg-white dark:bg-[#18221e] text-xs font-semibold text-[#14503c] dark:text-[#8fd3b6] hover:bg-[#14503c] hover:text-white dark:hover:bg-[#8fd3b6] dark:hover:text-[#101714] transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>{NEW_QUESTION_TEMPLATES[kind].shortLabel}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
             )}
           </div>
         </div>
