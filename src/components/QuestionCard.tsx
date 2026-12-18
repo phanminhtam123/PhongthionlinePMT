@@ -13,6 +13,7 @@ import {
   Loader2,
   Paperclip,
   RefreshCw,
+  ScanLine,
   Send,
   Trash2,
   X,
@@ -35,6 +36,7 @@ import {
 } from '../types/exam';
 import { MathContent } from './MathContent';
 import { PdfCanvasViewer } from './PdfCanvasViewer';
+import { DocumentScannerModal } from './DocumentScannerModal';
 
 function formatBytesCompact(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 KB';
@@ -120,6 +122,7 @@ export function QuestionCard({
   const [lightboxImage, setLightboxImage] = useState<{ src: string; title: string } | null>(null);
   const [pdfModal, setPdfModal] = useState<{ url: string; fileName: string } | null>(null);
   const [loadingPdf, setLoadingPdf] = useState(false);
+  const [scannerOpen, setScannerOpen] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
@@ -181,6 +184,42 @@ export function QuestionCard({
     } else {
       fileInputRef.current?.click();
     }
+  };
+
+  const handleAttachScannedFiles = (files: File[]) => {
+    if (!files.length) return;
+    setLocalError('');
+    setConfirmDeleteAtt(false);
+    onPrepareFilePicker?.();
+    const selected = files.slice(0, FIELD_LIMITS.Q_ATT_MAX_IMAGES);
+    setStaged((prev) => {
+      revokeStagedUrls(prev);
+      return {
+        kind: 'images',
+        files: selected,
+        previewUrls: selected.map((f) => URL.createObjectURL(f)),
+      };
+    });
+  };
+
+  const handleAttachScannedPdf = (pdfFile: File) => {
+    setLocalError('');
+    setConfirmDeleteAtt(false);
+    onPrepareFilePicker?.();
+    if (pdfFile.size > FIELD_LIMITS.Q_ATT_MAX_PDF_BYTES) {
+      setLocalError('Tệp PDF vượt quá 2 MB. Em hãy chọn bộ lọc Trắng đen hoặc giảm số trang.');
+      return;
+    }
+    setStaged((prev) => {
+      revokeStagedUrls(prev);
+      return {
+        kind: 'pdf',
+        files: [pdfFile],
+        previewUrls: [],
+        pdfName: pdfFile.name || `cau-${index + 1}.pdf`,
+        pdfBytes: pdfFile.size,
+      };
+    });
   };
 
   const handleFilesSelected = (rawList: FileList | null) => {
@@ -730,6 +769,18 @@ export function QuestionCard({
                   <Camera className="w-3.5 h-3.5" />
                   <span>Chụp ảnh</span>
                 </button>
+                <button
+                  type="button"
+                  disabled={attachmentBusy}
+                  onClick={() => {
+                    onPrepareFilePicker?.();
+                    setScannerOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#14503c]/40 dark:border-[#8fd3b6]/40 bg-[#eef7f2] dark:bg-[#162921] text-xs font-bold text-[#14503c] dark:text-[#8fd3b6] hover:brightness-95 disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <ScanLine className="w-3.5 h-3.5" />
+                  <span>Quét Scanner / PDF</span>
+                </button>
               </div>
             )}
           </div>
@@ -1201,6 +1252,19 @@ export function QuestionCard({
           </div>
         </div>
       )}
+
+      <DocumentScannerModal
+        open={scannerOpen}
+        initialMode="camera"
+        maxPages={8}
+        contextTitle={`Quét bài làm Câu ${index + 1}`}
+        submitMode="question_attachment"
+        defaultPdfFileName={`BaiLam_Cau${index + 1}.pdf`}
+        onAttachPdf={handleAttachScannedPdf}
+        onAttachImages={handleAttachScannedFiles}
+        onNotify={onNotify}
+        onClose={() => setScannerOpen(false)}
+      />
     </article>
   );
 }

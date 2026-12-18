@@ -16,6 +16,7 @@ import {
   Lock,
   Maximize2,
   RefreshCw,
+  ScanLine,
   Send,
   ShieldCheck,
   Trash2,
@@ -46,6 +47,7 @@ import { detectInAppBrowserName, formatFirestoreErrorForUser } from '../lib/fire
 import { splitClockParts } from './ExamCountdownTimer';
 import { MathContent } from './MathContent';
 import { PdfCanvasViewer, triggerSmartPdfDownload } from './PdfCanvasViewer';
+import { DocumentScannerModal } from './DocumentScannerModal';
 
 interface StudentEssayViewProps {
   examCode: string;
@@ -89,6 +91,7 @@ export function StudentEssayView({
   const [promptPdfError, setPromptPdfError] = useState('');
   const [fullscreenPdf, setFullscreenPdf] = useState(false);
   const [lookupSubIdInput, setLookupSubIdInput] = useState('');
+  const [scannerOpen, setScannerOpen] = useState(false);
 
   const [secondsLeft, setSecondsLeft] = useState<number>(0);
 
@@ -252,8 +255,8 @@ export function StudentEssayView({
     return () => window.clearInterval(iv);
   }, [stage, exam]);
 
-  const handleSelectImages = async (fileList: FileList | null) => {
-    if (!fileList || fileList.length === 0 || !exam) return;
+  const handleSelectImageFiles = async (rawFiles: File[]) => {
+    if (!rawFiles.length || !exam) return;
     setSubmissionError('');
 
     const maxPages = exam.maxPages || 4;
@@ -263,7 +266,7 @@ export function StudentEssayView({
       return;
     }
 
-    const picked = Array.from(fileList)
+    const picked = rawFiles
       .filter((f) => f.type.startsWith('image/') || /\.(png|jpe?g|webp|heic|heif)$/i.test(f.name))
       .slice(0, remainingSlots);
 
@@ -297,6 +300,11 @@ export function StudentEssayView({
     } finally {
       setOptimizing(false);
     }
+  };
+
+  const handleSelectImages = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    await handleSelectImageFiles(Array.from(fileList));
   };
 
   const movePage = (idx: number, delta: -1 | 1) => {
@@ -992,6 +1000,16 @@ export function StudentEssayView({
               <Camera className="w-4 h-4" />
               <span>Chụp ảnh bằng Camera</span>
             </button>
+
+            <button
+              type="button"
+              onClick={() => setScannerOpen(true)}
+              disabled={optimizing || pages.length >= exam.maxPages}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg border border-[#14503c] dark:border-[#8fd3b6]/50 bg-[#eef7f2] dark:bg-[#162921] hover:brightness-95 disabled:opacity-50 text-[#14503c] dark:text-[#8fd3b6] text-xs font-bold cursor-pointer"
+            >
+              <ScanLine className="w-4 h-4" />
+              <span>Quét Scanner (Cắt / Nét / Ghép PDF)</span>
+            </button>
           </div>
 
           <input
@@ -1193,6 +1211,18 @@ export function StudentEssayView({
           />
         </div>
       )}
+
+      <DocumentScannerModal
+        open={scannerOpen}
+        initialMode="camera"
+        maxPages={Math.max(1, (exam?.maxPages || 4) - pages.length)}
+        contextTitle={`Quét bài làm · ${exam?.title || 'Tự luận'}`}
+        submitMode="essay_images"
+        defaultPdfFileName={`BaiLam_${exam?.code || 'TuLuan'}.pdf`}
+        onAttachImages={handleSelectImageFiles}
+        onNotify={onNotify}
+        onClose={() => setScannerOpen(false)}
+      />
     </div>
   );
 }

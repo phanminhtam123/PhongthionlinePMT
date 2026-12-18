@@ -17,6 +17,7 @@ import {
   LogOut,
   Mail,
   Phone,
+  ScanLine,
   ShieldCheck,
   User,
   UserCheck,
@@ -56,6 +57,7 @@ import {
 } from '../lib/essayFirebase';
 import { formatVnScore } from '../lib/essayPaperExport';
 import type { EssayScoreNoticeRecord } from '../types/essay';
+import { DocumentScannerModal } from './DocumentScannerModal';
 
 interface RolePortalViewProps {
   user: FirebaseUser | null;
@@ -105,6 +107,7 @@ export function RolePortalView({
   const [teacherPhone, setTeacherPhone] = useState('');
   const [examInput, setExamInput] = useState('');
   const [roomInput, setRoomInput] = useState('');
+  const [scannerOpen, setScannerOpen] = useState(false);
 
   // Student Card Tab (default to Classroom Code login so students can enter immediately without Google email verification)
   const [studentCardMode, setStudentCardMode] = useState<StudentCardTab>('classroom');
@@ -422,6 +425,45 @@ export function RolePortalView({
     );
   }
 
+  const scannerQuickCard = (
+    <div className="bg-white dark:bg-[#17211d] border border-[#dde6e1] dark:border-[#24322b] rounded-xl px-5 py-4 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+      <div className="flex items-start gap-3 min-w-0 flex-1">
+        <div className="w-10 h-10 rounded-xl bg-[#eef7f2] dark:bg-[#162921] text-[#14503c] dark:text-[#8fd3b6] flex items-center justify-center shrink-0">
+          <ScanLine className="w-5 h-5" />
+        </div>
+        <div className="min-w-0">
+          <h3 className="text-sm font-bold text-[#17231e] dark:text-[#e6eee9]">
+            Máy quét bài tập &amp; Ghép nhiều ảnh thành 1 PDF
+          </h3>
+          <p className="text-xs text-[#546960] dark:text-[#98aea3] mt-0.5">
+            Chụp từ camera điện thoại, cắt 4 góc, lọc trắng đen tiết kiệm dung lượng, chèn chữ rồi lưu ảnh hoặc ghép PDF.
+          </p>
+        </div>
+      </div>
+      <button
+        type="button"
+        onClick={() => setScannerOpen(true)}
+        className="min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#14503c] hover:bg-[#104130] text-white text-xs font-bold transition-colors cursor-pointer shrink-0"
+      >
+        <ScanLine className="w-4 h-4" />
+        <span>Mở máy quét Scanner</span>
+      </button>
+    </div>
+  );
+
+  const scannerModalEl = (
+    <DocumentScannerModal
+      open={scannerOpen}
+      initialMode="camera"
+      maxPages={20}
+      contextTitle="Máy quét bài tập & Ghép PDF"
+      submitMode="export_only"
+      defaultPdfFileName="Bai-scan-bai-lam.pdf"
+      onNotify={onNotify}
+      onClose={() => setScannerOpen(false)}
+    />
+  );
+
   // State 0: Active Classroom Student Session (entered via 6-char class code + info + password)
   if (classroomSession) {
     const { classroom, member } = classroomSession;
@@ -649,6 +691,8 @@ export function RolePortalView({
             </div>
           </div>
         </div>
+        {scannerQuickCard}
+        {scannerModalEl}
       </div>
     );
   }
@@ -1056,6 +1100,8 @@ export function RolePortalView({
             <span>Kích hoạt Giáo viên bằng SĐT</span>
           </button>
         </div>
+        {scannerQuickCard}
+        {scannerModalEl}
       </div>
     );
   }
@@ -1745,6 +1791,9 @@ export function RolePortalView({
           )}
         </section>
       </div>
+
+      {scannerQuickCard}
+      {scannerModalEl}
     </div>
   );
 }
