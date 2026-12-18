@@ -769,6 +769,35 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidTeacherVideo(data) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'title', 'grade', 'videoUrl',
+          'durationSeconds', 'description', 'hidden',
+          'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'title', 'grade', 'videoUrl',
+          'durationSeconds', 'description', 'hidden',
+          'createdAtMs', 'updatedAtMs', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.grade is string && data.grade.size() == 2 && data.grade in ['10', '11', '12']
+        && data.videoUrl is string
+        && data.videoUrl.size() >= 8
+        && data.videoUrl.size() <= 500
+        && data.videoUrl.matches('^https?://[^\\s]+$')
+        && data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 86400
+        && data.description is string && data.description.size() <= 1000
+        && data.hidden is bool
+        && data.createdAtMs is number && data.createdAtMs >= 0
+        && data.updatedAtMs is number && data.updatedAtMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection: /users/{uid} (User Profiles & Role Assignments) ---
     match /users/{uid} {
       // Students may sign in even if their school/Google account does not flag email_verified;
@@ -1873,6 +1902,44 @@ service cloud.firestore {
         && isApprovedTeacher()
         && isValidId(submitterUid)
         && isValidId(noticeId)
+        && (resource == null || existing().ownerId == request.auth.uid);
+    }
+
+    // --- Collection: /teacherVideos/{videoId} (Teacher-Managed Video Library) ---
+    match /teacherVideos/{videoId} {
+      allow get: if isApprovedTeacher()
+        && isValidId(videoId)
+        && (resource == null || existing().ownerId == request.auth.uid);
+
+      allow list: if isApprovedTeacher()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(videoId)
+        && isValidTeacherVideo(incoming())
+        && incoming().id == videoId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isApprovedTeacher();
+
+      allow update: if isVerifiedUser()
+        && isValidId(videoId)
+        && isValidTeacherVideo(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAtMs == existing().createdAtMs
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'grade', 'videoUrl', 'durationSeconds', 'description',
+          'hidden', 'updatedAtMs', 'updatedAt'
+        ])
+        && isApprovedTeacher();
+
+      allow delete: if isVerifiedUser()
+        && isValidId(videoId)
+        && isApprovedTeacher()
         && (resource == null || existing().ownerId == request.auth.uid);
     }
   }

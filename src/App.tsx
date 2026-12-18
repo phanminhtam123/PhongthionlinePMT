@@ -74,13 +74,14 @@ import { ClassroomsTab } from './components/ClassroomsTab';
 import { ExamRoomsTab } from './components/ExamRoomsTab';
 import { EssayExamsTab } from './components/EssayExamsTab';
 import { EssayGradingTab } from './components/EssayGradingTab';
+import { VideoLibraryTab } from './components/VideoLibraryTab';
 import { StudentEssayView } from './components/StudentEssayView';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { StudentViewPreviewModal } from './components/StudentViewPreviewModal';
 import { normalizeEssayCode } from './types/essay';
 
-type TeacherTab = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+type TeacherTab = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
 
 interface RouteState {
   view: 'teacher' | 'student_online' | 'student_room' | 'student_portable' | 'student_essay';
@@ -1100,6 +1101,7 @@ export default function App() {
 
   const teacherNavItems: Array<{ id: TeacherTab; label: string }> = [
     { id: 5, label: 'Kho đề của tôi' },
+    { id: 10, label: 'Kho Video' },
     { id: 6, label: 'Lớp học' },
     { id: 7, label: 'Phòng thi' },
     { id: 8, label: 'Thi tự luận' },
@@ -1254,7 +1256,7 @@ export default function App() {
                 className={`${containerWidthClass} mx-auto px-3 sm:px-5 py-1.5 flex items-center gap-1 sm:gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden`}
                 aria-label="Điều hướng chính"
               >
-                {teacherNavItems.slice(0, 5).map((item) => (
+                {teacherNavItems.slice(0, 6).map((item) => (
                   <button
                     key={item.id}
                     type="button"
@@ -1269,7 +1271,7 @@ export default function App() {
                   </button>
                 ))}
                 <span className="h-4 w-px bg-white/20 mx-1 shrink-0" aria-hidden="true" />
-                {teacherNavItems.slice(5).map((item) => (
+                {teacherNavItems.slice(6).map((item) => (
                   <button
                     key={item.id}
                     type="button"
@@ -1381,6 +1383,14 @@ export default function App() {
             user={user}
             initialExamCode={essayGradingExamCode}
             onGoToComposer={() => setTab(8)}
+            onNotify={notify}
+          />
+        )}
+
+        {showTeacherStudio && user && tab === 10 && (
+          <VideoLibraryTab
+            key={user.uid}
+            user={user}
             onNotify={notify}
           />
         )}

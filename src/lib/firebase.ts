@@ -214,6 +214,9 @@ export function formatFirestoreErrorForUser(error: unknown, fallback: string): s
     if (path.startsWith('keys/') || path.startsWith('exams/')) {
       return 'Không có quyền lưu hoặc cập nhật đề thi này. Hãy kiểm tra tài khoản Giáo viên đã xác thực, hoặc đăng xuất rồi đăng nhập lại.';
     }
+    if (path.startsWith('teacherVideos')) {
+      return 'Không có quyền thao tác Kho Video. Hãy kiểm tra tài khoản Giáo viên đã xác thực và thử lại.';
+    }
     return 'Tài khoản hiện tại không đủ quyền thực hiện thao tác này. Hãy thử đăng xuất và đăng nhập lại.';
   }
 

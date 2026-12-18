@@ -1489,6 +1489,48 @@
         "seenByStudent",
         "updatedAt"
       ]
+    },
+    "TeacherVideo": {
+      "title": "TeacherVideo",
+      "description": "Teacher-managed instructional video record belonging to Kho Video, scoped by ownerId and grade 10/11/12.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "grade": { "type": "string", "enum": ["10", "11", "12"] },
+        "videoUrl": {
+          "type": "string",
+          "format": "uri",
+          "minLength": 8,
+          "maxLength": 500
+        },
+        "durationSeconds": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 86400
+        },
+        "description": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "hidden": { "type": "boolean" },
+        "createdAtMs": { "type": "integer", "minimum": 0 },
+        "updatedAtMs": { "type": "integer", "minimum": 0 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "title",
+        "grade",
+        "videoUrl",
+        "durationSeconds",
+        "description",
+        "hidden",
+        "createdAtMs",
+        "updatedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1567,6 +1609,10 @@
     "/studentEssayNotices/{submitterUid}/notices/{noticeId}": {
       "schema": { "$ref": "#/entities/EssayScoreNotice" },
       "description": "Returned essay score notifications scoped strictly to each student account (Google UID or Classroom scrypt authKey)."
+    },
+    "/teacherVideos/{videoId}": {
+      "schema": { "$ref": "#/entities/TeacherVideo" },
+      "description": "Teacher-owned video library records for grades 10, 11, and 12 with hide/show status and duration metadata."
     }
   }
 }
