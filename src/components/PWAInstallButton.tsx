@@ -72,15 +72,16 @@ export function PWAInstallButton({
           onClick={handleClick}
           disabled={installing}
           title={labelFull}
-          className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg bg-white/12 hover:bg-white/22 border border-white/20 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+          aria-label={labelFull}
+          className="inline-flex items-center justify-center gap-1.5 w-9 h-9 sm:w-auto sm:h-auto sm:px-3 sm:py-1.5 rounded-lg bg-white/12 hover:bg-white/22 border border-white/20 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
         >
           {isMobile ? (
-            <Smartphone className="w-3.5 h-3.5 text-[#f2c14e]" />
+            <Smartphone className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-[#f2c14e]" />
           ) : (
-            <MonitorDown className="w-3.5 h-3.5 text-[#f2c14e]" />
+            <MonitorDown className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-[#f2c14e]" />
           )}
+          <span className="hidden sm:inline md:hidden">{labelShort}</span>
           <span className="hidden md:inline">{labelFull}</span>
-          <span className="md:hidden">{labelShort}</span>
         </button>
       ) : (
         <button
