@@ -2163,25 +2163,31 @@ export function StudentExamView({
                           return next;
                         });
                       }}
-                      attachment={activeAtt}
-                      attachmentBusy={Boolean(attachmentBusyByKey[activeAttKey])}
-                      attachmentError={attachmentErrByKey[activeAttKey] || ''}
+                      attachment={activeQuestion.type === 'tl' ? activeAtt : null}
+                      attachmentBusy={activeQuestion.type === 'tl' ? Boolean(attachmentBusyByKey[activeAttKey]) : false}
+                      attachmentError={activeQuestion.type === 'tl' ? attachmentErrByKey[activeAttKey] || '' : ''}
                       attachmentLocalOnly={activeAtt?.studentUid === 'local'}
                       onPrepareFilePicker={handlePrepareFilePicker}
-                      onSubmitAttachment={(payload) =>
-                        handleSubmitQuestionAttachment(
-                          activeCanonIdx,
-                          safeActiveIdx + 1,
-                          currentAttemptNumber,
-                          payload,
-                        )
+                      onSubmitAttachment={
+                        activeQuestion.type === 'tl'
+                          ? (payload) =>
+                              handleSubmitQuestionAttachment(
+                                activeCanonIdx,
+                                safeActiveIdx + 1,
+                                currentAttemptNumber,
+                                payload,
+                              )
+                          : undefined
                       }
-                      onRemoveAttachment={() =>
-                        handleRemoveQuestionAttachment(
-                          activeCanonIdx,
-                          safeActiveIdx + 1,
-                          currentAttemptNumber,
-                        )
+                      onRemoveAttachment={
+                        activeQuestion.type === 'tl'
+                          ? () =>
+                              handleRemoveQuestionAttachment(
+                                activeCanonIdx,
+                                safeActiveIdx + 1,
+                                currentAttemptNumber,
+                              )
+                          : undefined
                       }
                       onNotify={onNotify}
                     />
@@ -2313,25 +2319,31 @@ export function StudentExamView({
                                     return next;
                                   });
                                 }}
-                                attachment={att}
-                                attachmentBusy={Boolean(attachmentBusyByKey[attKey])}
-                                attachmentError={attachmentErrByKey[attKey] || ''}
+                                attachment={q.type === 'tl' ? att : null}
+                                attachmentBusy={q.type === 'tl' ? Boolean(attachmentBusyByKey[attKey]) : false}
+                                attachmentError={q.type === 'tl' ? attachmentErrByKey[attKey] || '' : ''}
                                 attachmentLocalOnly={att?.studentUid === 'local'}
                                 onPrepareFilePicker={handlePrepareFilePicker}
-                                onSubmitAttachment={(payload) =>
-                                  handleSubmitQuestionAttachment(
-                                    canonIdx,
-                                    idx + 1,
-                                    currentAttemptNumber,
-                                    payload,
-                                  )
+                                onSubmitAttachment={
+                                  q.type === 'tl'
+                                    ? (payload) =>
+                                        handleSubmitQuestionAttachment(
+                                          canonIdx,
+                                          idx + 1,
+                                          currentAttemptNumber,
+                                          payload,
+                                        )
+                                    : undefined
                                 }
-                                onRemoveAttachment={() =>
-                                  handleRemoveQuestionAttachment(
-                                    canonIdx,
-                                    idx + 1,
-                                    currentAttemptNumber,
-                                  )
+                                onRemoveAttachment={
+                                  q.type === 'tl'
+                                    ? () =>
+                                        handleRemoveQuestionAttachment(
+                                          canonIdx,
+                                          idx + 1,
+                                          currentAttemptNumber,
+                                        )
+                                    : undefined
                                 }
                                 onNotify={onNotify}
                               />

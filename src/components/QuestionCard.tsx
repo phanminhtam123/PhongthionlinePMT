@@ -434,7 +434,7 @@ export function QuestionCard({
             Câu {index + 1}
           </h3>
           <span className="text-xs text-[var(--muted)]">{typeLabel}</span>
-          {mode === 'take' && attachment && !staged && (
+          {mode === 'take' && question.type === 'tl' && attachment && !staged && (
             <span className="inline-flex items-center gap-1 text-xs font-semibold text-[#0f6b4b] dark:text-[#7ee0b8]">
               <CheckCircle2 className="w-3.5 h-3.5" />
               <span>Đã gửi bài làm</span>
@@ -702,14 +702,10 @@ export function QuestionCard({
         </div>
       )}
 
-      {/* Per-Question Work Submission (Taking mode: Images / PDF upload inside every Câu lớn) */}
-      {mode === 'take' && onSubmitAttachment && (
+      {/* Per-Question Work Submission (Taking mode: Images / PDF upload for essay questions only) */}
+      {mode === 'take' && question.type === 'tl' && onSubmitAttachment && (
         <div
-          className={`no-print rounded-xl border p-3.5 sm:p-4 space-y-3 transition-colors ${
-            question.type === 'tl'
-              ? 'border-[#b9cec3] dark:border-[#2e463a] bg-[#f8fbf9] dark:bg-[#131d19]'
-              : 'border-[var(--card-border)]/80 bg-[var(--canvas-bg)]/55'
-          }`}
+          className="no-print rounded-xl border p-3.5 sm:p-4 space-y-3 transition-colors border-[#b9cec3] dark:border-[#2e463a] bg-[#f8fbf9] dark:bg-[#131d19]"
         >
           <input
             ref={fileInputRef}
@@ -739,9 +735,7 @@ export function QuestionCard({
               <Paperclip className="w-4 h-4 text-[var(--accent)] shrink-0" />
               <div className="min-w-0">
                 <div className="text-xs sm:text-sm font-bold text-[var(--ink)]">
-                  {question.type === 'tl'
-                    ? `Nộp bài làm tự luận Câu ${index + 1} (Ảnh / PDF)`
-                    : `Gửi bài làm Câu ${index + 1} (Ảnh / PDF)`}
+                  {`Nộp bài làm tự luận Câu ${index + 1} (Ảnh / PDF)`}
                 </div>
                 <div className="text-[11px] text-[var(--muted)]">
                   Chọn tối đa 4 ảnh hoặc 1 tệp PDF (≤ 2 MB) rồi bấm &ldquo;Gửi bài làm&rdquo;.
@@ -1253,18 +1247,20 @@ export function QuestionCard({
         </div>
       )}
 
-      <DocumentScannerModal
-        open={scannerOpen}
-        initialMode="camera"
-        maxPages={8}
-        contextTitle={`Quét bài làm Câu ${index + 1}`}
-        submitMode="question_attachment"
-        defaultPdfFileName={`BaiLam_Cau${index + 1}.pdf`}
-        onAttachPdf={handleAttachScannedPdf}
-        onAttachImages={handleAttachScannedFiles}
-        onNotify={onNotify}
-        onClose={() => setScannerOpen(false)}
-      />
+      {mode === 'take' && question.type === 'tl' && onSubmitAttachment && (
+        <DocumentScannerModal
+          open={scannerOpen}
+          initialMode="camera"
+          maxPages={8}
+          contextTitle={`Quét bài làm Câu ${index + 1}`}
+          submitMode="question_attachment"
+          defaultPdfFileName={`BaiLam_Cau${index + 1}.pdf`}
+          onAttachPdf={handleAttachScannedPdf}
+          onAttachImages={handleAttachScannedFiles}
+          onNotify={onNotify}
+          onClose={() => setScannerOpen(false)}
+        />
+      )}
     </article>
   );
 }
