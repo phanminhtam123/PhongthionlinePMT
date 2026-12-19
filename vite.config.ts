@@ -150,26 +150,87 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const distDir = path.resolve(import.meta.dirname, 'dist');
+          const srcAssets = path.resolve(import.meta.dirname, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
           }
+          // Ensure /scanner/index.html only references its own manifest, not the main app manifest injected by vite-plugin-pwa.
+          const scannerDistHtml = path.join(distDir, 'scanner/index.html');
+          if (fs.existsSync(scannerDistHtml)) {
+            const html = fs.readFileSync(scannerDistHtml, 'utf-8');
+            const cleaned = html.replace(/\s*<link\s+rel=["']manifest["']\s+href=["']\/manifest\.webmanifest["']\s*\/?>/gi, '');
+            if (cleaned !== html) {
+              fs.writeFileSync(scannerDistHtml, cleaned, 'utf-8');
+            }
+          }
+        },
+      },
+      {
+        name: 'scanner-keep-own-manifest',
+        enforce: 'post',
+        transformIndexHtml(html, ctx) {
+          if (
+            html.includes('/scanner/manifest.webmanifest') ||
+            ctx.filename.replace(/\\/g, '/').endsWith('/scanner/index.html')
+          ) {
+            return html.replace(
+              /\s*<link\s+rel=["']manifest["']\s+href=["']\/manifest\.webmanifest["']\s*\/?>/gi,
+              '',
+            );
+          }
+          return html;
         },
       },
     ],
     build: {
-      rollupOptions: {
+      rolldownOptions: {
         input: {
-          main: path.resolve(__dirname, 'index.html'),
-          scanner: path.resolve(__dirname, 'scanner/index.html'),
+          main: path.resolve(import.meta.dirname, 'index.html'),
+          scanner: path.resolve(import.meta.dirname, 'scanner/index.html'),
+        },
+        output: {
+          codeSplitting: {
+            groups: [
+              {
+                name: 'react-vendor',
+                test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+                priority: 30,
+              },
+              {
+                name: 'icons-vendor',
+                test: /node_modules[\\/]lucide-react[\\/]/,
+                priority: 25,
+              },
+              {
+                name: 'firebase-vendor',
+                test: /node_modules[\\/](firebase|@firebase)[\\/]/,
+                priority: 25,
+              },
+              {
+                name: 'office-vendor',
+                test: /node_modules[\\/](xlsx|mammoth|jszip)[\\/]/,
+                priority: 20,
+              },
+              {
+                name: 'pdf-vendor',
+                test: /node_modules[\\/]pdfjs-dist[\\/]/,
+                priority: 20,
+              },
+              {
+                name: 'scanner-shared',
+                test: /src[\\/](lib[\\/]documentScanner|hooks[\\/]usePWAInstall|components[\\/]ErrorBoundary)/,
+                priority: 15,
+              },
+            ],
+          },
         },
       },
     },
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname, '.'),
       },
     },
     server: {
