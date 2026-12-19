@@ -4,7 +4,9 @@ import {
   BarChart3,
   Check,
   CheckCircle2,
+  ChevronDown,
   ExternalLink,
+  Eye,
   FolderLock,
   GraduationCap,
   Link2,
@@ -106,6 +108,10 @@ interface MyExamsTabProps {
   onGoToStatsForExam: (code: string) => void;
   onToggleLockExam?: (exam: ExamKeyRecord) => Promise<void>;
   onUpdateSolutionVideoUrl?: (exam: ExamKeyRecord, videoUrl: string) => Promise<void>;
+  onBatchUpdateResultOptions?: (
+    exams: ExamKeyRecord[],
+    options: ExamResultOptions,
+  ) => Promise<{ updatedCodes: string[]; failed: Array<{ code: string; name: string; reason: string }> }>;
   onDeleteCloudExam: (code: string) => Promise<void>;
   onOpenExamInApp: (targetUrl: string) => void;
   onPreviewAsStudent?: (exam: ExamKeyRecord) => void;
@@ -151,6 +157,7 @@ export function MyExamsTab({
   onGoToStatsForExam,
   onToggleLockExam,
   onUpdateSolutionVideoUrl,
+  onBatchUpdateResultOptions,
   onDeleteCloudExam,
   onOpenExamInApp,
   onPreviewAsStudent,
@@ -189,7 +196,30 @@ export function MyExamsTab({
   const [copiedCode, setCopiedCode] = useState('');
   const [confirmDeleteCode, setConfirmDeleteCode] = useState<string | null>(null);
 
+  // Bulk Result Display Options panel state
+  const [showResultPanel, setShowResultPanel] = useState(true);
+  const [selectedExamCodes, setSelectedExamCodes] = useState<string[]>([]);
+  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [dropdownSearch, setDropdownSearch] = useState('');
+  const [applyingBulkResult, setApplyingBulkResult] = useState(false);
+  const [bulkResultFeedback, setBulkResultFeedback] = useState<{
+    okCount: number;
+    failed: Array<{ code: string; name: string; reason: string }>;
+  } | null>(null);
+  const dropdownRef = useRef<HTMLDivElement>(null);
+
   const baseUrl = useMemo(() => getBaseWebUrl(), []);
+
+  useEffect(() => {
+    if (!dropdownOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+        setDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [dropdownOpen]);
 
   useEffect(() => {
     queueRef.current = queue;
@@ -206,6 +236,45 @@ export function MyExamsTab({
     () => cloudExams.filter((ex) => ex.ownerId === user.uid),
     [cloudExams, user.uid],
   );
+
+  // Drop stale selections if an exam was deleted
+  useEffect(() => {
+    const validCodes = new Set(ownExams.map((ex) => ex.code));
+    setSelectedExamCodes((prev) => {
+      const next = prev.filter((c) => validCodes.has(c));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [ownExams]);
+
+  const toggleSelectExam = (code: string) => {
+    setSelectedExamCodes((prev) =>
+      prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code],
+    );
+  };
+
+  const dropdownFilteredExams = useMemo(() => {
+    const q = dropdownSearch.trim().toLowerCase();
+    if (!q) return ownExams;
+    return ownExams.filter(
+      (ex) =>
+        ex.name.toLowerCase().includes(q) ||
+        ex.code.toLowerCase().includes(q) ||
+        ex.cls.toLowerCase().includes(q),
+    );
+  }, [ownExams, dropdownSearch]);
+
+  const handleApplyBulkResultOptions = async (targets: ExamKeyRecord[]) => {
+    if (!onBatchUpdateResultOptions || targets.length === 0 || applyingBulkResult) return;
+    setApplyingBulkResult(true);
+    setBulkResultFeedback(null);
+    try {
+      const res = await onBatchUpdateResultOptions(targets, batchResultOptions);
+      setBulkResultFeedback({ okCount: res.updatedCodes.length, failed: res.failed });
+      setDropdownOpen(false);
+    } finally {
+      setApplyingBulkResult(false);
+    }
+  };
 
   const uniqueClasses = useMemo(() => {
     const set = new Set<string>();
@@ -1060,6 +1129,361 @@ export function MyExamsTab({
         )}
       </section>
 
+      {/* Bulk Student Result Display Options Panel (matching ExamInfoTab) */}
+      {onBatchUpdateResultOptions && ownExams.length > 0 && (() => {
+        const activePreset = detectResultPreset(batchResultOptions);
+        const presets: Array<{ id: ExamResultPreset; label: string; hint: string }> = [
+          { id: 'score_only', label: 'Chỉ biết điểm', hint: 'Chỉ hiện điểm /10' },
+          { id: 'correct_wrong', label: 'Điểm & Đúng/sai', hint: 'Báo câu đúng/sai, ẩn đáp án' },
+          { id: 'answer_key', label: 'Đúng/sai & Đáp án', hint: 'Hiện đáp án đúng từng câu' },
+          { id: 'full_solution', label: 'Đầy đủ & Lời giải', hint: 'Kèm \\loigiai{...} chi tiết' },
+          { id: 'hidden', label: 'Ẩn kết quả', hint: 'Giáo viên công bố sau' },
+        ];
+        const selectedTargets = ownExams.filter((ex) => selectedExamCodes.includes(ex.code));
+        const allDropdownSelected =
+          dropdownFilteredExams.length > 0 &&
+          dropdownFilteredExams.every((ex) => selectedExamCodes.includes(ex.code));
+
+        return (
+          <section className="rounded-xl border border-[#cdd9d2] dark:border-[#34463d] bg-[#f8faf9] dark:bg-[#131c18] p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="space-y-0.5">
+                <h3 className="text-sm font-bold text-[#17231e] dark:text-[#e6eee9] flex items-center gap-2">
+                  <Eye className="w-4 h-4 text-[#14503c] dark:text-[#8fd3b6] shrink-0" />
+                  <span>Tùy chọn hiển thị cho học sinh sau khi làm bài xong</span>
+                </h3>
+                <p className="text-xs text-[#546960] dark:text-[#98aea3]">
+                  Chế độ đang chọn:{' '}
+                  <strong className="text-[#14503c] dark:text-[#8fd3b6]">
+                    {describeExamResultOptions(batchResultOptions)}
+                  </strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowResultPanel((v) => !v)}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-white dark:bg-[#18221e] text-xs font-semibold text-[#4a5d54] dark:text-[#a2b5ab] hover:border-[#14503c] dark:hover:border-[#8fd3b6] cursor-pointer"
+              >
+                <span>{showResultPanel ? 'Thu gọn' : 'Mở bảng tùy chọn'}</span>
+                <ChevronDown
+                  className={`w-3.5 h-3.5 transition-transform ${showResultPanel ? 'rotate-180' : ''}`}
+                />
+              </button>
+            </div>
+
+            {showResultPanel && (
+              <>
+                {/* Quick preset buttons */}
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                  {presets.map((p) => {
+                    const isActive = activePreset === p.id;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() =>
+                          setBatchResultOptions(
+                            getPresetResultOptions(p.id, batchResultOptions.requireLoginForResults),
+                          )
+                        }
+                        className={`text-left px-3 py-2 rounded-lg border text-xs transition-colors cursor-pointer ${
+                          isActive
+                            ? 'border-[#14503c] dark:border-[#8fd3b6] bg-[#edf6f1] dark:bg-[#163026] text-[#14503c] dark:text-[#8fd3b6] font-bold'
+                            : 'border-[#cdd9d2] dark:border-[#34463d] bg-white dark:bg-[#18221e] text-[#17231e] dark:text-[#e6eee9] hover:border-[#14503c] dark:hover:border-[#8fd3b6]'
+                        }`}
+                      >
+                        <div className="font-semibold leading-snug">{p.label}</div>
+                        <div className="text-[11px] text-[#546960] dark:text-[#98aea3] font-normal mt-0.5 leading-tight">
+                          {p.hint}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Granular checkboxes */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                  <label className="flex items-start gap-2.5 cursor-pointer select-none text-sm">
+                    <input
+                      type="checkbox"
+                      checked={batchResultOptions.showScore}
+                      onChange={(e) =>
+                        setBatchResultOptions((prev) => ({ ...prev, showScore: e.target.checked }))
+                      }
+                      className="mt-0.5 w-4 h-4 accent-[#14503c] rounded"
+                    />
+                    <span className="text-[#17231e] dark:text-[#e6eee9]">
+                      <span className="font-medium">Hiển thị tổng điểm (/10)</span>
+                      <span className="block text-xs text-[#546960] dark:text-[#98aea3]">
+                        Học sinh biết ngay điểm bài làm sau khi nộp
+                      </span>
+                    </span>
+                  </label>
+
+                  <label className="flex items-start gap-2.5 cursor-pointer select-none text-sm">
+                    <input
+                      type="checkbox"
+                      checked={batchResultOptions.showCorrectWrong}
+                      onChange={(e) =>
+                        setBatchResultOptions((prev) => ({
+                          ...prev,
+                          showCorrectWrong: e.target.checked,
+                          ...(e.target.checked ? {} : { showAnswerKey: false }),
+                        }))
+                      }
+                      className="mt-0.5 w-4 h-4 accent-[#14503c] rounded"
+                    />
+                    <span className="text-[#17231e] dark:text-[#e6eee9]">
+                      <span className="font-medium">Hiển thị các câu đúng / sai</span>
+                      <span className="block text-xs text-[#546960] dark:text-[#98aea3]">
+                        Cho phép lọc xem câu đúng, câu sai (có thể ẩn đáp án đúng)
+                      </span>
+                    </span>
+                  </label>
+
+                  <label className="flex items-start gap-2.5 cursor-pointer select-none text-sm">
+                    <input
+                      type="checkbox"
+                      checked={batchResultOptions.showAnswerKey}
+                      onChange={(e) =>
+                        setBatchResultOptions((prev) => ({
+                          ...prev,
+                          showAnswerKey: e.target.checked,
+                          ...(e.target.checked ? { showCorrectWrong: true } : {}),
+                        }))
+                      }
+                      className="mt-0.5 w-4 h-4 accent-[#14503c] rounded"
+                    />
+                    <span className="text-[#17231e] dark:text-[#e6eee9]">
+                      <span className="font-medium">Hiển thị đáp án đúng từng câu</span>
+                      <span className="block text-xs text-[#546960] dark:text-[#98aea3]">
+                        So sánh trực tiếp bài làm với đáp án chuẩn
+                      </span>
+                    </span>
+                  </label>
+
+                  <label className="flex items-start gap-2.5 cursor-pointer select-none text-sm">
+                    <input
+                      type="checkbox"
+                      checked={batchResultOptions.showSolutions}
+                      onChange={(e) =>
+                        setBatchResultOptions((prev) => ({
+                          ...prev,
+                          showSolutions: e.target.checked,
+                        }))
+                      }
+                      className="mt-0.5 w-4 h-4 accent-[#14503c] rounded"
+                    />
+                    <span className="text-[#17231e] dark:text-[#e6eee9]">
+                      <span className="font-medium">Hiển thị lời giải chi tiết</span>
+                      <span className="block text-xs text-[#546960] dark:text-[#98aea3]">
+                        Tự động trích từ <code className="font-mono">\loigiai&#123;...&#125;</code> trong từng đề
+                      </span>
+                    </span>
+                  </label>
+                </div>
+
+                {/* Login gate toggle */}
+                <div className="pt-2.5 border-t border-[#dde6e1] dark:border-[#2a3a33]">
+                  <label className="flex items-start gap-2.5 cursor-pointer select-none text-sm">
+                    <input
+                      type="checkbox"
+                      checked={batchResultOptions.requireLoginForResults}
+                      onChange={(e) =>
+                        setBatchResultOptions((prev) => ({
+                          ...prev,
+                          requireLoginForResults: e.target.checked,
+                        }))
+                      }
+                      className="mt-0.5 w-4 h-4 accent-[#14503c] rounded"
+                    />
+                    <span className="text-[#17231e] dark:text-[#e6eee9]">
+                      <span className="font-semibold">
+                        Chỉ hiển thị kết quả khi học sinh đã đăng nhập
+                      </span>{' '}
+                      <span className="text-xs text-[#546960] dark:text-[#98aea3]">
+                        (bằng Mã lớp 6 ký tự hoặc tài khoản Google — nếu chưa đăng nhập, học sinh sẽ được yêu cầu đăng nhập để mở xem điểm, câu đúng/sai và lời giải)
+                      </span>
+                    </span>
+                  </label>
+                </div>
+
+                {/* Apply Actions: All Exams or Dropdown Checklist of Selected Exams */}
+                <div className="pt-3 border-t border-[#dde6e1] dark:border-[#2a3a33] flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={applyingBulkResult}
+                      onClick={() => void handleApplyBulkResultOptions(ownExams)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#14503c] hover:bg-[#0f3f2f] disabled:opacity-60 text-white text-xs font-bold transition-colors cursor-pointer"
+                    >
+                      {applyingBulkResult ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                      )}
+                      <span>Áp dụng cho tất cả đề ({ownExams.length})</span>
+                    </button>
+
+                    {/* Dropdown Checklist Selector */}
+                    <div ref={dropdownRef} className="relative">
+                      <button
+                        type="button"
+                        disabled={applyingBulkResult}
+                        onClick={() => setDropdownOpen((open) => !open)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-[#14503c]/60 dark:border-[#8fd3b6]/60 bg-white dark:bg-[#18221e] text-[#14503c] dark:text-[#8fd3b6] hover:bg-[#edf6f1] dark:hover:bg-[#163026] disabled:opacity-60 text-xs font-bold transition-colors cursor-pointer"
+                      >
+                        <span>
+                          Áp dụng cho đề đã đánh dấu
+                          {selectedTargets.length > 0 ? ` (${selectedTargets.length})` : ''}
+                        </span>
+                        <ChevronDown
+                          className={`w-3.5 h-3.5 transition-transform ${dropdownOpen ? 'rotate-180' : ''}`}
+                        />
+                      </button>
+
+                      {dropdownOpen && (
+                        <div className="absolute left-0 sm:left-auto z-40 mt-2 w-[320px] sm:w-[390px] max-w-[calc(100vw-2rem)] rounded-xl border border-[#cdd9d2] dark:border-[#34463d] bg-white dark:bg-[#18221e] shadow-xl overflow-hidden">
+                          <div className="p-2.5 border-b border-[#e5ede8] dark:border-[#26352e] space-y-2">
+                            <div className="relative">
+                              <Search className="w-3.5 h-3.5 text-[#546960] dark:text-[#98aea3] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                              <input
+                                type="text"
+                                value={dropdownSearch}
+                                onChange={(e) => setDropdownSearch(e.target.value)}
+                                placeholder="Tìm nhanh đề thi trong danh sách..."
+                                className="w-full pl-8 pr-2.5 py-1.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] bg-[#fafcfb] dark:bg-[#121a17] text-xs focus:outline-none focus:ring-2 focus:ring-[#14503c] dark:focus:ring-[#8fd3b6]"
+                              />
+                            </div>
+                            <div className="flex items-center justify-between text-[11px]">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (allDropdownSelected) {
+                                    const dropSet = new Set(dropdownFilteredExams.map((e) => e.code));
+                                    setSelectedExamCodes((prev) => prev.filter((c) => !dropSet.has(c)));
+                                  } else {
+                                    setSelectedExamCodes((prev) =>
+                                      Array.from(
+                                        new Set([...prev, ...dropdownFilteredExams.map((e) => e.code)]),
+                                      ),
+                                    );
+                                  }
+                                }}
+                                className="font-semibold text-[#14503c] dark:text-[#8fd3b6] hover:underline cursor-pointer"
+                              >
+                                {allDropdownSelected ? 'Bỏ chọn danh sách đang lọc' : 'Chọn tất cả đang lọc'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedExamCodes([])}
+                                className="text-[#546960] dark:text-[#98aea3] hover:text-[#b42318] cursor-pointer"
+                              >
+                                Xóa chọn ({selectedTargets.length})
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="max-h-64 overflow-y-auto divide-y divide-[#eef3f0] dark:divide-[#23312b]">
+                            {dropdownFilteredExams.length === 0 ? (
+                              <div className="p-4 text-center text-xs text-[#546960] dark:text-[#98aea3]">
+                                Không có đề thi nào khớp từ khóa.
+                              </div>
+                            ) : (
+                              dropdownFilteredExams.map((ex) => {
+                                const checked = selectedExamCodes.includes(ex.code);
+                                return (
+                                  <label
+                                    key={ex.code}
+                                    className={`flex items-start gap-2.5 px-3 py-2 cursor-pointer transition-colors ${
+                                      checked
+                                        ? 'bg-[#edf6f1] dark:bg-[#163026]'
+                                        : 'hover:bg-[#f6faf8] dark:hover:bg-[#1d2a25]'
+                                    }`}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={() => toggleSelectExam(ex.code)}
+                                      className="mt-0.5 w-4 h-4 accent-[#14503c] rounded shrink-0"
+                                    />
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex items-center gap-1.5">
+                                        <span className="text-xs font-semibold text-[#17231e] dark:text-[#e6eee9] truncate">
+                                          {ex.name}
+                                        </span>
+                                        <span className="text-[10px] font-mono text-[#14503c] dark:text-[#8fd3b6] shrink-0">
+                                          {ex.code}
+                                        </span>
+                                      </div>
+                                      <div className="text-[11px] text-[#546960] dark:text-[#98aea3] truncate">
+                                        {ex.cls ? `Lớp ${ex.cls} · ` : ''}
+                                        Hiện tại: {describeExamResultOptions(resolveExamResultOptions(ex))}
+                                      </div>
+                                    </div>
+                                  </label>
+                                );
+                              })
+                            )}
+                          </div>
+
+                          <div className="p-2.5 border-t border-[#e5ede8] dark:border-[#26352e] bg-[#f8faf9] dark:bg-[#131c18] flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setDropdownOpen(false)}
+                              className="px-3 py-1.5 rounded-lg border border-[#cdd9d2] dark:border-[#34463d] text-xs font-semibold text-[#4a5d54] dark:text-[#a2b5ab] cursor-pointer"
+                            >
+                              Đóng
+                            </button>
+                            <button
+                              type="button"
+                              disabled={selectedTargets.length === 0 || applyingBulkResult}
+                              onClick={() => void handleApplyBulkResultOptions(selectedTargets)}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#14503c] hover:bg-[#0f3f2f] disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>Áp dụng cho {selectedTargets.length} đề đã chọn</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {selectedTargets.length > 0 && (
+                    <span className="text-xs text-[#14503c] dark:text-[#8fd3b6] font-semibold">
+                      Đang đánh dấu {selectedTargets.length}/{ownExams.length} đề
+                    </span>
+                  )}
+                </div>
+
+                {bulkResultFeedback && (
+                  <div
+                    className={`rounded-lg px-3 py-2 text-xs ${
+                      bulkResultFeedback.failed.length > 0
+                        ? 'bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700/50 text-[#93370d] dark:text-[#fec84b]'
+                        : 'bg-[#edf6f1] dark:bg-[#163026] border border-[#14503c]/30 text-[#14503c] dark:text-[#8fd3b6]'
+                    }`}
+                  >
+                    <p className="font-semibold">
+                      Đã áp dụng thành công cho {bulkResultFeedback.okCount} đề thi
+                      {bulkResultFeedback.failed.length > 0
+                        ? ` · ${bulkResultFeedback.failed.length} đề chưa cập nhật được`
+                        : '.'}
+                    </p>
+                    {bulkResultFeedback.failed.map((f) => (
+                      <p key={f.code} className="mt-0.5">
+                        • {f.name} ({f.code}): {f.reason}
+                      </p>
+                    ))}
+                  </div>
+                )}
+              </>
+            )}
+          </section>
+        );
+      })()}
+
       {/* Own Cloud Exams List with Search & Filter */}
       <section className="space-y-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -1137,39 +1561,63 @@ export function MyExamsTab({
               const updatedLabel = item.updatedAt?.toDate
                 ? item.updatedAt.toDate().toLocaleDateString('vi-VN')
                 : 'Vừa lưu';
+              const isChecked = selectedExamCodes.includes(item.code);
+              const itemResultOpts = resolveExamResultOptions(item);
               return (
                 <article
                   key={item.code}
-                  className="bg-white dark:bg-[#18221e] border border-[#cdd9d2] dark:border-[#34463d] rounded-xl p-5 space-y-3 hover:border-[#14503c]/60 dark:hover:border-[#8fd3b6]/60 transition-colors"
+                  className={`bg-white dark:bg-[#18221e] border rounded-xl p-5 space-y-3 transition-colors ${
+                    isChecked
+                      ? 'border-[#14503c] dark:border-[#8fd3b6] ring-1 ring-[#14503c]/25 dark:ring-[#8fd3b6]/25'
+                      : 'border-[#cdd9d2] dark:border-[#34463d] hover:border-[#14503c]/60 dark:hover:border-[#8fd3b6]/60'
+                  }`}
                 >
                   <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0 space-y-1">
-                      <h4 className="text-base font-bold text-[#17231e] dark:text-[#e6eee9] truncate">
-                        {item.name}
-                      </h4>
-                      <p className="text-xs text-[#546960] dark:text-[#98aea3] tabular-nums">
-                        {[
-                          item.school || '',
-                          item.cls ? `Lớp ${item.cls}` : '',
-                          formatExamMinutes(item.minutes),
-                          `${item.questionCount} câu`,
-                          formatMaxAttempts(item.maxAttempts),
-                          hasActiveStudentShuffle(item) ? 'Tự trộn cho HS' : '',
-                          updatedLabel,
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
-                        {item.locked && (
-                          <span className="ml-1.5 font-semibold text-[#b42318] dark:text-[#fda29b]">
-                            · Đã khóa link
+                    <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                      {onBatchUpdateResultOptions && (
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => toggleSelectExam(item.code)}
+                          aria-label={`Đánh dấu đề ${item.name}`}
+                          className="mt-1 w-4 h-4 accent-[#14503c] rounded shrink-0 cursor-pointer"
+                        />
+                      )}
+                      <div className="min-w-0 space-y-1">
+                        <h4 className="text-base font-bold text-[#17231e] dark:text-[#e6eee9] truncate">
+                          {item.name}
+                        </h4>
+                        <p className="text-xs text-[#546960] dark:text-[#98aea3] tabular-nums">
+                          {[
+                            item.school || '',
+                            item.cls ? `Lớp ${item.cls}` : '',
+                            formatExamMinutes(item.minutes),
+                            `${item.questionCount} câu`,
+                            formatMaxAttempts(item.maxAttempts),
+                            hasActiveStudentShuffle(item) ? 'Tự trộn cho HS' : '',
+                            updatedLabel,
+                          ]
+                            .filter(Boolean)
+                            .join(' · ')}
+                          {item.locked && (
+                            <span className="ml-1.5 font-semibold text-[#b42318] dark:text-[#fda29b]">
+                              · Đã khóa link
+                            </span>
+                          )}
+                          {getSafeSolutionVideoUrl(item.solutionVideoUrl) && (
+                            <span className="ml-1.5 font-semibold text-[#14503c] dark:text-[#8fd3b6]">
+                              · Có video giải
+                            </span>
+                          )}
+                        </p>
+                        <p className="text-[11px] text-[#546960] dark:text-[#98aea3]">
+                          Sau nộp bài:{' '}
+                          <span className="font-semibold text-[#14503c] dark:text-[#8fd3b6]">
+                            {describeExamResultOptions(itemResultOpts)}
                           </span>
-                        )}
-                        {getSafeSolutionVideoUrl(item.solutionVideoUrl) && (
-                          <span className="ml-1.5 font-semibold text-[#14503c] dark:text-[#8fd3b6]">
-                            · Có video giải
-                          </span>
-                        )}
-                      </p>
+                          {itemResultOpts.requireLoginForResults ? ' · Yêu cầu đăng nhập' : ''}
+                        </p>
+                      </div>
                     </div>
                     <span className="px-2 py-0.5 rounded bg-[#edf6f1] dark:bg-[#163026] text-[#14503c] dark:text-[#8fd3b6] font-mono text-xs font-bold shrink-0">
                       {item.code}

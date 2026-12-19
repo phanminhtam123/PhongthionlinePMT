@@ -61,6 +61,7 @@ import {
   type ExamAntiCheatConfig,
   type ExamDraft,
   type ExamKeyRecord,
+  type ExamResultOptions,
   type ExamRoomAssignmentRecord,
   type ExamRoomAssignmentStatus,
   type ExamRoomRecord,
@@ -2037,6 +2038,69 @@ export async function setExamMaxAttempts(
     await batch.commit();
     publishedExamCache.delete(cleanCode);
     return normalized;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateExamResultOptions(
+  examCode: string,
+  nextOptions: ExamResultOptions,
+  parsedQuestions: Array<{ a?: string; sol?: string }>,
+): Promise<{ show: boolean; resultOptions: ExamResultOptions }> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) {
+    throw new Error('Vui lòng đăng nhập tài khoản giáo viên đã xác thực.');
+  }
+  const cleanCode = String(examCode || '').trim().toLowerCase();
+  if (!FIELD_LIMITS.CODE_PATTERN.test(cleanCode) || cleanCode.length < FIELD_LIMITS.CODE_MIN) {
+    throw new Error('Mã đề thi không hợp lệ.');
+  }
+
+  const normalizedOptions: ExamResultOptions = {
+    showScore: Boolean(nextOptions.showScore),
+    showCorrectWrong: Boolean(nextOptions.showCorrectWrong),
+    showAnswerKey: Boolean(nextOptions.showAnswerKey),
+    showSolutions: Boolean(nextOptions.showSolutions),
+    requireLoginForResults: Boolean(nextOptions.requireLoginForResults),
+  };
+  const effectiveShow = hasAnyStudentResult(normalizedOptions);
+  const boundedQs = parsedQuestions.slice(0, FIELD_LIMITS.MAX_QUESTIONS);
+
+  if (effectiveShow && boundedQs.length === 0) {
+    throw new Error('Không đọc được danh sách đáp án từ mã nguồn đề thi.');
+  }
+
+  const answerKeys = effectiveShow ? boundedQs.map((q) => String(q.a ?? '')) : [];
+  const solutions = normalizedOptions.showSolutions
+    ? boundedQs.map((q) => clampUtf8Bytes(String(q.sol ?? ''), 6000))
+    : [];
+
+  const payloadBytes = utf8ByteLength(JSON.stringify({ ans: answerKeys, sols: solutions }));
+  if (payloadBytes > 750000) {
+    throw new Error(
+      `Dữ liệu đáp án/lời giải (${Math.round(payloadBytes / 1024)} KB) vượt giới hạn lưu trữ đám mây.`,
+    );
+  }
+
+  const path = `exams/${cleanCode}`;
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'keys', cleanCode), {
+      show: effectiveShow,
+      resultOptions: normalizedOptions,
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(doc(db, 'exams', cleanCode), {
+      show: effectiveShow,
+      resultOptions: normalizedOptions,
+      ans: answerKeys,
+      sols: solutions,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+    publishedExamCache.delete(cleanCode);
+    return { show: effectiveShow, resultOptions: normalizedOptions };
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }

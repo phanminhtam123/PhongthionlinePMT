@@ -29,6 +29,7 @@ import {
   RefreshCw,
   RotateCcw,
   RotateCw,
+  Send,
   Share2,
   SlidersHorizontal,
   Smartphone,
@@ -107,8 +108,49 @@ function getInitialStage(): AppStage {
   return 'welcome';
 }
 
+interface EmbedConfig {
+  enabled: boolean;
+  targetOrigin: string;
+  customTitle: string;
+  defaultFileName: string;
+}
+
+function getEmbedConfig(): EmbedConfig {
+  if (typeof window === 'undefined') {
+    return { enabled: false, targetOrigin: '', customTitle: '', defaultFileName: '' };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const enabled = params.get('embed') === '1' || params.get('embed') === 'true';
+  let targetOrigin = '';
+  const rawOrigin = (params.get('parentOrigin') || '').trim();
+  if (rawOrigin) {
+    try {
+      const parsed = new URL(rawOrigin);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        targetOrigin = parsed.origin;
+      }
+    } catch {
+      targetOrigin = '';
+    }
+  }
+  if (!targetOrigin && document.referrer) {
+    try {
+      const refUrl = new URL(document.referrer);
+      if (refUrl.protocol === 'https:' || refUrl.protocol === 'http:') {
+        targetOrigin = refUrl.origin;
+      }
+    } catch {
+      targetOrigin = '';
+    }
+  }
+  const customTitle = (params.get('title') || '').trim().slice(0, 80);
+  const defaultFileName = (params.get('filename') || '').trim().slice(0, 120);
+  return { enabled, targetOrigin, customTitle, defaultFileName };
+}
+
 export default function StandaloneScannerApp() {
   const isOnline = useOnlineStatus();
+  const embedConfig = useMemo(() => getEmbedConfig(), []);
   const {
     isInstallable,
     isInstalled,
@@ -173,7 +215,9 @@ export default function StandaloneScannerApp() {
 
   // Export state
   const [imageFormat, setImageFormat] = useState<ImageExportFormat>('jpeg');
-  const [pdfFileName, setPdfFileName] = useState('Ban-scan-tai-lieu.pdf');
+  const [pdfFileName, setPdfFileName] = useState(
+    () => embedConfig.defaultFileName || 'Ban-scan-tai-lieu.pdf',
+  );
   const [pdfCompression, setPdfCompression] = useState<ScannerPdfCompression>('standard');
 
   // Track object URLs created for page sources so we can cleanly revoke on delete/unmount
@@ -695,6 +739,94 @@ export default function StandaloneScannerApp() {
     }
   };
 
+  const getHostWindow = useCallback((): Window | null => {
+    if (typeof window === 'undefined') return null;
+    if (window.parent && window.parent !== window) return window.parent;
+    if (window.opener && !window.opener.closed) return window.opener;
+    return null;
+  }, []);
+
+  const postToHost = useCallback(
+    (payload: Record<string, unknown>) => {
+      const host = getHostWindow();
+      if (!host) return false;
+      const origin = embedConfig.targetOrigin || '*';
+      host.postMessage(payload, origin);
+      return true;
+    },
+    [embedConfig.targetOrigin, getHostWindow],
+  );
+
+  useEffect(() => {
+    if (!embedConfig.enabled) return;
+    postToHost({ type: 'SCANPDF_READY' });
+  }, [embedConfig.enabled, postToHost]);
+
+  const handleSendCurrentImageToHost = async () => {
+    if (!activePage) return;
+    setIsBusy(true);
+    setBusyLabel('Đang gửi ảnh về ứng dụng...');
+    try {
+      const file = await exportScannerPageToImageFile(activePage, imageFormat, {
+        maxDim: 1900,
+        fileName: `scan-trang-${activeIndex + 1}`,
+      });
+      const sent = postToHost({
+        type: 'SCANPDF_RESULT',
+        kind: 'image',
+        file,
+        fileName: file.name,
+        mimeType: file.type,
+        size: file.size,
+        pageCount: 1,
+      });
+      if (sent) {
+        notify(`Đã gửi ${file.name} (${formatScannerBytes(file.size)}) về ứng dụng.`);
+      } else {
+        await triggerSmartImageDownload(file, notify);
+        notify(`Không tìm thấy ứng dụng nhúng, đã tải ${file.name} về máy.`);
+      }
+    } catch (err) {
+      notify((err as Error)?.message || 'Không gửi được ảnh.');
+    } finally {
+      setIsBusy(false);
+      setBusyLabel('');
+    }
+  };
+
+  const handleSendMergedPdfToHost = async () => {
+    if (!pages.length) return;
+    setIsBusy(true);
+    setBusyLabel(`Đang ghép & gửi ${pages.length} trang PDF...`);
+    try {
+      const { file } = await buildMergedScannerPdf(
+        pages,
+        pdfCompression,
+        pdfFileName.trim() || 'Ban-scan-tai-lieu.pdf',
+      );
+      const sent = postToHost({
+        type: 'SCANPDF_RESULT',
+        kind: 'pdf',
+        file,
+        fileName: file.name,
+        mimeType: file.type,
+        size: file.size,
+        pageCount: pages.length,
+      });
+      if (sent) {
+        notify(`Đã gửi ${file.name} (${formatScannerBytes(file.size)}) về ứng dụng.`);
+      } else {
+        await triggerStandalonePdfDownload(file, notify);
+        notify(`Không tìm thấy ứng dụng nhúng, đã tải ${file.name} về máy.`);
+      }
+    } catch (err) {
+      notify((err as Error)?.message || 'Không thể ghép & gửi PDF.');
+    } finally {
+      setIsBusy(false);
+      setBusyLabel('');
+    }
+  };
+
   const handleExportMergedPdf = async () => {
     if (!pages.length) return;
     setIsBusy(true);
@@ -807,7 +939,7 @@ export default function StandaloneScannerApp() {
           )}
           <div className="min-w-0">
             <h1 className="text-sm sm:text-base font-extrabold leading-tight tracking-tight truncate">
-              Quét &amp; Chỉnh Ảnh
+              {embedConfig.customTitle || 'Quét & Chỉnh Ảnh'}
             </h1>
             <div className="text-[11px] text-[#96b2a5] truncate font-mono flex items-center gap-1.5">
               {stage === 'studio' && activePage ? (
@@ -850,7 +982,7 @@ export default function StandaloneScannerApp() {
               <span className="hidden sm:inline">Xuất / PDF</span>
             </button>
           )}
-          {!isInstalled && (
+          {!embedConfig.enabled && !isInstalled && (
             <button
               type="button"
               onClick={handleInstallClick}
@@ -861,14 +993,26 @@ export default function StandaloneScannerApp() {
               <span>Cài app</span>
             </button>
           )}
-          <a
-            href="/"
-            className="min-h-[38px] inline-flex items-center gap-1.5 px-2.5 rounded-xl bg-[#15231d] hover:bg-[#1e3129] border border-[#273d34] text-[#bdd4c9] hover:text-white text-xs font-semibold transition-colors"
-            title="Về trang Phòng thi Toán online"
-          >
-            <Home className="w-3.5 h-3.5" />
-            <span className="hidden md:inline">Phòng thi</span>
-          </a>
+          {embedConfig.enabled ? (
+            <button
+              type="button"
+              onClick={() => postToHost({ type: 'SCANPDF_CLOSE' })}
+              className="min-h-[38px] min-w-[38px] inline-flex items-center justify-center rounded-xl bg-[#1a2923] hover:bg-[#263c33] border border-[#2d483e] text-[#dbe9e2] hover:text-white cursor-pointer"
+              title="Đóng máy quét"
+              aria-label="Đóng máy quét"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          ) : (
+            <a
+              href="/"
+              className="min-h-[38px] inline-flex items-center gap-1.5 px-2.5 rounded-xl bg-[#15231d] hover:bg-[#1e3129] border border-[#273d34] text-[#bdd4c9] hover:text-white text-xs font-semibold transition-colors"
+              title="Về trang Phòng thi Toán online"
+            >
+              <Home className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Phòng thi</span>
+            </a>
+          )}
         </div>
       </header>
 
@@ -1947,6 +2091,16 @@ export default function StandaloneScannerApp() {
                         </button>
                       ))}
                     </div>
+                    {embedConfig.enabled && (
+                      <button
+                        type="button"
+                        onClick={handleSendCurrentImageToHost}
+                        className="w-full min-h-[42px] rounded-xl bg-[#14503c] hover:bg-[#19634a] border border-[#2d8869] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+                      >
+                        <Send className="w-4 h-4 text-[#f2c14e]" />
+                        <span>Gửi ảnh trang {activeIndex + 1} về ứng dụng</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={handleExportCurrentImage}
@@ -2000,10 +2154,24 @@ export default function StandaloneScannerApp() {
                         </button>
                       ))}
                     </div>
+                    {embedConfig.enabled && (
+                      <button
+                        type="button"
+                        onClick={handleSendMergedPdfToHost}
+                        className="w-full min-h-[46px] rounded-xl bg-[#f2c14e] hover:bg-[#f6cc68] text-[#13201b] text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer shadow-md"
+                      >
+                        <Send className="w-4 h-4" />
+                        <span>Gửi PDF ({pages.length} trang) về ứng dụng</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={handleExportMergedPdf}
-                      className="w-full min-h-[46px] rounded-xl bg-[#f2c14e] hover:bg-[#f6cc68] text-[#13201b] text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer shadow-md"
+                      className={`w-full min-h-[44px] rounded-xl text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer ${
+                        embedConfig.enabled
+                          ? 'bg-[#162922] hover:bg-[#1e372e] border border-[#2b4c40] text-white'
+                          : 'bg-[#f2c14e] hover:bg-[#f6cc68] text-[#13201b] shadow-md'
+                      }`}
                     >
                       <FileText className="w-4 h-4" />
                       <span>Ghép {pages.length} trang thành 1 PDF</span>

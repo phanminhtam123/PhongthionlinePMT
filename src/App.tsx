@@ -10,6 +10,7 @@ import {
   type ClassroomStudentSession,
   type ExamDraft,
   type ExamKeyRecord,
+  type ExamResultOptions,
   type FileImportSummary,
   type ParsedQuestion,
   type PortableExamPayload,
@@ -37,6 +38,7 @@ import {
   setExamMaxAttempts,
   setExamSolutionVideoUrl,
   subscribeAuth,
+  updateExamResultOptions,
 } from './lib/firebase';
 import { normalizeRoomCode } from './types/exam';
 import {
@@ -853,6 +855,60 @@ export default function App() {
     }
   };
 
+  const handleBatchUpdateExamResultOptions = async (
+    targetExams: ExamKeyRecord[],
+    nextOptions: ExamResultOptions,
+  ): Promise<{ updatedCodes: string[]; failed: Array<{ code: string; name: string; reason: string }> }> => {
+    if (!user || !isVerifiedTeacher) {
+      return { updatedCodes: [], failed: [] };
+    }
+    const updatedCodes: string[] = [];
+    const failed: Array<{ code: string; name: string; reason: string }> = [];
+    const resultsByCode = new Map<string, { show: boolean; resultOptions: ExamResultOptions }>();
+
+    for (const ex of targetExams) {
+      try {
+        const parsedAudit = auditExam({
+          name: ex.name,
+          minutes: ex.minutes,
+          src: ex.src,
+        });
+        const saved = await updateExamResultOptions(ex.code, nextOptions, parsedAudit.questions);
+        updatedCodes.push(ex.code);
+        resultsByCode.set(ex.code, saved);
+      } catch (err) {
+        failed.push({
+          code: ex.code,
+          name: ex.name,
+          reason: formatFirestoreErrorForUser(err, 'Không thể cập nhật tùy chọn hiển thị.'),
+        });
+      }
+    }
+
+    if (resultsByCode.size > 0) {
+      setCloudExams((prev) =>
+        prev.map((e) => {
+          const r = resultsByCode.get(e.code);
+          return r ? { ...e, show: r.show, resultOptions: r.resultOptions } : e;
+        }),
+      );
+      setDraft((prev) => {
+        const r = resultsByCode.get(prev.code);
+        return r ? { ...prev, show: r.show, resultOptions: r.resultOptions } : prev;
+      });
+    }
+
+    if (failed.length === 0 && updatedCodes.length > 0) {
+      notify(`Đã áp dụng tùy chọn hiển thị kết quả cho ${updatedCodes.length} đề thi.`);
+    } else if (updatedCodes.length > 0 && failed.length > 0) {
+      notify(`Đã cập nhật ${updatedCodes.length} đề · ${failed.length} đề lỗi.`);
+    } else if (failed.length > 0) {
+      notify(`Không cập nhật được đề nào (${failed[0].reason}).`);
+    }
+
+    return { updatedCodes, failed };
+  };
+
   const handleUpdateExamMaxAttempts = async (exam: ExamKeyRecord, maxAttempts: number) => {
     if (!user || !isVerifiedTeacher) return;
     try {
@@ -1489,6 +1545,7 @@ export default function App() {
               }}
               onToggleLockExam={handleToggleExamLock}
               onUpdateSolutionVideoUrl={handleUpdateExamVideoUrl}
+              onBatchUpdateResultOptions={handleBatchUpdateExamResultOptions}
               onDeleteCloudExam={handleDeleteCloudExam}
               onOpenExamInApp={(url) => navigateToExamUrl(url, true)}
               onPreviewAsStudent={(ex) => handleOpenStudentViewPreview(ex)}
