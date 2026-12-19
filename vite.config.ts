@@ -74,6 +74,10 @@ export default defineConfig(() => {
               handler: 'NetworkOnly',
             },
             {
+              urlPattern: /^https:\/\/(firestore|firebase|firebaseinstallations|identitytoolkit|securetoken)\.googleapis\.com\/.*/i,
+              handler: 'NetworkOnly',
+            },
+            {
               urlPattern: ({ url }) => /^\/scanner(\/|$)/.test(url.pathname),
               handler: 'NetworkFirst',
               options: {

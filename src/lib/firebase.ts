@@ -12,7 +12,8 @@ import {
   type User,
 } from 'firebase/auth';
 import {
-  getFirestore,
+  initializeFirestore,
+  enableNetwork,
   doc,
   getDoc,
   getDocFromServer,
@@ -80,7 +81,16 @@ import {
 export const ADMIN_EMAIL = 'phanminhtamc3chilang@gmail.com';
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db = initializeFirestore(
+  app,
+  {
+    experimentalAutoDetectLongPolling: true,
+    experimentalLongPollingOptions: {
+      timeoutSeconds: 20,
+    },
+  },
+  firebaseConfig.firestoreDatabaseId,
+);
 export const auth = getAuth(app);
 const googleProvider = new GoogleAuthProvider();
 googleProvider.addScope('email');
@@ -226,10 +236,21 @@ export function formatFirestoreErrorForUser(error: unknown, fallback: string): s
   return fallback;
 }
 
-// Pre-warm Firestore channel early using a legitimately readable zero-PII settings doc
+// Pre-warm Firestore channel safely using a legitimately readable zero-PII settings doc.
+// Skips the server probe while offline and retries automatically when connectivity returns.
+let warmUpInFlight = false;
+let warmUpSucceeded = false;
+
 async function warmFirestoreConnection() {
+  if (warmUpInFlight || warmUpSucceeded) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return;
+  }
+  warmUpInFlight = true;
   try {
+    await enableNetwork(db).catch(() => {});
     const snap = await getDocFromServer(doc(db, 'appSettings', 'studentRegistration'));
+    warmUpSucceeded = true;
     if (snap.exists()) {
       const data = snap.data() as Partial<StudentRegistrationSettings>;
       studentRegSettingsCache = {
@@ -247,9 +268,21 @@ async function warmFirestoreConnection() {
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.error('Please check your Firebase configuration.');
     }
+  } finally {
+    warmUpInFlight = false;
   }
 }
+
 void warmFirestoreConnection();
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('online', () => {
+    void enableNetwork(db).catch(() => {});
+    if (!warmUpSucceeded) {
+      void warmFirestoreConnection();
+    }
+  });
+}
 
 export interface PendingAuthIntent {
   role: 'teacher' | 'student';
