@@ -1,4 +1,7 @@
-import { isInAppBrowser } from './firebase';
+function isInAppBrowserUA(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /Zalo|FBAN|FBAV|Messenger|Line\/|Instagram/i.test(navigator.userAgent || '');
+}
 
 export interface ScannerPoint {
   x: number; // normalized 0..1 relative to rotated base image
@@ -15,7 +18,14 @@ export interface ScannerRect {
 }
 
 export type ScannerCropMode = 'quad' | 'rect';
-export type ScannerAspectPreset = 'free' | 'a4_portrait' | 'a4_landscape' | '3:4' | '1:1';
+export type ScannerAspectPreset =
+  | 'free'
+  | 'a4_portrait'
+  | 'a4_landscape'
+  | '3:4'
+  | '4:3'
+  | '1:1'
+  | '16:9';
 export type ScannerFilterMode = 'bw_crisp' | 'magic_color' | 'grayscale_sharp' | 'original';
 export type ScannerPdfCompression = 'compact' | 'standard' | 'hd';
 
@@ -38,6 +48,7 @@ export interface ScannerPageDraft {
   sourceHeight: number;
   rotation: 0 | 90 | 180 | 270;
   flipH: boolean;
+  flipV?: boolean;
   cropMode: ScannerCropMode;
   aspectPreset: ScannerAspectPreset;
   quad: ScannerQuad;
@@ -45,6 +56,8 @@ export interface ScannerPageDraft {
   filter: ScannerFilterMode;
   brightness: number; // -40 .. +40
   contrast: number; // -40 .. +50
+  saturation?: number; // -100 .. +100
+  warmth?: number; // -50 .. +50
   sharpen: number; // 0 .. 100
   annotations: ScannerTextAnnotation[];
 }
@@ -82,8 +95,12 @@ export function getAspectRatioNumeric(preset: ScannerAspectPreset): number | nul
       return 297 / 210;
     case '3:4':
       return 3 / 4;
+    case '4:3':
+      return 4 / 3;
     case '1:1':
       return 1;
+    case '16:9':
+      return 16 / 9;
     default:
       return null;
   }
@@ -169,6 +186,7 @@ export async function createScannerDraftFromFile(
       sourceHeight: h,
       rotation: 0,
       flipH: false,
+      flipV: false,
       cropMode: defaults?.cropMode ?? 'quad',
       aspectPreset: 'free',
       quad: DEFAULT_SCANNER_QUAD.map((p) => ({ ...p })) as ScannerQuad,
@@ -176,6 +194,8 @@ export async function createScannerDraftFromFile(
       filter: defaults?.filter ?? 'magic_color',
       brightness: 4,
       contrast: 18,
+      saturation: 0,
+      warmth: 0,
       sharpen: 40,
       annotations: [],
     };
@@ -194,6 +214,7 @@ export function renderRotatedBaseCanvas(
   rotation: 0 | 90 | 180 | 270,
   flipH: boolean,
   maxDim = 1800,
+  flipV = false,
 ): HTMLCanvasElement {
   const natW = Math.max(1, img.naturalWidth || img.width || 1200);
   const natH = Math.max(1, img.naturalHeight || img.height || 1600);
@@ -212,8 +233,8 @@ export function renderRotatedBaseCanvas(
   ctx.save();
   ctx.translate(outW / 2, outH / 2);
   ctx.rotate((rotation * Math.PI) / 180);
-  if (flipH) {
-    ctx.scale(-1, 1);
+  if (flipH || flipV) {
+    ctx.scale(flipH ? -1 : 1, flipV ? -1 : 1);
   }
   ctx.drawImage(img, -scaledW / 2, -scaledH / 2, scaledW, scaledH);
   ctx.restore();
@@ -478,6 +499,8 @@ function applyScannerEnhancement(
   brightness: number,
   contrast: number,
   sharpen: number,
+  saturation = 0,
+  warmth = 0,
 ): void {
   const w = canvas.width;
   const h = canvas.height;
@@ -588,6 +611,31 @@ function applyScannerEnhancement(
     }
   }
 
+  // Optional saturation & warmth color toning (skipped for strict monochrome filters)
+  if ((saturation !== 0 || warmth !== 0) && (filter === 'original' || filter === 'magic_color')) {
+    const satFactor = Math.max(0, 1 + saturation / 100);
+    const rShift = warmth * 0.65;
+    const bShift = -warmth * 0.65;
+    for (let i = 0; i < data.length; i += 4) {
+      let r = data[i];
+      let g = data[i + 1];
+      let b = data[i + 2];
+      if (saturation !== 0) {
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        r = lum + (r - lum) * satFactor;
+        g = lum + (g - lum) * satFactor;
+        b = lum + (b - lum) * satFactor;
+      }
+      if (warmth !== 0) {
+        r += rShift;
+        b += bShift;
+      }
+      data[i] = clampByte(r);
+      data[i + 1] = clampByte(g);
+      data[i + 2] = clampByte(b);
+    }
+  }
+
   // Apply 3x3 unsharp mask sharpening if enabled
   if (sharpen > 0 && w > 3 && h > 3) {
     const amount = (sharpen / 100) * 0.72;
@@ -694,7 +742,13 @@ export async function renderScannerPageCanvas(
 ): Promise<HTMLCanvasElement> {
   const maxDim = options?.maxDim ?? 1600;
   const img = await loadScannerHtmlImage(page.sourceUrl);
-  const base = renderRotatedBaseCanvas(img, page.rotation, page.flipH, Math.min(2200, maxDim + 300));
+  const base = renderRotatedBaseCanvas(
+    img,
+    page.rotation,
+    page.flipH,
+    Math.min(2200, maxDim + 300),
+    Boolean(page.flipV),
+  );
   const cropped = extractCroppedCanvas(base, page, maxDim);
   applyScannerEnhancement(
     cropped,
@@ -702,6 +756,8 @@ export async function renderScannerPageCanvas(
     page.brightness,
     page.contrast,
     page.sharpen,
+    page.saturation ?? 0,
+    page.warmth ?? 0,
   );
   if (options?.includeAnnotations !== false) {
     drawScannerAnnotations(cropped, page.annotations);
@@ -711,7 +767,7 @@ export async function renderScannerPageCanvas(
 
 export async function canvasToTypedBlob(
   canvas: HTMLCanvasElement,
-  mimeType: 'image/jpeg' | 'image/png',
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp',
   quality = 0.88,
 ): Promise<Blob> {
   return new Promise((resolve, reject) => {
@@ -724,22 +780,23 @@ export async function canvasToTypedBlob(
         resolve(b);
       },
       mimeType,
-      mimeType === 'image/jpeg' ? quality : undefined,
+      mimeType === 'image/png' ? undefined : quality,
     );
   });
 }
 
 export async function exportScannerPageToImageFile(
   page: ScannerPageDraft,
-  format: 'jpeg' | 'png' = 'jpeg',
+  format: 'jpeg' | 'png' | 'webp' = 'jpeg',
   options?: { maxDim?: number; quality?: number; fileName?: string },
 ): Promise<File> {
   const canvas = await renderScannerPageCanvas(page, {
     maxDim: options?.maxDim ?? 1650,
     includeAnnotations: true,
   });
-  const mime = format === 'png' ? 'image/png' : 'image/jpeg';
-  const ext = format === 'png' ? 'png' : 'jpg';
+  const mime =
+    format === 'png' ? 'image/png' : format === 'webp' ? 'image/webp' : 'image/jpeg';
+  const ext = format === 'png' ? 'png' : format === 'webp' ? 'webp' : 'jpg';
   const quality = options?.quality ?? (page.filter === 'bw_crisp' ? 0.78 : 0.86);
   const blob = await canvasToTypedBlob(canvas, mime, quality);
   const safeBase = (options?.fileName || page.name || 'trang-quet')
@@ -930,9 +987,57 @@ export async function triggerSmartImageDownload(
   a.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 8000);
 
-  if (isInAppBrowser()) {
+  if (isInAppBrowserUA()) {
     onNotify?.(
       'Nếu trình duyệt trong ứng dụng không tải được ảnh, hãy dùng "Ghép thành PDF" hoặc mở bằng Chrome / Safari.',
+    );
+  }
+}
+
+export function formatScannerBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+/**
+ * Lightweight standalone PDF download helper (no pdf.js dependency).
+ * Uses Web Share API on mobile when available, with <a download> fallback for desktop & offline use.
+ */
+export async function triggerStandalonePdfDownload(
+  file: File,
+  onNotify?: (msg: string) => void,
+): Promise<void> {
+  const isMobile =
+    typeof navigator !== 'undefined' &&
+    /Android|iPhone|iPad|iPod|Mobile|Zalo|FBAN|FBAV|Messenger/i.test(navigator.userAgent || '');
+
+  if (isMobile && typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    try {
+      if (!navigator.canShare || navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: file.name });
+        return;
+      }
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') {
+        return;
+      }
+    }
+  }
+
+  const url = URL.createObjectURL(file);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = file.name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+
+  if (isInAppBrowserUA()) {
+    onNotify?.(
+      'Nếu trình duyệt trong ứng dụng không lưu được PDF, hãy mở bằng Chrome hoặc Safari.',
     );
   }
 }

@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Clock,
   Copy,
+  ExternalLink,
   Eye,
   EyeOff,
   GraduationCap,
@@ -440,14 +441,24 @@ export function RolePortalView({
           </p>
         </div>
       </div>
-      <button
-        type="button"
-        onClick={() => setScannerOpen(true)}
-        className="min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#14503c] hover:bg-[#104130] text-white text-xs font-bold transition-colors cursor-pointer shrink-0"
-      >
-        <ScanLine className="w-4 h-4" />
-        <span>Mở máy quét Scanner</span>
-      </button>
+      <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={() => setScannerOpen(true)}
+          className="min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-[#14503c] hover:bg-[#104130] text-white text-xs font-bold transition-colors cursor-pointer shrink-0"
+        >
+          <ScanLine className="w-4 h-4" />
+          <span>Mở máy quét Scanner</span>
+        </button>
+        <a
+          href="/scanner/"
+          className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#eef7f2] hover:bg-[#dfeee6] dark:bg-[#1b2f27] dark:hover:bg-[#233d33] border border-[#c7dfd2] dark:border-[#2e4d41] text-[#14503c] dark:text-[#9ddac0] text-xs font-bold transition-colors shrink-0"
+          title="Mở app Quét & Chỉnh Ảnh độc lập để cài trên điện thoại hoặc PC"
+        >
+          <ExternalLink className="w-3.5 h-3.5" />
+          <span>Mở app riêng / Cài máy</span>
+        </a>
+      </div>
     </div>
   );
 

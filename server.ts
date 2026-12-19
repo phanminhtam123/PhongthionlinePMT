@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import crypto from 'crypto';
 import express from 'express';
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
@@ -1608,10 +1609,31 @@ QUY TẮC:
       }
     });
 
+    app.get('/scanner', (_req, res) => {
+      res.redirect(302, '/scanner/');
+    });
+
+    app.get('/scanner/', async (req, res, next) => {
+      try {
+        const scannerHtmlPath = path.resolve(__dirname, 'scanner/index.html');
+        const rawHtml = fs.readFileSync(scannerHtmlPath, 'utf-8');
+        const html = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+        res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).end(html);
+      } catch (err) {
+        next(err);
+      }
+    });
+
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
+    app.get('/scanner', (_req, res) => {
+      res.redirect(302, '/scanner/');
+    });
+    app.get('/scanner/', (_req, res) => {
+      res.sendFile(path.join(distDir, 'scanner/index.html'));
+    });
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });

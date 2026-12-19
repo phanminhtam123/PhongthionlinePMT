@@ -15,6 +15,7 @@ import {
   Contrast,
   Crop,
   Download,
+  ExternalLink,
   FilePlus2,
   FileText,
   FlipHorizontal2,
@@ -839,6 +840,14 @@ export function DocumentScannerModal({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          <a
+            href="/scanner/"
+            className="min-h-[44px] inline-flex items-center gap-1.5 px-3 rounded-xl bg-[#162720] hover:bg-[#1f362d] border border-[#2b493d] text-[#c7e6d8] text-xs font-bold transition-colors"
+            title="Mở app Quét & Chỉnh Ảnh độc lập để cài đặt trên điện thoại hoặc PC"
+          >
+            <ExternalLink className="w-3.5 h-3.5" />
+            <span className="hidden md:inline">Mở app riêng</span>
+          </a>
           {stage === 'camera' && pages.length > 0 && (
             <button
               type="button"

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover"
+    />
+    <title>Quét &amp; Chỉnh Ảnh — ScanPDF</title>
+    <meta
+      name="description"
+      content="Ứng dụng quét tài liệu, cắt 4 góc phối cảnh, lọc trắng đen sắc nét, chỉnh màu ảnh, chèn chữ và ghép nhiều ảnh thành 1 file PDF. Cài đặt riêng trên điện thoại và máy tính, dùng được ngoại tuyến."
+    />
+    <meta property="og:title" content="Quét &amp; Chỉnh Ảnh — ScanPDF" />
+    <meta
+      property="og:description"
+      content="Quét tài liệu từ camera, chỉnh sửa ảnh chuyên nghiệp và ghép nhiều trang thành 1 PDF ngay trên trình duyệt hoặc cài thành app riêng."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="theme-color" content="#0b1411" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Scan Ảnh" />
+    <link rel="manifest" href="/scanner/manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="/scanner/icon.svg" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/scanner/pwa-192x192.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/scanner/apple-touch-icon.png" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@500;600&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body class="bg-[#0b1411] text-[#edf4f0] antialiased selection:bg-[#f2c14e]/30 selection:text-white">
+    <div id="scanner-root"></div>
+    <script type="module" src="/src/scanner-main.tsx"></script>
+  </body>
+</html>

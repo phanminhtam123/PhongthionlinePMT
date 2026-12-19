@@ -1,0 +1,44 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Be Vietnam Pro", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+:root {
+  color-scheme: dark;
+  --sat: env(safe-area-inset-top, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px);
+  --sar: env(safe-area-inset-right, 0px);
+}
+
+html,
+body,
+#scanner-root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: #0b1411;
+  color: #edf4f0;
+  font-family: var(--font-sans);
+  overscroll-behavior: none;
+}
+
+.scanner-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.scanner-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.scanner-scroll::-webkit-scrollbar-thumb {
+  background: rgba(143, 211, 182, 0.22);
+  border-radius: 999px;
+}
+
+.scanner-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(143, 211, 182, 0.38);
+}

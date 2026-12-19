@@ -1,0 +1,48 @@
+{
+  "id": "/scanner/",
+  "name": "Quét & Chỉnh Ảnh — ScanPDF",
+  "short_name": "Scan Ảnh",
+  "description": "Ứng dụng quét tài liệu từ camera, cắt 4 góc làm phẳng giấy, lọc trắng đen/màu sắc nét, chỉnh sáng tương phản, chèn chữ và ghép nhiều ảnh thành 1 file PDF. Hoạt động ngoại tuyến trên điện thoại và máy tính.",
+  "lang": "vi",
+  "start_url": "/scanner/",
+  "scope": "/scanner/",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#0b1411",
+  "background_color": "#0b1411",
+  "categories": ["utilities", "productivity", "photo"],
+  "icons": [
+    {
+      "src": "/scanner/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/scanner/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/scanner/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Chụp tài liệu mới",
+      "short_name": "Chụp scan",
+      "url": "/scanner/?mode=camera",
+      "icons": [{ "src": "/scanner/pwa-192x192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "Chỉnh & Ghép PDF",
+      "short_name": "Chỉnh ảnh",
+      "url": "/scanner/?mode=studio",
+      "icons": [{ "src": "/scanner/pwa-192x192.png", "sizes": "192x192" }]
+    }
+  ]
+}
